@@ -5,7 +5,7 @@
 import html as html_lib
 import os
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
 from ebooklib import epub
@@ -53,6 +53,7 @@ class EpubCreator:
         book.toc = toc
         book.spine = spine
         book.add_item(epub.EpubNcx())
+        book.add_item(epub.EpubNav())
 
         title = self.parser.decode_html_entities(book.title)
         epub_filename = self.processor.file_manager.get_safe_filename(title, "epub")
@@ -66,47 +67,34 @@ class EpubCreator:
         title, author, summary, genres = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         book.set_identifier(f"ranobelib-{novel_info.get('id')}")
         book.set_title(title)
+        book.set_language("ru")
         if author:
             book.add_author(author)
         if summary:
             plain_summary = BeautifulSoup(summary, "lxml").get_text(separator="\n")
             book.add_metadata("DC", "description", plain_summary)
-        if genres:
-            book.add_metadata("DC", "subject", ", ".join(genres))
+        seen_subjects: set[str] = set()
+        for genre in genres:
+            key = genre.strip().lower()
+            if key and key not in seen_subjects:
+                seen_subjects.add(key)
+                book.add_metadata("DC", "subject", genre.strip())
         year_str = self.processor.metadata_extractor.extract_year(novel_info)
         if year_str:
             book.add_metadata("DC", "date", year_str)
 
     def _create_cover(
         self, book: epub.EpubBook, novel_info: Dict[str, Any], image_folder: str
-    ) -> Optional[epub.EpubItem]:
-        """Скачивание и создание страницы с обложкой."""
+    ) -> Optional[epub.EpubCoverHtml]:
+        """Скачивание и установка обложки."""
         cover_path = self.processor.chapter_loader.download_cover(novel_info, image_folder)
         if not cover_path:
             return None
 
         _, ext = os.path.splitext(cover_path)
         with open(os.path.join(image_folder, cover_path), "rb") as f:
-            book.set_cover(f"images/cover{ext}", f.read(), create_page=False)
-
-        cover_item = epub.EpubItem(
-            uid="cover",
-            file_name="cover.xhtml",
-            media_type="application/xhtml+xml",
-            content=f"""\
-<html xmlns="http://www.w3.org/1999/xhtml" lang="ru">
-  <head>
-    <title>Cover</title>
-  </head>
-  <body style="margin: 0; padding: 0;">
-    <img src="images/cover{ext}" style="width: 100%; height: auto;" alt="Cover" />
-  </body>
-</html>""".encode(
-                "utf-8"
-            ),
-        )
-        book.add_item(cover_item)
-        return cover_item
+            book.set_cover(f"images/cover{ext}", f.read(), create_page=True)
+        return book.get_item_with_id("cover")
 
     def _add_chapters_and_toc(
         self,
@@ -115,11 +103,11 @@ class EpubCreator:
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str],
         image_folder: str,
-    ) -> Tuple[List[Any], List[Any], Set[str]]:
+    ) -> Tuple[List[Any], List[Any], List[str]]:
         """Добавление глав в книгу и формирование оглавления (TOC)."""
         toc: List[Any] = []
         spine: List[Any] = []
-        referenced_images: Set[str] = set()
+        referenced_images: dict[str, None] = {}
         volume_chapters: Dict[str, List[Any]] = {}
 
         prepared_chapters = self.processor.chapter_loader.prepare_chapters(
@@ -147,7 +135,7 @@ class EpubCreator:
             spine.append(chapter)
 
             for img_filename in re.findall(r"src=['\"]images/([^'\"]+)['\"]", prep["html"]):
-                referenced_images.add(img_filename)
+                referenced_images.setdefault(img_filename, None)
 
         if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
             for vol_num in sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0):
@@ -160,7 +148,17 @@ class EpubCreator:
 
         return spine, toc, referenced_images
 
-    def _add_images(self, book: epub.EpubBook, image_folder: str, referenced_images: Set[str]):
+    _MIME_MAP = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".gif": "image/gif",
+        ".svg": "image/svg+xml",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+    }
+
+    def _add_images(self, book: epub.EpubBook, image_folder: str, referenced_images: dict[str, None]):
         """Добавление изображений в книгу."""
         if not os.path.exists(image_folder):
             return
@@ -169,17 +167,20 @@ class EpubCreator:
             if filename.startswith("cover."):
                 continue
 
-            if filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif")):
-                image_path = os.path.join(image_folder, filename)
-                if not os.path.exists(image_path):
-                    print(f"⚠️ Изображение {filename} не найдено, пропуск.")
-                    continue
-                with open(image_path, "rb") as img_file:
-                    ext = os.path.splitext(filename)[1][1:].replace("jpg", "jpeg")
-                    image_item = epub.EpubItem(
-                        uid=f"image_{filename}",
-                        file_name=f"images/{filename}",
-                        media_type=f"image/{ext}",
-                        content=img_file.read(),
-                    )
-                    book.add_item(image_item) 
+            ext = os.path.splitext(filename)[1].lower()
+            media_type = self._MIME_MAP.get(ext)
+            if not media_type:
+                continue
+
+            image_path = os.path.join(image_folder, filename)
+            if not os.path.exists(image_path):
+                print(f"⚠️ Изображение {filename} не найдено, пропуск.")
+                continue
+            with open(image_path, "rb") as img_file:
+                image_item = epub.EpubItem(
+                    uid=f"image_{filename}",
+                    file_name=f"images/{filename}",
+                    media_type=media_type,
+                    content=img_file.read(),
+                )
+                book.add_item(image_item)
