@@ -25,6 +25,85 @@ class Fb2Creator:
     _FB2_NAMESPACE = "http://www.gribuser.ru/xml/fictionbook/2.0"
     _XLINK_NAMESPACE = "http://www.w3.org/1999/xlink"
 
+    _INLINE_TAG_MAP = {
+        "i": "emphasis",
+        "em": "emphasis",
+        "b": "strong",
+        "strong": "strong",
+        "s": "strikethrough",
+        "strike": "strikethrough",
+        "del": "strikethrough",
+        "sub": "sub",
+        "sup": "sup",
+        "code": "code",
+    }
+
+    _INLINE_UNWRAP_TAGS = ["u", "ins", "mark", "span", "font", "small", "big", "abbr"]
+
+    _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
+
+    _GENRE_MAP = {
+        "боевик": "det_action",
+        "боевые искусства": "det_action",
+        "вампиры": "vampire_book",
+        "военное": "prose_military",
+        "героическое фэнтези": "sf_heroic",
+        "детектив": "detective",
+        "исекай": "popadanec",
+        "история": "prose_history",
+        "киберпанк": "sf_cyberpunk",
+        "комедия": "humor",
+        "космос": "sf_space",
+        "магия": "sf_fantasy",
+        "мистика": "sf_horror",
+        "научная фантастика": "sf",
+        "полиция": "det_police",
+        "постапокалиптика": "sf_social",
+        "приключения": "adventure",
+        "романтика": "love_contemporary",
+        "самурайский боевик": "det_action",
+        "сверхъестественное": "sf_horror",
+        "триллер": "thriller",
+        "ужасы": "sf_horror",
+        "фантастика": "sf",
+        "фэнтези": "sf_fantasy",
+        "эротика": "love_erotica",
+        "этти": "love_erotica",
+        "апокалипсис": "sf",
+        "армия": "prose_military",
+        "военные": "prose_military",
+        "драконы": "dragon_fantasy",
+        "исторические": "prose_history",
+        "преступники / криминал": "det_crime",
+        "призраки / духи": "sf_horror",
+        "путешествие в другой мир": "popadanec",
+        "прыжки между мирами": "popadanec",
+        "воспоминания из другого мира": "popadanec",
+        "реинкарнация": "popadanec",
+        "регрессия": "popadanec",
+        "самураи": "adventure",
+        "средневековье": "prose_history",
+        "викторианская эпоха": "prose_history",
+        "древний мир": "prose_history",
+        "фэнтези мир": "sf_fantasy",
+        "эльфы": "sf_fantasy",
+        "демоны": "sf_fantasy",
+        "боги": "sf_fantasy",
+        "ведьма": "sf_fantasy",
+        "зомби": "sf_horror",
+        "межгалактическая война": "sf_space",
+    }
+
+    _FALLBACK_GENRE = "unrecognised"
+
+    _PROGRAM_NAME = "RanobeLIB Downloader"
+
+    _BLOCK_TAGS = {
+        "p", "div", "ul", "ol", "li", "blockquote", "figure", "figcaption",
+        "hr", "empty-line", "pre", "table", "thead", "tbody", "tr", "td", "th",
+        "section", "article", "h1", "h2", "h3", "h4", "h5", "h6",
+    }
+
     @property
     def format_name(self) -> str:
         """Возвращает имя формата книги."""
@@ -79,29 +158,110 @@ class Fb2Creator:
                 new_tag = soup.new_tag("image", attrs={"l:href": f"#{src}"})
                 img.replace_with(new_tag)
 
-        for i_tag in soup.find_all(["i", "em"]):
-            if isinstance(i_tag, Tag):
-                i_tag.name = "emphasis"
-        for b_tag in soup.find_all(["b", "strong"]):
-            if isinstance(b_tag, Tag):
-                b_tag.name = "strong"
+        for tag in soup.find_all(list(self._INLINE_TAG_MAP)):
+            if isinstance(tag, Tag):
+                tag.name = self._INLINE_TAG_MAP[tag.name]
+        for tag in soup.find_all(self._INLINE_UNWRAP_TAGS):
+            if isinstance(tag, Tag):
+                tag.unwrap()
+        for link in soup.find_all("a"):
+            if isinstance(link, Tag):
+                href = str(link.get("href", "")).strip()
+                if href:
+                    link.attrs = {"l:href": href}
+                else:
+                    link.unwrap()
+
+        container = soup.body or soup
 
         output_parts: List[str] = []
-        for element in soup.contents:
-            text = str(element).strip()
-            if not text:
-                continue
-
-            if isinstance(element, Tag) and element.name == "image":
-                output_parts.append(str(element))
-            elif isinstance(element, Tag) and element.name == "empty-line":
-                output_parts.append("<empty-line/>")
-            elif text.lower().startswith("<p"):
-                output_parts.append(text)
-            else:
-                output_parts.append(f"<p>{text}</p>")
+        for element in container.contents:
+            output_parts.extend(self._block_to_fb2(element))
 
         return "\n".join(output_parts), referenced_images
+
+    def _block_to_fb2(self, element: Any) -> List[str]:
+        """Преобразование узла HTML в элементы, допустимые внутри <section>."""
+        if not isinstance(element, Tag):
+            text = element.output_ready(formatter="minimal").strip()
+            return [f"<p>{text}</p>"] if text else []
+
+        name = element.name
+
+        if name == "image":
+            return [f"<p>{str(element)}</p>"]
+
+        if name in ("empty-line", "hr"):
+            return ["<empty-line/>"] + self._children_to_fb2(element)
+
+        if name == "figure":
+            parts = [f"<p>{str(img)}</p>" for img in element.find_all("image")]
+            caption = element.find("figcaption")
+            if isinstance(caption, Tag):
+                inner = caption.decode_contents().strip()
+                if inner:
+                    parts.append(f"<p>{inner}</p>")
+            return parts
+
+        if name in self._HEADING_TAGS:
+            inner = element.decode_contents().strip()
+            return [f"<subtitle>{inner}</subtitle>"] if inner else []
+
+        if name == "blockquote":
+            inner = "".join(self._paragraphs_from(element))
+            return [f"<cite>{inner}</cite>"] if inner else []
+
+        if name == "li":
+            paragraphs = self._paragraphs_from(element)
+            if paragraphs and paragraphs[0].startswith("<p>"):
+                parent_name = element.parent.name if element.parent else "ul"
+                if parent_name == "ol":
+                    try:
+                        idx = element.parent.find_all("li", recursive=False).index(element) + 1
+                        bullet = f"{idx}. "
+                    except ValueError:
+                        bullet = "• "
+                else:
+                    bullet = "• "
+                paragraphs[0] = paragraphs[0].replace("<p>", f"<p>{bullet}", 1)
+            return paragraphs
+
+        if name in ("ul", "ol"):
+            if element.find_parent(["ul", "ol", "blockquote"]):
+                return self._children_to_fb2(element)
+            inner = "".join(self._children_to_fb2(element))
+            return [f"<cite>{inner}</cite>"] if inner else []
+
+        if name in ("thead", "tbody"):
+            return self._children_to_fb2(element)
+
+        if name in ("table", "tr"):
+            inner = "".join(self._children_to_fb2(element))
+            return [f"<{name}>{inner}</{name}>"] if inner else []
+
+        if name in ("td", "th"):
+            for block in element.find_all(list(self._BLOCK_TAGS)):
+                if isinstance(block, Tag):
+                    block.unwrap()
+            inner = element.decode_contents().strip()
+            return [f"<{name}>{inner}</{name}>"] if inner else [f"<{name}></{name}>"]
+
+        return self._paragraphs_from(element)
+
+    def _children_to_fb2(self, element: Tag) -> List[str]:
+        """Преобразование всех потомков узла."""
+        parts: List[str] = []
+        for child in element.contents:
+            parts.extend(self._block_to_fb2(child))
+        return parts
+
+    def _paragraphs_from(self, element: Tag) -> List[str]:
+        """Содержимое узла как абзац FB2; вложенные блоки разбираются отдельно."""
+        if any(isinstance(c, Tag) and c.name in self._BLOCK_TAGS for c in element.contents):
+            return self._children_to_fb2(element)
+
+        inner = element.decode_contents().strip()
+        return [f"<p>{inner}</p>"] if inner else []
 
     def _encode_image(self, path: str) -> Tuple[str, str]:
         """Возвращает MIME-тип и base64-содержимое файла."""
@@ -115,10 +275,40 @@ class Fb2Creator:
         title, author, annotation, genres = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         year = self.processor.metadata_extractor.extract_year(novel_info) or str(datetime.datetime.now().year)
 
-        genres_xml = "\n    ".join(f"<genre>{saxutils.escape(g)}</genre>" for g in genres)
-        author_xml = f"<author>\n      <nickname>{saxutils.escape(author)}</nickname>\n    </author>" if author else ""
+        source_genres: List[str] = []
+        fb2_genres: List[str] = []
+        seen_genres: Set[str] = set()
+        for raw_genre in genres:
+            genre_name = str(raw_genre).strip() if raw_genre else ""
+            key = genre_name.casefold()
+            if not genre_name or key in seen_genres:
+                continue
+            seen_genres.add(key)
+            source_genres.append(genre_name)
+
+            code = self._GENRE_MAP.get(key)
+            if code and code not in fb2_genres:
+                fb2_genres.append(code)
+
+        if not fb2_genres:
+            fb2_genres.append(self._FALLBACK_GENRE)
+
+        genres_xml = "\n    ".join(f"<genre>{g}</genre>" for g in fb2_genres)
+        keywords_xml = (
+            f"<keywords>{saxutils.escape(', '.join(source_genres))}</keywords>"
+            if source_genres
+            else ""
+        )
+
+        author_name = author.strip() if author else ""
+        author_xml = (
+            f"<author>\n      <nickname>"
+            f"{saxutils.escape(author_name or 'Неизвестный автор')}"
+            f"</nickname>\n    </author>"
+        )
         cover_xml = (
-            f'<coverpage>\n      <image l:href="#{cover_filename}"/>\n    </coverpage>'
+            f"<coverpage>\n      <image l:href={saxutils.quoteattr('#' + cover_filename)}/>"
+            f"\n    </coverpage>"
             if cover_filename
             else ""
         )
@@ -133,6 +323,12 @@ class Fb2Creator:
         else:
             annotation_xml = ""
 
+        year_xml = f"<date>{saxutils.escape(year)}</date>"
+        doc_date = datetime.date.today().isoformat()
+
+        slug = novel_info.get("slug_url") or f"{novel_info.get('id')}--{novel_info.get('slug')}"
+        src_url_xml = f"<src-url>https://ranobelib.me/ru/book/{saxutils.escape(slug)}</src-url>"
+
         return f"""\
 <description>
   <title-info>
@@ -140,14 +336,20 @@ class Fb2Creator:
     {author_xml}
     <book-title>{saxutils.escape(title)}</book-title>
     {annotation_xml}
+    {keywords_xml}
+    {year_xml}
     {cover_xml}
-    <date value="{year}">{year}</date>
     <lang>ru</lang>
   </title-info>
   <document-info>
+    <author>
+      <nickname>{self._PROGRAM_NAME}</nickname>
+    </author>
+    <program-used>{self._PROGRAM_NAME}</program-used>
+    <date value="{doc_date}">{doc_date}</date>
+    {src_url_xml}
     <id>ranobelib-{novel_info.get('id')}</id>
     <version>1.0</version>
-    <date value="{datetime.date.today().isoformat()}"/>
   </document-info>
 </description>"""
 
