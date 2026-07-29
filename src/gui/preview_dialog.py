@@ -18,6 +18,7 @@ class ContentLoader(QThread):
     content_loaded = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
     chapter_cached = pyqtSignal(str, str, str, str)
+    title_loaded = pyqtSignal(str)
 
     def __init__(
         self,
@@ -81,6 +82,10 @@ class ContentLoader(QThread):
 
                 processed_chapter = processor.chapter_loader._process_single_chapter(ch_data, self.novel_info, image_folder)
                 html_content = processed_chapter.get("html", "")
+                
+                fetched_name = processed_chapter.get("name")
+                if fetched_name:
+                    self.title_loaded.emit(fetched_name)
 
                 if html_content:
                     import re
@@ -110,6 +115,9 @@ class ContentLoader(QThread):
 
                 html_content = ""
                 if chapter_data.get("content"):
+                    chapter_name = chapter_data.get("name")
+                    if chapter_name:
+                        self.title_loaded.emit(chapter_name)
                     content = chapter_data["content"]
                     if isinstance(content, dict) and content.get("type") == "doc" and content.get("content"):
                         html_content = self.parser.json_to_html(
@@ -192,26 +200,7 @@ class PreviewDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setObjectName("previewDialog")
 
-        chapter_title = f"Глава {self.chapter_info.get('number', '?')}"
-        if self.chapter_info.get("name"):
-            chapter_title += f" - {self.chapter_info.get('name')}"
-
-        branch_info = None
-        for branch in self.chapter_info.get("branches", []):
-            if str(branch.get("branch_id", "0")) == str(self.branch_id):
-                branch_info = branch
-                break
-
-        team_name = "Неизвестный переводчик"
-        if branch_info and isinstance(branch_info, dict):
-            teams = branch_info.get("teams", [])
-            if teams:
-                team_names = [team.get("name", "") for team in teams if team.get("name")]
-                if team_names:
-                    team_name = ", ".join(team_names)
-
-        window_title = f"{chapter_title} [{team_name}]"
-        self.setWindowTitle(window_title)
+        self._update_window_title(self.chapter_info.get("name"))
         self.resize(800, 600)
 
         main_layout = QVBoxLayout(self)
@@ -347,6 +336,7 @@ class PreviewDialog(QDialog):
         self.content_loader.content_loaded.connect(self._on_content_loaded)
         self.content_loader.error_occurred.connect(self._on_content_error)
         self.content_loader.chapter_cached.connect(self.chapter_cached.emit)
+        self.content_loader.title_loaded.connect(self._update_window_title)
         self.content_loader.start()
 
     def _on_content_loaded(self, content: str):
@@ -357,6 +347,29 @@ class PreviewDialog(QDialog):
 
         except Exception as e:
             self._on_content_error(f"Ошибка обработки содержимого: {e}")
+
+    def _update_window_title(self, chapter_name: str = None):
+        """Обновляет заголовок окна индивидуальным названием главы"""
+        chapter_title = f"Глава {self.chapter_info.get('number', '?')}"
+        if chapter_name:
+            chapter_title += f" - {chapter_name}"
+
+        branch_info = None
+        for branch in self.chapter_info.get("branches", []):
+            if str(branch.get("branch_id", "0")) == str(self.branch_id):
+                branch_info = branch
+                break
+
+        team_name = "Неизвестный переводчик"
+        if branch_info and isinstance(branch_info, dict):
+            teams = branch_info.get("teams", [])
+            if teams:
+                team_names = [team.get("name", "") for team in teams if team.get("name")]
+                if team_names:
+                    team_name = ", ".join(team_names)
+
+        window_title = f"{chapter_title} [{team_name}]"
+        self.setWindowTitle(window_title)
 
     def _update_content_display(self):
         """Обновляет отображение содержимого с текущими стилями"""
