@@ -322,6 +322,9 @@ class PreviewDialog(QDialog):
 
     def _load_content(self):
         """Загружает содержимое главы в отдельном потоке"""
+        if self.content_loader is not None and self.content_loader.isRunning():
+            return
+
         self.content_area.setHtml(
             f"""
             <div style="text-align: center; color: #888888; padding: 50px;">

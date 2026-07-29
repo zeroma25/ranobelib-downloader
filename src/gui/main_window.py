@@ -293,6 +293,11 @@ class MainWindow(QMainWindow):
         self.statusbar.showMessage("Загрузка информации о новелле...")
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
+        if self.novel_info_worker is not None and self.novel_info_worker.isRunning():
+            self.statusbar.showMessage("Загрузка уже выполняется...", 3000)
+            QApplication.restoreOverrideCursor()
+            return
+
         is_authenticated = self.auth_manager.is_authenticated()
         self.novel_info_worker = NovelInfoWorker(self.api, self.parser, slug, is_authenticated)
         self.novel_info_worker.finished.connect(self._on_novel_info_loaded)

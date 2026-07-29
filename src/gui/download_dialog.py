@@ -439,11 +439,11 @@ class DownloadDialog(QDialog):
             self.download_worker.cancel()
 
     def closeEvent(self, event):
-        """Перехват события закрытия окна для отмены операции."""
+        """Перехват события закрытия окна: не закрываемся, пока поток жив."""
         if self.download_worker and self.download_worker.isRunning():
             self._close_requested = True
             self._cancel_download()
-            event.accept()
+            event.ignore()
         else:
             event.accept()
 
