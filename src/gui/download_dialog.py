@@ -37,7 +37,7 @@ class DownloadWorker(QThread):
     chapter_download = pyqtSignal(int, int)
     time_update = pyqtSignal(float, float)  # elapsed, remaining
     format_progress = pyqtSignal(str, int, int)
-    finished = pyqtSignal(list)
+    download_finished = pyqtSignal(list)
     error = pyqtSignal(str)
 
     def __init__(
@@ -120,7 +120,7 @@ class DownloadWorker(QThread):
         finally:
             self._cleanup_temp_files()
             if should_emit_finish:
-                self.finished.emit(self.created_files)
+                self.download_finished.emit(self.created_files)
 
     def _download_chapters(self):
         """Скачивание выбранных глав"""
@@ -426,7 +426,7 @@ class DownloadDialog(QDialog):
         self.download_worker.chapter_download.connect(self._on_chapter_download)
         self.download_worker.time_update.connect(self._on_time_update)
         self.download_worker.format_progress.connect(self._on_format_progress)
-        self.download_worker.finished.connect(self._on_download_finished)
+        self.download_worker.download_finished.connect(self._on_download_finished)
         self.download_worker.error.connect(self._on_download_error)
 
         self.download_worker.start()

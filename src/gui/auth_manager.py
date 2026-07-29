@@ -24,7 +24,7 @@ from ..auth import RanobeLibAuth
 class TokenValidateWorker(QThread):
     """Рабочий поток для проверки сохраненного токена"""
 
-    finished = pyqtSignal(bool, dict, str)
+    token_validated = pyqtSignal(bool, dict, str)
 
     def __init__(self, auth: RanobeLibAuth, parent=None):
         super().__init__(parent)
@@ -34,11 +34,11 @@ class TokenValidateWorker(QThread):
         try:
             user_data = self.auth.validate_token()
             if user_data:
-                self.finished.emit(True, user_data, "Авторизация загружена из сохраненных данных")
+                self.token_validated.emit(True, user_data, "Авторизация загружена из сохраненных данных")
             else:
-                self.finished.emit(False, {}, "Сохраненный токен недействителен, требуется повторная авторизация")
+                self.token_validated.emit(False, {}, "Сохраненный токен недействителен, требуется повторная авторизация")
         except Exception as e:
-            self.finished.emit(False, {}, f"Ошибка при проверке токена: {str(e)}")
+            self.token_validated.emit(False, {}, f"Ошибка при проверке токена: {str(e)}")
 
 
 class AuthWorker(QThread):
@@ -66,7 +66,7 @@ class AuthWorker(QThread):
 class AvatarLoader(QThread):
     """Рабочий поток для асинхронной загрузки аватара"""
 
-    finished = pyqtSignal(QPixmap)
+    avatar_loaded = pyqtSignal(QPixmap)
     error = pyqtSignal(str)
 
     def __init__(self, url: str, session, parent=None):
@@ -82,7 +82,7 @@ class AvatarLoader(QThread):
             pixmap = QPixmap()
             if not pixmap.loadFromData(response.content):
                 raise ValueError("Не удалось создать QPixmap из полученных данных")
-            self.finished.emit(pixmap)
+            self.avatar_loaded.emit(pixmap)
         except Exception as e:
             self.error.emit(str(e))
 
@@ -163,7 +163,7 @@ class AuthManager(QObject):
         if token_data and "access_token" in token_data:
             self.api.set_token(token_data["access_token"])
             self.token_validate_worker = TokenValidateWorker(self.auth)
-            self.token_validate_worker.finished.connect(self._on_token_validated)
+            self.token_validate_worker.token_validated.connect(self._on_token_validated)
             self.token_validate_worker.start()
 
     def _on_token_validated(self, success: bool, user_data: dict, message: str):
@@ -422,7 +422,7 @@ class AuthManager(QObject):
             if on_complete:
                 on_complete()
 
-        self.avatar_worker.finished.connect(on_avatar_loaded)
+        self.avatar_worker.avatar_loaded.connect(on_avatar_loaded)
         self.avatar_worker.error.connect(on_avatar_error)
         self.avatar_worker.start()
 
