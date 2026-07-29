@@ -389,7 +389,7 @@ class ChapterLoader:
         volume: str,
         number: str,
         branch_id: str,
-    ) -> str:
+    ) -> Tuple[str, Optional[str]]:
         """Получение HTML-контента главы (без обработки изображений)."""
         chapter_data = self.api.get_chapter_content(
             novel_info.get("slug_url") or f"{novel_info.get('id')}--{novel_info.get('slug')}",
@@ -399,6 +399,7 @@ class ChapterLoader:
         )
 
         html = ""
+        chapter_name = chapter_data.get("name")
         if chapter_data.get("content"):
             content = chapter_data["content"]
             if (
@@ -411,7 +412,7 @@ class ChapterLoader:
                 )
             else:
                 html = str(content)
-        return html
+        return html, chapter_name
 
     def _prepare_chapter_content(self, html: str, image_folder: str, branch_id: str) -> str:
         """Скачивание изображений, замена путей и перевод <br> в параграфы."""
@@ -435,6 +436,7 @@ class ChapterLoader:
 
         novel_id = str(novel_info.get("id"))
         
+        chapter_name = ch_info.get("name")
         processed_html = None
         is_cached = False
 
@@ -442,6 +444,7 @@ class ChapterLoader:
             cached = self.cache.get_chapter(novel_id, branch_id, volume, number)
             if cached:
                 html = cached.get("html", "")
+                cached_name = cached.get("name")
                 all_images_exist = True
                 
                 for match in re.finditer(r'<img[^>]*src=["\'](images/[^"\']+)["\']', html):
@@ -455,6 +458,8 @@ class ChapterLoader:
                 if all_images_exist:
                     processed_html = html
                     is_cached = True
+                    if cached_name:
+                        chapter_name = cached_name
                 else:
                     for match in re.finditer(r'<img[^>]*src=["\'](images/[^"\']+)["\']', html):
                         img_filename = os.path.basename(match.group(1))
@@ -470,11 +475,13 @@ class ChapterLoader:
                         del self.image_handler.image_counters[prefix]
 
         if processed_html is None:
-            raw_html = self._fetch_chapter_html(novel_info, volume, number, branch_id)
+            raw_html, fetched_name = self._fetch_chapter_html(novel_info, volume, number, branch_id)
+            if fetched_name:
+                chapter_name = fetched_name
             processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
             if self.cache_chapters:
                 self.cache.save_chapter(
-                    novel_id, branch_id, volume, number, ch_info.get("name"), processed_html
+                    novel_id, branch_id, volume, number, chapter_name, processed_html
                 )
 
         if self.add_translator and isinstance(branch, dict):
@@ -503,7 +510,7 @@ class ChapterLoader:
         result = {
             "volume": volume,
             "number": number,
-            "name": ch_info.get("name"),
+            "name": chapter_name,
             "html": processed_html,
             "is_cached": is_cached,
         }
