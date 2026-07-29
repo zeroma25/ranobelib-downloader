@@ -29,12 +29,12 @@ def main(use_gui: bool = False):
     if use_gui:
         try:
             from .gui.app import run_gui
-
-            return run_gui()
         except ImportError as e:
             print(f"⚠️ Ошибка запуска графического интерфейса: {e}")
             print("ℹ️ Запускаю консольную версию...")
             return run_cli()
+            
+        return run_gui()
 
     return run_cli()
 
