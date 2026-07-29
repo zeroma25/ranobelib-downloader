@@ -125,20 +125,17 @@ class Fb2Creator:
 
         description_xml = self._build_description_xml(novel_info, cover_filename)
         body_xml, referenced_images = self._build_body_xml(prepared_chapters, novel_info)
-        binaries_xml = self._build_binaries_xml(image_folder, referenced_images, cover_filename)
-
-        fb2_full = (
-            '<?xml version="1.0" encoding="utf-8"?>\n'
-            f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n'
-            f"{description_xml}\n{body_xml}\n{binaries_xml}\n"
-            "</FictionBook>"
-        )
 
         title = self.processor.metadata_extractor.extract_title_author_summary(novel_info)[0]
         fb2_filename = self.processor.file_manager.get_safe_filename(title, "fb2")
 
         with open(fb2_filename, "w", encoding="utf-8") as f:
-            f.write(fb2_full)
+            f.write('<?xml version="1.0" encoding="utf-8"?>\n')
+            f.write(f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n')
+            f.write(description_xml + "\n")
+            f.write(body_xml + "\n")
+            self._write_binaries(f, image_folder, referenced_images, cover_filename)
+            f.write("</FictionBook>")
 
         return fb2_filename
 
@@ -263,13 +260,6 @@ class Fb2Creator:
         inner = element.decode_contents().strip()
         return [f"<p>{inner}</p>"] if inner else []
 
-    def _encode_image(self, path: str) -> Tuple[str, str]:
-        """Возвращает MIME-тип и base64-содержимое файла."""
-        mime = mimetypes.guess_type(path)[0] or "image/jpeg"
-        with open(path, "rb") as f:
-            encoded = base64.b64encode(f.read()).decode("ascii")
-        return mime, encoded
-
     def _build_description_xml(self, novel_info: Dict[str, Any], cover_filename: Optional[str]) -> str:
         """Создание XML-блока <description> для FB2."""
         title, author, annotation, genres = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
@@ -393,26 +383,28 @@ class Fb2Creator:
 
         return f"<body>\n{''.join(body_parts)}\n</body>", all_referenced_images
 
-    def _build_binaries_xml(
-        self, image_folder: str, referenced_images: Set[str], cover_filename: Optional[str]
-    ) -> str:
-        """Создание XML-блока с бинарными данными изображений."""
+    def _write_binaries(
+        self, f, image_folder: str, referenced_images: Set[str], cover_filename: Optional[str]
+    ) -> None:
+        """Потоковая запись блоков <binary> без удержания base64 в памяти."""
         if not os.path.exists(image_folder):
-            return ""
+            return
 
-        binaries_parts = []
+        all_images = set(referenced_images)
         if cover_filename:
-            referenced_images.add(cover_filename)
+            all_images.add(cover_filename)
 
-        for filename in referenced_images:
+        for filename in sorted(all_images):
             image_path = os.path.join(image_folder, filename)
             if not os.path.exists(image_path):
                 print(f"⚠️ Изображение {filename} не найдено, пропуск.")
                 continue
+            mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
             try:
-                mime, data_b64 = self._encode_image(image_path)
-                binaries_parts.append(f'<binary id={saxutils.quoteattr(filename)} content-type="{mime}">{data_b64}</binary>')
-            except Exception as e:
+                f.write(f'<binary id={saxutils.quoteattr(filename)} content-type="{mime}">')
+                with open(image_path, "rb") as img:
+                    while chunk := img.read(57 * 1024):
+                        f.write(base64.b64encode(chunk).decode("ascii"))
+                f.write("</binary>\n")
+            except OSError as e:
                 print(f"⚠️ Не удалось добавить изображение {filename} в FB2: {e}")
-
-        return "\n".join(binaries_parts) 

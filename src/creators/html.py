@@ -41,37 +41,79 @@ class HtmlCreator:
 
         print(f"📦 Создание {self.format_name}...")
 
-        full_html = self._build_html_content(
-            novel_info, prepared_chapters, cover_filename, image_folder
-        )
-
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         html_filename = self.processor.file_manager.get_safe_filename(title, "html")
 
         with open(html_filename, "w", encoding="utf-8") as f:
-            f.write(full_html)
+            self._write_html_content(
+                f, novel_info, prepared_chapters, cover_filename, image_folder
+            )
 
         return html_filename
 
-    def _build_html_content(
+    def _write_html_content(
         self,
+        f,
         novel_info: Dict[str, Any],
         prepared_chapters: List[Dict[str, Any]],
         cover_filename: Optional[str],
         image_folder: str,
-    ) -> str:
-        """Сборка полного HTML-содержимого книги."""
-        title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
+    ) -> None:
+        """Потоковая сборка полного HTML-содержимого книги."""
+        title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
         toc_html = self._create_toc_html(novel_info, prepared_chapters)
         js_script = self._get_javascript()
-
         head = self._create_html_head(title, js_script)
-        body_content = self._create_html_body(novel_info, prepared_chapters, cover_filename, toc_html)
 
-        embedded_body = self._embed_images_as_base64(body_content, image_folder)
+        f.write(f'<!DOCTYPE html>\n<html lang="ru">\n{head}\n')
 
-        return f'<!DOCTYPE html>\n<html lang="ru">\n{head}\n{embedded_body}\n</html>'
+        controls = """
+<div id="controls-wrapper">
+    <div id="controls">
+        <button id="toggle-theme" title="Переключить тему">🌓</button>
+        <button id="toggle-toc" title="Оглавление">📖</button>
+    </div>
+</div>"""
+        sidebar = f'<nav id="toc-sidebar">{toc_html}</nav><div id="toc-overlay"></div>'
+
+        f.write(f"<body>\n{controls}\n{sidebar}\n<main>\n")
+        f.write(f"<h1>{html_lib.escape(self.parser.decode_html_entities(title))}</h1>\n")
+        if author:
+            f.write(f"<h2>{html_lib.escape(self.parser.decode_html_entities(author))}</h2>\n")
+        if cover_filename and self.processor.chapter_loader.download_cover_enabled:
+            src = self._embed_image_src(f"images/{cover_filename}", image_folder)
+            f.write(f'<div class="cover"><img src="{src}" alt="Обложка"></div>\n')
+
+        if summary:
+            f.write(f'<div class="summary">{summary}</div>\n')
+
+        volume_chapters: Dict[str, List[Dict[str, Any]]] = {}
+        for chapter in prepared_chapters:
+            volume_chapters.setdefault(str(chapter["volume"]), []).append(chapter)
+
+        sorted_volumes = sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
+
+        for vol_num in sorted_volumes:
+            if settings.get("group_by_volumes") and total_volumes > 1:
+                f.write(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>\n')
+
+            for prep in volume_chapters[vol_num]:
+                ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
+                chapter_title_raw = self.processor.chapter_formatter.format_chapter_title(
+                    ch_name_decoded, prep["number"], vol_num, total_volumes
+                )
+                chapter_title = html_lib.escape(chapter_title_raw)
+
+                chapter_id = f'ch-{prep["volume"]}-{prep["number"]}'
+                f.write(f'<div class="chapter" id="{chapter_id}">\n')
+                f.write(f'<h3 class="chapter-title">{chapter_title}</h3>\n')
+                
+                embedded_html = self._embed_images_in_html(prep["html"], image_folder)
+                f.write(f'{embedded_html}\n</div>\n')
+
+        f.write("</main>\n</body>\n</html>\n")
 
     def _create_html_head(self, title: str, js_script: str) -> str:
         """Создание секции <head> для HTML-документа."""
@@ -198,65 +240,7 @@ class HtmlCreator:
             "</head>"
         )
 
-    def _create_html_body(
-        self,
-        novel_info: Dict[str, Any],
-        prepared_chapters: List[Dict[str, Any]],
-        cover_filename: Optional[str],
-        toc_html: str,
-    ) -> str:
-        """Создание содержимого для <body>."""
-        title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
-        controls = """
-<div id="controls-wrapper">
-    <div id="controls">
-        <button id="toggle-theme" title="Переключить тему">🌓</button>
-        <button id="toggle-toc" title="Оглавление">📖</button>
-    </div>
-</div>"""
-        sidebar = f'<nav id="toc-sidebar">{toc_html}</nav><div id="toc-overlay"></div>'
-
-        body_parts = [f"<body>{controls}{sidebar}"]
-
-        body_parts.append("<main>")
-        body_parts.append(f"<h1>{html_lib.escape(self.parser.decode_html_entities(title))}</h1>")
-        if author:
-            body_parts.append(f"<h2>{html_lib.escape(self.parser.decode_html_entities(author))}</h2>")
-        if cover_filename and self.processor.chapter_loader.download_cover_enabled:
-            body_parts.append(f'<div class="cover"><img src="images/{cover_filename}" alt="Обложка"></div>')
-
-        if summary:
-            body_parts.append(f'<div class="summary">{summary}</div>')
-
-        volume_chapters: Dict[str, List[Dict[str, Any]]] = {}
-        for chapter in prepared_chapters:
-            volume_chapters.setdefault(str(chapter["volume"]), []).append(chapter)
-
-        sorted_volumes = sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-
-        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
-
-        for vol_num in sorted_volumes:
-            if settings.get("group_by_volumes") and total_volumes > 1:
-                body_parts.append(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>')
-
-            for prep in volume_chapters[vol_num]:
-                ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
-                chapter_title_raw = self.processor.chapter_formatter.format_chapter_title(
-                    ch_name_decoded, prep["number"], vol_num, total_volumes
-                )
-                chapter_title = html_lib.escape(chapter_title_raw)
-
-                chapter_id = f'ch-{prep["volume"]}-{prep["number"]}'
-                body_parts.append(f'<div class="chapter" id="{chapter_id}">')
-                body_parts.append(f'<h3 class="chapter-title">{chapter_title}</h3>')
-                body_parts.append(prep["html"])
-                body_parts.append("</div>")
-
-        body_parts.append("</main>")
-        body_parts.append("</body>")
-        return "\n".join(body_parts)
 
     def _create_toc_html(
         self, novel_info: Dict[str, Any], prepared_chapters: List[Dict[str, Any]]
@@ -374,8 +358,25 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script>"""
 
-    def _embed_images_as_base64(self, html_content: str, image_folder: str) -> str:
-        """Встраивание всех изображений в HTML как base64 data URI."""
+    def _embed_image_src(self, src: str, image_folder: str) -> str:
+        """Возвращает data URI для пути к изображению."""
+        if src.startswith("data:"):
+            return src
+
+        filename = os.path.basename(src)
+        image_path = os.path.join(image_folder, filename)
+
+        if os.path.exists(image_path):
+            mime_type = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+            with open(image_path, "rb") as f_img:
+                encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
+            return f"data:{mime_type};base64,{encoded_string}"
+        else:
+            print(f"⚠️ Изображение не найдено для встраивания: {image_path}")
+            return src
+
+    def _embed_images_in_html(self, html_content: str, image_folder: str) -> str:
+        """Встраивание изображений в HTML-фрагмент как base64 data URI."""
         soup = BeautifulSoup(html_content, "lxml")
         for img in soup.find_all("img"):
             if not isinstance(img, Tag) or not img.has_attr("src"):
@@ -383,19 +384,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             src_attr = img["src"]
             src = str(src_attr[0] if isinstance(src_attr, list) else src_attr)
+            img["src"] = self._embed_image_src(src, image_folder)
 
-            if src.startswith("data:"):
-                continue
-
-            filename = os.path.basename(src)
-            image_path = os.path.join(image_folder, filename)
-
-            if os.path.exists(image_path):
-                mime_type = mimetypes.guess_type(image_path)[0] or "image/jpeg"
-                with open(image_path, "rb") as f:
-                    encoded_string = base64.b64encode(f.read()).decode("utf-8")
-                img["src"] = f"data:{mime_type};base64,{encoded_string}"
-            else:
-                print(f"⚠️ Изображение не найдено для встраивания: {image_path}")
-
-        return str(soup.body) if soup.body else str(soup)
+        container = soup.body if soup.body else soup
+        return "".join(str(c) for c in container.contents)
