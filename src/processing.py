@@ -292,11 +292,27 @@ class ChapterLoader:
             return None
 
         cover_filename: Optional[str] = None
-        if novel_info.get("cover") and novel_info["cover"].get("default"):
-            cover_url = novel_info["cover"]["default"]
-            cover_filename = self.image_handler.download_image(
-                url=cover_url, folder=image_folder, filename="cover", deduplicate=True
-            )
+        cover_info = novel_info.get("cover")
+        if cover_info:
+            cover_url = cover_info.get("default")
+            slug_url = novel_info.get("slug_url")
+            target_filename = cover_info.get("filename")
+            
+            if slug_url and target_filename:
+                covers_data = self.api.get_novel_covers(slug_url)
+                for cover_item in covers_data:
+                    item_cover = cover_item.get("cover", {})
+                    if item_cover.get("filename") == target_filename:
+                        if item_cover.get("orig"):
+                            cover_url = item_cover.get("orig")
+                        elif item_cover.get("default"):
+                            cover_url = item_cover.get("default")
+                        break
+
+            if cover_url:
+                cover_filename = self.image_handler.download_image(
+                    url=cover_url, folder=image_folder, filename="cover", deduplicate=True
+                )
         return cover_filename
 
     def prepare_chapters(

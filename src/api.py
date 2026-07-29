@@ -131,6 +131,12 @@ class RanobeLibAPI:
         data = self.make_request(url)
         return data.get("data", {})
 
+    def get_novel_covers(self, slug_url: str) -> List[Dict[str, Any]]:
+        """Получение списка обложек новеллы."""
+        url = f"{self.api_url}{slug_url}/covers"
+        data = self.make_request(url)
+        return data.get("data", [])
+
     def get_novel_chapters(self, slug: str) -> List[Dict[str, Any]]:
         """Получение списка глав новеллы."""
         url = f"{self.api_url}{slug}/chapters"
