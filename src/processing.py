@@ -494,14 +494,11 @@ class ChapterLoader:
                 translator_names.append("Неизвестный")
 
             translator_str = "Переводчик: " + ", ".join(filter(None, translator_names))
-            soup = BeautifulSoup(processed_html, "lxml")
-
-            translator_tag = soup.new_tag("p")
-            translator_tag.string = translator_str
-            translator_tag.attrs["style"] = "font-weight: bold; font-style: italic; text-align: right;"
-
-            soup.insert(0, translator_tag)
-            processed_html = str(soup)
+            translator_html = (
+                '<p style="font-weight: bold; font-style: italic; text-align: right;">'
+                f"{html_lib.escape(translator_str)}</p>"
+            )
+            processed_html = translator_html + processed_html
 
         result = {
             "volume": volume,
