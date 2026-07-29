@@ -6,6 +6,7 @@ import base64
 import html as html_lib
 import re
 from typing import Any, Dict, List, Optional
+from collections import OrderedDict
 
 from PyQt6.QtCore import QSettings, QSize, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap
@@ -94,7 +95,8 @@ class MainWindow(QMainWindow):
         self.novel_title_label: Optional[QLabel] = None
         self.info_icon_label: Optional[QLabel] = None
         self.about_button: Optional[QPushButton] = None
-        self._cover_thumb_cache: Dict[str, str] = {}
+        self._cover_thumb_cache: "OrderedDict[str, str]" = OrderedDict()
+        self._MAX_CACHED_THUMBS = 50
         self._initial_layout_done = False
         self.novel_info_worker = None
 
@@ -380,7 +382,10 @@ class MainWindow(QMainWindow):
                     response = self.api.session.get(cover_url, timeout=10)
                     response.raise_for_status()
                     thumb_b64 = base64.b64encode(response.content).decode("ascii")
+                    self._cover_thumb_cache.pop(cover_url, None)
                     self._cover_thumb_cache[cover_url] = thumb_b64
+                    while len(self._cover_thumb_cache) > self._MAX_CACHED_THUMBS:
+                        self._cover_thumb_cache.popitem(last=False)
                 except Exception as e:
                     print(f"⚠️ Не удалось загрузить миниатюру обложки: {e}")
                     thumb_b64 = None

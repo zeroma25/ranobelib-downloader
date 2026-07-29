@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
+from collections import OrderedDict
 
 from bs4 import BeautifulSoup, Tag
 
@@ -61,7 +62,8 @@ class MetadataExtractor:
     """Извлечение метаданных о новелле."""
     
     _cache_lock = threading.Lock()
-    _volumes_count_cache: Dict[Any, int] = {}
+    _volumes_count_cache: "OrderedDict[Any, int]" = OrderedDict()
+    _MAX_CACHED_VOLUMES = 20
 
     def __init__(self, parser: RanobeLibParser, api: RanobeLibAPI):
         self.parser = parser
@@ -139,7 +141,10 @@ class MetadataExtractor:
             total_volumes = 1
 
         with self._cache_lock:
+            self._volumes_count_cache.pop(novel_id, None)
             self._volumes_count_cache[novel_id] = total_volumes
+            while len(self._volumes_count_cache) > self._MAX_CACHED_VOLUMES:
+                self._volumes_count_cache.popitem(last=False)
 
         return total_volumes
 
@@ -257,7 +262,8 @@ class ChapterLoader:
     """Загрузка и подготовка глав."""
     
     _cache_lock = threading.Lock()
-    _global_cache: Dict[Tuple[Any, Optional[str]], List[Dict[str, Any]]] = {}
+    _global_cache: "OrderedDict[Tuple[Any, Optional[str]], List[Dict[str, Any]]]" = OrderedDict()
+    _MAX_CACHED_NOVELS = 2
 
     def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, html_processor: HtmlProcessor):
         self.api = api
@@ -284,7 +290,11 @@ class ChapterLoader:
     @classmethod
     def update_global_cache(cls, novel_id: Any, branch_id: Optional[str], prepared_chapters: List[Dict[str, Any]]) -> None:
         with cls._cache_lock:
-            cls._global_cache[(novel_id, branch_id)] = prepared_chapters
+            key = (novel_id, branch_id)
+            cls._global_cache.pop(key, None)
+            cls._global_cache[key] = prepared_chapters
+            while len(cls._global_cache) > cls._MAX_CACHED_NOVELS:
+                cls._global_cache.popitem(last=False)
 
     def download_cover(self, novel_info: Dict[str, Any], image_folder: str) -> Optional[str]:
         """Скачивание обложки."""
@@ -341,8 +351,7 @@ class ChapterLoader:
                 self._process_single_chapter(ch_data, novel_info, image_folder)
             )
 
-        with self._cache_lock:
-            self._global_cache[cache_key] = prepared
+        self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
 
         return prepared
 
