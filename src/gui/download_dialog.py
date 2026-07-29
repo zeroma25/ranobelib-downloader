@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..api import OperationCancelledError, RanobeLibAPI
+from ..branches import extract_branch_id
 from ..creators import EpubCreator, Fb2Creator, HtmlCreator, TxtCreator
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
@@ -153,7 +154,7 @@ class DownloadWorker(QThread):
                 (
                     b
                     for b in chapter_info.get("branches", [])
-                    if str(b.get("branch_id", "0")) == str(branch_id)
+                    if extract_branch_id(b) == str(branch_id)
                 ),
                 {"branch_id": branch_id},
             )
