@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup, Tag
 
 from .api import RanobeLibAPI
-from .branches import extract_branch_id, parse_chapter_number
+from .branches import extract_branch_id, parse_chapter_number, parse_volume_number
 from .cache import ChapterCache
 from .img import ImageHandler
 from .parser import RanobeLibParser
@@ -374,8 +374,13 @@ class ChapterLoader:
                 for branch in chapter.get("branches", [])
             ]
 
-        filtered.sort(key=lambda x: x["chapter"].get("index", 0))
-        filtered.sort(key=lambda x: parse_chapter_number(x["chapter"].get("number", "0")))
+        filtered.sort(
+            key=lambda x: (
+                parse_volume_number(x["chapter"].get("volume", "0")),
+                parse_chapter_number(x["chapter"].get("number", "0")),
+                x["chapter"].get("index", 0),
+            )
+        )
         return filtered
 
     def _fetch_chapter_html(

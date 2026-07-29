@@ -70,8 +70,14 @@ def get_default_branch_chapters(
     chapters_data: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """Выбирает набор глав по умолчанию, по одному переводу на главу."""
-    sorted_chapters_list = sorted(chapters_data, key=lambda x: x.get("index", 0))
-    sorted_chapters_list.sort(key=lambda x: parse_chapter_number(x.get("number", "0")))
+    sorted_chapters_list = sorted(
+        chapters_data,
+        key=lambda x: (
+            parse_volume_number(x.get("volume", "0")),
+            parse_chapter_number(x.get("number", "0")),
+            x.get("index", 0),
+        ),
+    )
 
     chapter_branch_map = defaultdict(dict)
     unique_chapter_keys = []
@@ -117,8 +123,13 @@ def get_default_branch_chapters(
                     final_list.append(available_branches[prioritized_branch_id])
                     selected_chapter_keys.add(key)
 
-    final_list.sort(key=lambda x: x["chapter"].get("index", 0))
-    final_list.sort(key=lambda x: parse_chapter_number(x["chapter"].get("number", "0")))
+    final_list.sort(
+        key=lambda x: (
+            parse_volume_number(x["chapter"].get("volume", "0")),
+            parse_chapter_number(x["chapter"].get("number", "0")),
+            x["chapter"].get("index", 0),
+        )
+    )
 
     return final_list
 
@@ -202,3 +213,11 @@ def parse_chapter_number(number_str: str) -> tuple:
         except ValueError:
             result.append((1, part))
     return tuple(result)
+
+
+def parse_volume_number(volume_str: Any) -> tuple:
+    """Ключ натуральной сортировки тома: числа раньше нечисловых значений."""
+    try:
+        return (0, int(str(volume_str)))
+    except (TypeError, ValueError):
+        return (1, str(volume_str))
