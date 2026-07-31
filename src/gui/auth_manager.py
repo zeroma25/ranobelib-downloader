@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, QUrl
 from PyQt6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget, QWidgetAction, QDialog
+from PyQt6.QtWidgets import QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget, QWidgetAction, QDialog, QLineEdit, QHBoxLayout, QTextBrowser
 
 try:
     from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -54,7 +54,11 @@ class AuthWorker(QThread):
     def run(self):
         """Запуск процесса авторизации"""
         try:
-            token = self.auth.finish_authorization(self.auth_data)
+            if "direct_token" in self.auth_data:
+                token = self.auth.login_with_direct_token(self.auth_data["direct_token"])
+            else:
+                token = self.auth.finish_authorization(self.auth_data)
+
             if token:
                 self.auth_finished.emit(True, "Авторизация успешна")
             else:
@@ -128,6 +132,66 @@ class WebAuthDialog(QDialog):
             if code:
                 self.code_received.emit(code)
                 self.accept()
+
+
+class TokenInputDialog(QDialog):
+    """Диалог для прямого ввода токена."""
+
+    token_received = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Ввод токена")
+        self.setFixedSize(550, 280)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(15)
+
+        info_browser = QTextBrowser()
+        info_browser.setHtml(
+            "<p><b>Как получить токен:</b></p>"
+            "<ol>"
+            "<li>Зайдите на сайт <a href='https://ranobelib.me'>ranobelib.me</a> и авторизуйтесь</li>"
+            "<li>Откройте Инструменты разработчика (F12) → вкладка Network (Сеть)</li>"
+            "<li>Включите фильтр 'Fetch/XHR' и обновите страницу (F5)</li>"
+            "<li>Кликните на любой успешный GET запрос (например, 'me' или 'count')</li>"
+            "<li>В разделе Request Headers найдите 'Authorization: Bearer &lt;ваш-токен&gt;'</li>"
+            "<li>Скопируйте токен (всё что идет после слова Bearer) и вставьте ниже</li>"
+            "</ol>"
+        )
+        info_browser.setOpenExternalLinks(True)
+        info_browser.setMaximumHeight(140)
+        layout.addWidget(info_browser)
+
+        self.token_input = QLineEdit()
+        self.token_input.setPlaceholderText("Вставьте токен сюда...")
+        layout.addWidget(self.token_input)
+
+        buttons_layout = QHBoxLayout()
+        buttons_layout.addStretch()
+
+        cancel_button = QPushButton("Отмена")
+        cancel_button.clicked.connect(self.reject)
+        buttons_layout.addWidget(cancel_button)
+
+        ok_button = QPushButton("Войти")
+        ok_button.setStyleSheet("background-color: #2a82da; color: white; padding: 5px 15px;")
+        ok_button.clicked.connect(self._on_accept)
+        buttons_layout.addWidget(ok_button)
+
+        layout.addLayout(buttons_layout)
+
+    def _on_accept(self):
+        """Обработка нажатия кнопки Войти."""
+        token = self.token_input.text().strip()
+        if token:
+            if token.lower().startswith("bearer "):
+                token = token[7:].strip()
+            self.token_received.emit(token)
+            self.accept()
+        else:
+            QMessageBox.warning(self, "Ошибка", "Пожалуйста, введите токен")
 
 
 class AuthManager(QObject):
@@ -213,14 +277,21 @@ class AuthManager(QObject):
         button_container = QWidget()
         button_layout = QVBoxLayout(button_container)
         button_layout.setContentsMargins(10, 5, 10, 10)
+        button_layout.setSpacing(8)
 
-        login_button = QPushButton("Вход")
+        login_button = QPushButton("Вход через браузер")
         login_button.setStyleSheet("background-color: #2a82da; color: white; padding: 5px;")
-        login_button.setFixedWidth(100)
+        login_button.setFixedWidth(150)
         login_button.clicked.connect(menu.close)
         login_button.clicked.connect(self.start_auth_process)
-
         button_layout.addWidget(login_button, 0, Qt.AlignmentFlag.AlignCenter)
+
+        token_button = QPushButton("Ввод токена")
+        token_button.setStyleSheet("background-color: #28a745; color: white; padding: 5px;")
+        token_button.setFixedWidth(150)
+        token_button.clicked.connect(menu.close)
+        token_button.clicked.connect(self.start_token_input_process)
+        button_layout.addWidget(token_button, 0, Qt.AlignmentFlag.AlignCenter)
 
         login_action = QWidgetAction(menu)
         login_action.setDefaultWidget(button_container)
@@ -296,6 +367,23 @@ class AuthManager(QObject):
         except ImportError as e:
             self.status_message.emit("Ошибка инициализации окна авторизации. Убедитесь, что установлен PyQt6-WebEngine.", 5000)
             print(f"Ошибка импорта WebAuthDialog: {e}")
+
+    def start_token_input_process(self):
+        """Запуск процесса авторизации через прямой ввод токена."""
+        if self.auth_worker and self.auth_worker.isRunning():
+            self.status_message.emit("Процесс авторизации уже запущен", 3000)
+            return
+
+        dialog = TokenInputDialog(self.parent_widget)
+
+        def on_token_received(token: str):
+            self.status_message.emit("Проверка токена...", 0)
+            self.auth_worker = AuthWorker(self.auth, {"direct_token": token})
+            self.auth_worker.auth_finished.connect(self._on_auth_finished)
+            self.auth_worker.start()
+
+        dialog.token_received.connect(on_token_received)
+        dialog.exec()
 
     def _on_auth_finished(self, success: bool, message: str):
         """Обработка завершения авторизации."""
