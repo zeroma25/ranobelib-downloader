@@ -82,6 +82,9 @@ class ImageHandler:
         filename_prefix: str = "img",
     ) -> Optional[str]:
         """Скачивание, обработка и сохранение изображения."""
+        file_hash = None
+        processed_size = -1
+
         if deduplicate:
             self.populate_hash_cache(folder)
             
@@ -161,9 +164,9 @@ class ImageHandler:
                         pass
                 return None
 
-        if deduplicate and "file_hash" in locals() and file_hash:
+        if deduplicate and file_hash:
             self.hash_to_filename[file_hash] = final_name
-            if "processed_size" in locals() and processed_size > 0:
+            if processed_size > 0:
                 if processed_size not in self.size_to_filenames:
                     self.size_to_filenames[processed_size] = []
                 if final_name not in self.size_to_filenames[processed_size]:
