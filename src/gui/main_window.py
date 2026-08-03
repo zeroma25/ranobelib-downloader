@@ -40,15 +40,16 @@ from .utils import load_stylesheet, show_error_message
 class NovelInfoWorker(QThread):
     """Рабочий поток для загрузки информации о новелле"""
 
-    info_loaded = pyqtSignal(dict, list)
+    info_loaded = pyqtSignal(dict, list, object)
     error = pyqtSignal(str)
 
-    def __init__(self, api, parser, slug, is_authenticated: bool):
+    def __init__(self, api, parser, slug, is_authenticated: bool, thumb_cache: dict):
         super().__init__()
         self.api = api
         self.parser = parser
         self.slug = slug
         self.is_authenticated = is_authenticated
+        self.thumb_cache = thumb_cache
 
     def run(self):
         try:
@@ -69,7 +70,20 @@ class NovelInfoWorker(QThread):
                     )
                 raise ValueError("Не удалось загрузить список глав")
 
-            self.info_loaded.emit(novel_info, chapters_data)
+            thumb_b64 = None
+            cover_url = (novel_info.get("cover", {}) or {}).get("thumbnail")
+            if cover_url:
+                thumb_b64 = self.thumb_cache.get(cover_url)
+                if thumb_b64 is None:
+                    try:
+                        import base64
+                        response = self.api.session.get(cover_url, timeout=10)
+                        response.raise_for_status()
+                        thumb_b64 = base64.b64encode(response.content).decode("ascii")
+                    except Exception as e:
+                        print(f"⚠️ Не удалось загрузить миниатюру обложки: {e}")
+
+            self.info_loaded.emit(novel_info, chapters_data, thumb_b64)
         except Exception as e:
             self.error.emit(str(e))
 
@@ -301,12 +315,12 @@ class MainWindow(QMainWindow):
             return
 
         is_authenticated = self.auth_manager.is_authenticated()
-        self.novel_info_worker = NovelInfoWorker(self.api, self.parser, slug, is_authenticated)
+        self.novel_info_worker = NovelInfoWorker(self.api, self.parser, slug, is_authenticated, self._cover_thumb_cache)
         self.novel_info_worker.info_loaded.connect(self._on_novel_info_loaded)
         self.novel_info_worker.error.connect(self._on_novel_info_error)
         self.novel_info_worker.start()
 
-    def _on_novel_info_loaded(self, novel_info, chapters_data):
+    def _on_novel_info_loaded(self, novel_info, chapters_data, thumb_b64):
         """Обработчик успешной загрузки информации о новелле"""
         QApplication.restoreOverrideCursor()
         self.novel_info = novel_info
@@ -374,21 +388,10 @@ class MainWindow(QMainWindow):
 
         cover_url = (self.novel_info.get("cover", {}) or {}).get("thumbnail")
 
-        thumb_b64 = None
-        if cover_url:
-            thumb_b64 = self._cover_thumb_cache.get(cover_url)
-            if thumb_b64 is None:
-                try:
-                    response = self.api.session.get(cover_url, timeout=10)
-                    response.raise_for_status()
-                    thumb_b64 = base64.b64encode(response.content).decode("ascii")
-                    self._cover_thumb_cache.pop(cover_url, None)
-                    self._cover_thumb_cache[cover_url] = thumb_b64
-                    while len(self._cover_thumb_cache) > self._MAX_CACHED_THUMBS:
-                        self._cover_thumb_cache.popitem(last=False)
-                except Exception as e:
-                    print(f"⚠️ Не удалось загрузить миниатюру обложки: {e}")
-                    thumb_b64 = None
+        if cover_url and thumb_b64 and cover_url not in self._cover_thumb_cache:
+            self._cover_thumb_cache[cover_url] = thumb_b64
+            while len(self._cover_thumb_cache) > self._MAX_CACHED_THUMBS:
+                self._cover_thumb_cache.popitem(last=False)
 
         tooltip_html = ""
         if thumb_b64:
