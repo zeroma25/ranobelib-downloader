@@ -170,11 +170,23 @@ class DownloadWorker(QThread):
 
             start_chapter_time = time.time()
 
-            prepared_chapter = processor.chapter_loader._process_single_chapter(
-                {"chapter": chapter_info, "branch": branch_info},
-                self.novel_info,
-                self._temp_dir,
-            )
+            try:
+                prepared_chapter = processor.chapter_loader._process_single_chapter(
+                    {"chapter": chapter_info, "branch": branch_info},
+                    self.novel_info,
+                    self._temp_dir,
+                )
+            except OperationCancelledError:
+                raise
+            except Exception as exc:
+                num = str(chapter_info.get("number", "?"))
+                prepared_chapter = {
+                    "volume": str(chapter_info.get("volume", "0")),
+                    "number": num,
+                    "name": chapter_info.get("name"),
+                    "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
+                    "is_cached": False,
+                }
             
             chapter_time = time.time() - start_chapter_time
 

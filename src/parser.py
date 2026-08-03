@@ -120,8 +120,12 @@ class RanobeLibParser:
                     None,
                 )
                 if file:
-                    safe_url = html_lib.escape(file['url'], quote=True)
-                    html += f'<img src="{safe_url}">'
+                    raw_url = file.get("url")
+                    if isinstance(raw_url, str) and raw_url.strip():
+                        safe_url = html_lib.escape(raw_url.strip(), quote=True)
+                        html += f'<img src="{safe_url}">'
+                    else:
+                        print(f"⚠️ Вложение {image_id} без url — пропущено")
         elif attrs:
             safe_attrs = []
             allowed_attrs = {"src", "alt", "width", "height", "title"}

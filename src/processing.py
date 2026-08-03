@@ -11,7 +11,7 @@ from collections import OrderedDict
 
 from bs4 import BeautifulSoup, Tag
 
-from .api import RanobeLibAPI
+from .api import RanobeLibAPI, OperationCancelledError
 from .branches import extract_branch_id, parse_chapter_number, parse_volume_number
 from .cache import ChapterCache
 from .img import ImageHandler
@@ -339,10 +339,28 @@ class ChapterLoader:
         from tqdm import tqdm
 
         prepared: List[Dict[str, Any]] = []
+        failed: List[str] = []
         for i, ch_data in enumerate(tqdm(filtered, desc="⏱️ Загрузка глав", unit="ch", miniters=1, smoothing=0.1)):
-            prepared.append(
-                self._process_single_chapter(ch_data, novel_info, image_folder)
-            )
+            try:
+                prepared.append(
+                    self._process_single_chapter(ch_data, novel_info, image_folder)
+                )
+            except OperationCancelledError:
+                raise
+            except Exception as exc:
+                num = str(ch_data.get("chapter", {}).get("number", "?"))
+                failed.append(num)
+                print(f"\n⚠️ Глава {num} не обработана: {exc}")
+                prepared.append({
+                    "volume": str(ch_data.get("chapter", {}).get("volume", "0")),
+                    "number": num,
+                    "name": ch_data.get("chapter", {}).get("name"),
+                    "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
+                    "is_cached": False,
+                })
+
+        if failed:
+            print(f"\n⚠️ Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}")
 
         self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
 
