@@ -224,7 +224,10 @@ def _change_settings():
     current_dir = settings.get("save_directory")
     new_dir = input(f"  Каталог для сохранения [{current_dir}]: ").strip()
     if new_dir:
-        if not os.path.exists(new_dir):
+        if os.path.isfile(new_dir):
+            print(f"❌ '{new_dir}' является файлом, а не каталогом.")
+            new_dir = current_dir
+        elif not os.path.exists(new_dir):
             try:
                 os.makedirs(new_dir, exist_ok=True)
                 print(f"✅ Создан каталог: {new_dir}")
