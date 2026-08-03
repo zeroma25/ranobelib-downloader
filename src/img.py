@@ -14,6 +14,12 @@ from urllib.parse import urlparse
 from .api import RanobeLibAPI, OperationCancelledError
 from .settings import settings
 
+Image.MAX_IMAGE_PIXELS = 50_000_000
+
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+CONNECT_TIMEOUT = 5
+READ_TIMEOUT = 30
+
 
 class ImageHandler:
     """Класс для обработки изображений"""
@@ -92,7 +98,7 @@ class ImageHandler:
 
         try:
             content, content_type = self._fetch_image(url)
-        except requests.exceptions.RequestException as e:
+        except (requests.exceptions.RequestException, ValueError) as e:
             print(f"\n⚠️ Ошибка при скачивании изображения {url}: {e}")
             return None
 
@@ -190,10 +196,27 @@ class ImageHandler:
             if self.api.cancellation_event.is_set():
                 raise OperationCancelledError
 
-            response = self.api.session.get(full_url, timeout=10)
-            response.raise_for_status()
-            content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
-            return response.content, content_type
+            response = self.api.session.get(
+                full_url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True
+            )
+            try:
+                response.raise_for_status()
+                
+                declared = response.headers.get("Content-Length")
+                if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+                    raise ValueError(f"Изображение слишком велико: {int(declared) // 1024} КБ")
+
+                content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                
+                buf = bytearray()
+                for chunk in response.iter_content(64 * 1024):
+                    buf.extend(chunk)
+                    if len(buf) > MAX_IMAGE_BYTES:
+                        raise ValueError("Изображение превысило лимит размера")
+
+                return bytes(buf), content_type
+            finally:
+                response.close()
             
         return self.api._retry_request(fetch)
 
