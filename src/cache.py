@@ -48,7 +48,7 @@ class ChapterCache:
     def conn(self) -> sqlite3.Connection:
         """Получение или создание подключения к БД (одно на все потоки)."""
         if self._conn is None:
-            self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
             self._conn.execute("PRAGMA journal_mode=WAL;")
         return self._conn
 
