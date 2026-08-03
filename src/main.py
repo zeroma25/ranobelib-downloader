@@ -309,7 +309,7 @@ def _select_output_formats(creators: List[Any]) -> Union[List[Any], str]:
         prompt = "📑 Выберите формат(ы) (можно несколько через запятую): "
         choice_str = input(prompt).strip()
 
-        choices = {c.strip() for c in choice_str.split(",")}
+        choices = {c.strip() for c in choice_str.split(",") if c.strip()}
 
         if not choices:
             print("⚠️ Выбор не может быть пустым. Пожалуйста, попробуйте снова.")
