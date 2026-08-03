@@ -137,10 +137,9 @@ class ContentLoader(QThread):
                         if isinstance(img, Tag):
                             img.insert_before(soup.new_tag("br"))
                             img.insert_after(soup.new_tag("br"))
-                    html_with_images = str(soup)
                     
-                    html_cleaned = html_processor.cleanup_html_text(html_with_images)
-                    html_content = html_processor.convert_br_to_paragraphs(html_cleaned)
+                    html_processor.cleanup_html_text(soup)
+                    html_content = html_processor.convert_br_to_paragraphs(soup)
                     
                     soup = BeautifulSoup(html_content, "lxml")
                     html_content = str(soup)
