@@ -160,9 +160,8 @@ class HtmlProcessor:
     def update_settings(self):
         self.download_images_enabled = settings.get("download_images")
 
-    def process_html_images(self, html_content: str, image_folder: str, branch_id: str) -> str:
+    def process_html_images(self, soup: BeautifulSoup, image_folder: str, branch_id: str) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
-        soup = BeautifulSoup(html_content, "lxml")
         for img in soup.find_all("img"):
             if not isinstance(img, Tag):
                 continue
@@ -187,14 +186,11 @@ class HtmlProcessor:
             else:
                 img.decompose()
 
-        return str(soup)
-
-    def convert_br_to_paragraphs(self, html: str) -> str:
+    def convert_br_to_paragraphs(self, soup: BeautifulSoup) -> str:
         """Замена разрывов строк <br> вне абзацев на абзацы <p>...</p>."""
-        if not html:
+        if not soup:
             return ""
 
-        soup = BeautifulSoup(html, "lxml")
         output_parts = []
         current_p_content = []
 
@@ -220,11 +216,10 @@ class HtmlProcessor:
         flush_p_content()
         return "".join(output_parts)
 
-    def cleanup_html_text(self, html: str) -> str:
+    def cleanup_html_text(self, soup: BeautifulSoup) -> None:
         """Очистка текста внутри HTML от лишних переносов строк, пробелов и тегов."""
-        if not html:
-            return ""
-        soup = BeautifulSoup(html, "lxml")
+        if not soup:
+            return
         for text_node in soup.find_all(string=True):
             if text_node.parent and text_node.parent.name in ["style", "script", "pre"]:
                 continue
@@ -238,8 +233,6 @@ class HtmlProcessor:
         for p_tag in soup.find_all("p"):
             if isinstance(p_tag, Tag) and p_tag.has_attr("data-paragraph-index"):  # type: ignore[attr-defined]
                 del p_tag["data-paragraph-index"]  # type: ignore[index]
-
-        return str(soup)
 
 
 class ChapterFormatter:
@@ -425,9 +418,12 @@ class ChapterLoader:
 
     def _prepare_chapter_content(self, html: str, image_folder: str, branch_id: str) -> str:
         """Скачивание изображений, замена путей и перевод <br> в параграфы."""
-        html_with_images = self.html_processor.process_html_images(html, image_folder, branch_id)
-        html_cleaned = self.html_processor.cleanup_html_text(html_with_images)
-        return self.html_processor.convert_br_to_paragraphs(html_cleaned)
+        if not html:
+            return ""
+        soup = BeautifulSoup(html, "lxml")
+        self.html_processor.process_html_images(soup, image_folder, branch_id)
+        self.html_processor.cleanup_html_text(soup)
+        return self.html_processor.convert_br_to_paragraphs(soup)
 
     def _process_single_chapter(
         self,
