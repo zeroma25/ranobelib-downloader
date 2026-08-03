@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
+from ..branches import parse_volume_number
 from ..settings import settings
 
 
@@ -372,13 +373,13 @@ class Fb2Creator:
 
         body_parts = []
         if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
-            for vol_num in sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
                 chapters_xml = "\n".join(volume_chapters[vol_num])
                 body_parts.append(
                     f'<section id="vol{vol_num}"><title><p>Том {vol_num}</p></title>{chapters_xml}</section>'
                 )
         elif volume_chapters:
-            for vol_num in sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
                 body_parts.extend(volume_chapters[vol_num])
 
         return f"<body>\n{''.join(body_parts)}\n</body>", all_referenced_images

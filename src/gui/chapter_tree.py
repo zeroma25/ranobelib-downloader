@@ -11,6 +11,7 @@ import base64
 
 from ..api import RanobeLibAPI
 from ..img import ImageHandler
+from ..branches import parse_volume_number
 from ..parser import RanobeLibParser
 from .chapter_delegate import TEAM_NAME_ROLE, SINGLE_LINE_ITEM_ROLE, ChapterItemDelegate
 from .preview_dialog import PreviewDialog
@@ -87,7 +88,7 @@ class ChapterTree(QTreeWidget):
             except Exception:
                 pass
 
-        for vol_num in sorted(volumes_data.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+        for vol_num in sorted(volumes_data.keys(), key=parse_volume_number):
             vol_name = f"Том {vol_num}" if vol_num != "0" else "Том не указан"
             vol_item = QTreeWidgetItem([vol_name])
 

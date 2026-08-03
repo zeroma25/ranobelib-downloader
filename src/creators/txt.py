@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
+from ..branches import parse_volume_number
 from ..settings import settings
 
 
@@ -60,7 +61,7 @@ class TxtCreator:
         for chapter in prepared_chapters:
             volume_chapters.setdefault(str(chapter["volume"]), []).append(chapter)
 
-        sorted_volumes = sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+        sorted_volumes = sorted(volume_chapters.keys(), key=parse_volume_number)
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 

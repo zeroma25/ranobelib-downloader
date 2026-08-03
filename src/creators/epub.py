@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
+from ..branches import parse_volume_number
 from ..settings import settings
 
 
@@ -138,11 +139,11 @@ class EpubCreator:
                 referenced_images.setdefault(img_filename, None)
 
         if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
-            for vol_num in sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
                 toc.append((epub.Section(f"Том {vol_num}"), tuple(volume_chapters[vol_num])))
         elif volume_chapters:
             all_chapters = []
-            for vol_num in sorted(volume_chapters.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
                 all_chapters.extend(volume_chapters[vol_num])
             toc.extend(all_chapters)
 
