@@ -186,6 +186,10 @@ class Fb2Creator:
 
         name = element.name
 
+        if name == "p" and "translator" in element.get("class", []):
+            inner = element.decode_contents().strip()
+            return [f"<epigraph><text-author>{inner}</text-author></epigraph>"] if inner else []
+
         if name == "image":
             return [f"<p>{str(element)}</p>"]
 

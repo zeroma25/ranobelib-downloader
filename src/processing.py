@@ -525,8 +525,8 @@ class ChapterLoader:
 
             translator_str = "Переводчик: " + ", ".join(filter(None, translator_names))
             translator_html = (
-                '<p style="font-weight: bold; font-style: italic; text-align: right;">'
-                f"{html_lib.escape(translator_str)}</p>"
+                '<p class="translator" style="text-align: right;">'
+                f"<strong><em>{html_lib.escape(translator_str)}</em></strong></p>"
             )
             processed_html = translator_html + processed_html
 
