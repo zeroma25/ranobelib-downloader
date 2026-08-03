@@ -50,6 +50,7 @@ class ChapterCache:
         if self._conn is None:
             self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
             self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
         return self._conn
 
     def _init_db(self):
