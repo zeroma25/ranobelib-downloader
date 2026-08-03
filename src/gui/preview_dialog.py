@@ -3,11 +3,12 @@
 """
 
 from typing import Any, Dict
+import threading
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
 
-from ..api import RanobeLibAPI
+from ..api import OperationCancelledError, RanobeLibAPI
 from ..branches import extract_branch_id
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
@@ -37,10 +38,17 @@ class ContentLoader(QThread):
         self.chapter_info = chapter_info
         self.branch_id = branch_id
         self.image_handler = image_handler
+        self._stop = threading.Event()
+
+    def request_stop(self):
+        self._stop.set()
+        self.api.cancel_pending_requests()
 
     def run(self):
         """Загружает содержимое главы"""
         try:
+            if self._stop.is_set():
+                return
             from ..settings import USER_DATA_DIR, settings
             import os
             
@@ -154,6 +162,8 @@ class ContentLoader(QThread):
                     raise ValueError("Содержимое главы пустое")
                 self.content_loaded.emit(html_content)
 
+        except OperationCancelledError:
+            return
         except Exception as e:
             self.error_occurred.emit(str(e))
 
@@ -520,8 +530,12 @@ class PreviewDialog(QDialog):
     def closeEvent(self, event):
         """Обработка закрытия диалога"""
         if self.content_loader and self.content_loader.isRunning():
-            self.content_loader.terminate()
-            self.content_loader.wait(3000)
+            self.content_loader.request_stop()
+            if not self.content_loader.wait(5000):
+                self.setWindowTitle("Завершение загрузки...")
+                event.ignore()
+                QTimer.singleShot(500, self.close)
+                return
             
         if hasattr(self, '_temp_files_to_delete'):
             import os
