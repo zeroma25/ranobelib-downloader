@@ -8,6 +8,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
 
 from ..api import RanobeLibAPI
+from ..branches import extract_branch_id
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 
@@ -62,7 +63,7 @@ class ContentLoader(QThread):
                     (
                         b
                         for b in self.chapter_info.get("branches", [])
-                        if str(b.get("branch_id", "0")) == str(branch_id_str)
+                        if extract_branch_id(b) == str(branch_id_str)
                     ),
                     {"branch_id": branch_id_str} if branch_id_str != "0" else None
                 )
@@ -358,7 +359,7 @@ class PreviewDialog(QDialog):
 
         branch_info = None
         for branch in self.chapter_info.get("branches", []):
-            if str(branch.get("branch_id", "0")) == str(self.branch_id):
+            if extract_branch_id(branch) == str(self.branch_id):
                 branch_info = branch
                 break
 
