@@ -492,10 +492,6 @@ class ChapterLoader:
                                 os.remove(img_path)
                             except OSError:
                                 pass
-                    
-                    prefix = f"img_b{branch_id}"
-                    if prefix in self.image_handler.image_counters:
-                        del self.image_handler.image_counters[prefix]
 
         if processed_html is None:
             raw_html, fetched_name = self._fetch_chapter_html(novel_info, volume, number, branch_id)

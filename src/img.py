@@ -4,7 +4,9 @@
 
 import hashlib
 import os
+import re
 import secrets
+import threading
 from typing import Optional, Tuple
 
 import requests
@@ -27,49 +29,64 @@ class ImageHandler:
     def __init__(self, api: RanobeLibAPI):
         self.api = api
         self.image_counters: dict[str, int] = {}
+        self._counter_lock = threading.Lock()
         self.hash_to_filename: dict[str, str] = {}
         self.size_to_filenames: dict[int, list[str]] = {}
         self.populated_folders: set[str] = set()
 
     def reset(self):
         """Сброс состояния обработчика для новой сессии скачивания."""
-        self.image_counters = {}
+        with self._counter_lock:
+            self.image_counters = {}
         self.hash_to_filename = {}
         self.size_to_filenames = {}
         self.populated_folders = set()
 
-    def populate_hash_cache(self, folder: str):
-        """Заполняет кэш хэшей уже существующими файлами из папки для дедупликации между сессиями."""
-        if not hasattr(self, "populated_folders"):
-            self.populated_folders = set()
-        if not hasattr(self, "size_to_filenames"):
-            self.size_to_filenames = {}
-            
-        if folder in self.populated_folders:
-            return
-            
-        self.populated_folders.add(folder)
-        
-        if not os.path.exists(folder):
-            return
-        
-        size_to_files: dict[int, list[str]] = {}
-        for filename in os.listdir(folder):
-            if filename.startswith("temp_") or not os.path.isfile(os.path.join(folder, filename)):
-                continue
-            filepath = os.path.join(folder, filename)
+    def _init_counter(self, folder: str, prefix: str) -> None:
+        """Инициализирует счётчик для префикса одним сканированием папки."""
+        with self._counter_lock:
+            if prefix in self.image_counters:
+                return
+            pattern = re.compile(
+                rf"^{re.escape(prefix)}_(\d+)\.(?:jpe?g|png|gif|webp|bmp|svg)$", re.IGNORECASE
+            )
+            max_n = 0
             try:
-                size = os.path.getsize(filepath)
-                if size not in size_to_files:
-                    size_to_files[size] = []
-                size_to_files[size].append(filename)
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        m = pattern.match(entry.name)
+                        if m:
+                            max_n = max(max_n, int(m.group(1)))
             except OSError:
                 pass
-                
+            self.image_counters[prefix] = max_n + 1
+
+    def populate_hash_cache(self, folder: str):
+        """Заполняет кэш хэшей уже существующими файлами из папки для дедупликации между сессиями."""
+        if folder in self.populated_folders:
+            return
+
+        self.populated_folders.add(folder)
+
+        if not os.path.exists(folder):
+            return
+
+        size_to_files: dict[int, list[str]] = {}
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    if entry.name.startswith("temp_") or not entry.is_file(follow_symlinks=False):
+                        continue
+                    try:
+                        size = entry.stat(follow_symlinks=False).st_size
+                        size_to_files.setdefault(size, []).append(entry.name)
+                    except OSError:
+                        pass
+        except OSError:
+            return
+
         for size, filenames in size_to_files.items():
-            if size not in self.size_to_filenames:
-                self.size_to_filenames[size] = []
-            self.size_to_filenames[size].extend(filenames)
+            self.size_to_filenames.setdefault(size, []).extend(filenames)
 
         for size, filenames in size_to_files.items():
             if len(filenames) > 1:
@@ -145,17 +162,11 @@ class ImageHandler:
             final_name = f"{filename}{ext}"
         else:
             _, ext = os.path.splitext(processed_path)
-            counter = self.image_counters.get(filename_prefix, 1)
-            while True:
-                exists = any(
-                    os.path.exists(os.path.join(folder, f"{filename_prefix}_{counter}{e}"))
-                    for e in [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg"]
-                )
-                if not exists:
-                    final_name = f"{filename_prefix}_{counter}{ext}"
-                    break
-                counter += 1
-            self.image_counters[filename_prefix] = counter + 1
+            self._init_counter(folder, filename_prefix)
+            with self._counter_lock:
+                counter = self.image_counters[filename_prefix]
+                self.image_counters[filename_prefix] = counter + 1
+            final_name = f"{filename_prefix}_{counter}{ext}"
 
         final_path = os.path.join(folder, final_name)
         if os.path.exists(processed_path) and processed_path != final_path:
@@ -290,13 +301,13 @@ class ImageHandler:
             self._compress_image(src_path, dst_path)
 
     def _get_file_hash(self, filepath: str) -> Optional[str]:
-        """Вычисление MD5-хэша содержимого файла."""
+        """Вычисление BLAKE2b-хэша содержимого файла."""
         try:
-            hash_md5 = hashlib.md5()
+            hash_obj = hashlib.blake2b(digest_size=16)
             with open(filepath, "rb") as f:
                 for chunk in iter(lambda: f.read(65536), b""):
-                    hash_md5.update(chunk)
-            return hash_md5.hexdigest()
+                    hash_obj.update(chunk)
+            return hash_obj.hexdigest()
         except OSError as e:
             print(f"\n⚠️ Не удалось вычислить хэш изображения {filepath}: {e}")
-            return None 
+            return None
