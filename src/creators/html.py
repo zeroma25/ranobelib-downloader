@@ -3,6 +3,7 @@
 """
 
 import base64
+import hashlib
 import html as html_lib
 import mimetypes
 import os
@@ -64,8 +65,8 @@ class HtmlCreator:
         title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
         toc_html = self._create_toc_html(novel_info, prepared_chapters)
-        js_script = self._get_javascript()
-        head = self._create_html_head(title, js_script)
+        js_body, script_hash = self._get_javascript()
+        head = self._create_html_head(title, js_body, script_hash)
 
         f.write(f'<!DOCTYPE html>\n<html lang="ru">\n{head}\n')
 
@@ -116,9 +117,19 @@ class HtmlCreator:
 
         f.write("</main>\n</body>\n</html>\n")
 
-    def _create_html_head(self, title: str, js_script: str) -> str:
+    def _create_html_head(self, title: str, js_body: str, script_hash: str) -> str:
         """Создание секции <head> для HTML-документа."""
         decoded_title = html_lib.escape(self.parser.decode_html_entities(title))
+
+        csp = (
+            "default-src 'none'; "
+            f"script-src 'sha256-{script_hash}'; "
+            "style-src 'unsafe-inline'; "
+            "img-src data: https: http:; "
+            "font-src 'none'; "
+            "connect-src 'none'; "
+            "frame-src 'none';"
+        )
 
         style = """
 <style>
@@ -235,9 +246,10 @@ class HtmlCreator:
             "<head>\n"
             f'<meta charset="UTF-8">\n'
             f'<meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
+            f'<meta http-equiv="Content-Security-Policy" content="{html_lib.escape(csp, quote=True)}">\n'
             f"<title>{decoded_title}</title>\n"
             f"{style}\n"
-            f"{js_script}\n"
+            f"<script>{js_body}</script>\n"
             "</head>"
         )
 
@@ -286,10 +298,9 @@ class HtmlCreator:
 
         return header + "\n" + "\n".join(toc_list_parts)
 
-    def _get_javascript(self) -> str:
-        """Возвращает строку с JS-кодом для интерактивности."""
-        return """
-<script>
+    def _get_javascript(self) -> tuple[str, str]:
+        """Возвращает (js_body, sha256_b64) для JS-кода интерактивности."""
+        js_body = """
 document.addEventListener('DOMContentLoaded', () => {
     const body = document.body;
     const themeToggleButton = document.getElementById('toggle-theme');
@@ -357,7 +368,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }, { passive: true });
     }
 });
-</script>"""
+"""
+        digest = hashlib.sha256(js_body.encode("utf-8")).digest()
+        script_hash = base64.b64encode(digest).decode("ascii")
+        return js_body, script_hash
 
     def _embed_image_src(self, src: str, image_folder: str) -> str:
         """Возвращает data URI для пути к изображению."""

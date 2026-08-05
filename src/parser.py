@@ -5,9 +5,12 @@
 import html as html_lib
 import json
 import re
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
 from .api import RanobeLibAPI
+
+_SAFE_URL_SCHEMES: frozenset[str] = frozenset({"http", "https", "mailto", ""})
 
 
 class RanobeLibParser:
@@ -52,6 +55,23 @@ class RanobeLibParser:
             ("subscript", "sub"),
             ("superscript", "sup"),
         ]
+
+    @staticmethod
+    def _sanitize_url(raw: Any) -> Optional[str]:
+        """Проверяет URL на допустимость схемы."""
+        if not isinstance(raw, str):
+            return None
+        candidate = raw.strip()
+        candidate = re.sub(r"[\x00-\x20]+", "", candidate)
+        if not candidate:
+            return None
+        try:
+            scheme = urlparse(candidate).scheme.lower()
+        except ValueError:
+            return None
+        if scheme not in _SAFE_URL_SCHEMES:
+            return None
+        return candidate
 
     def json_to_html(
         self, json_content: List[Dict[str, Any]], attachments: List[Dict[str, Any]]
@@ -120,15 +140,20 @@ class RanobeLibParser:
                     None,
                 )
                 if file:
-                    raw_url = file.get("url")
-                    if isinstance(raw_url, str) and raw_url.strip():
-                        safe_url = html_lib.escape(raw_url.strip(), quote=True)
-                        html += f'<img src="{safe_url}">'
+                    safe_url = self._sanitize_url(file.get("url"))
+                    if safe_url:
+                        html += f'<img src="{html_lib.escape(safe_url, quote=True)}">'
                     else:
-                        print(f"⚠️ Вложение {image_id} без url — пропущено")
+                        print(f"⚠️ Вложение {image_id} содержит недопустимый или пустой url — пропущено")
         elif attrs:
             safe_attrs = []
-            allowed_attrs = {"src", "alt", "width", "height", "title"}
+            allowed_attrs = {"alt", "width", "height", "title"}
+            raw_src = attrs.get("src")
+            safe_src = self._sanitize_url(raw_src)
+            if safe_src:
+                safe_attrs.append(f'src="{html_lib.escape(safe_src, quote=True)}"')
+            elif raw_src:
+                print(f"⚠️ Недопустимая схема src у <img>: {str(raw_src)[:80]!r} — атрибут удалён")
             for key, value in attrs.items():
                 if key in allowed_attrs and value:
                     safe_val = html_lib.escape(str(value), quote=True)
@@ -169,9 +194,9 @@ class RanobeLibParser:
 
         link_mark = mark_types.get("link")
         if link_mark:
-            href = (link_mark.get("attrs") or {}).get("href", "")
-            safe_href = html_lib.escape(str(href), quote=True)
-            processed_text = f'<a href="{safe_href}">{processed_text}</a>'
+            safe_href = self._sanitize_url((link_mark.get("attrs") or {}).get("href"))
+            if safe_href:
+                processed_text = f'<a href="{html_lib.escape(safe_href, quote=True)}">{processed_text}</a>'
 
         return processed_text
 
