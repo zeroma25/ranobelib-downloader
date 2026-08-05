@@ -38,24 +38,22 @@ class TxtCreator:
 
         print(f"📦 Создание {self.format_name}...")
 
-        full_text = self._build_text_content(novel_info, prepared_chapters)
-
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         txt_filename = self.processor.file_manager.get_safe_filename(title, "txt")
 
         with open(txt_filename, "w", encoding="utf-8") as f:
-            f.write(full_text)
+            self._write_text_content(f, novel_info, prepared_chapters)
 
         return txt_filename
 
-    def _build_text_content(self, novel_info: Dict[str, Any], prepared_chapters: List[Dict[str, Any]]) -> str:
-        """Сборка текстового содержимого книги."""
+    def _write_text_content(self, f, novel_info: Dict[str, Any], prepared_chapters: List[Dict[str, Any]]) -> None:
+        """Потоковая сборка текстового содержимого книги."""
         title, author, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
-        lines = [title]
+        f.write(title + "\n")
         if author:
-            lines.append(f"Автор: {author}")
-        lines.append("\n" + "=" * 60 + "\n")
+            f.write(f"Автор: {author}\n")
+        f.write("\n" + "=" * 60 + "\n\n")
 
         volume_chapters: Dict[str, List[Dict[str, Any]]] = {}
         for chapter in prepared_chapters:
@@ -67,13 +65,11 @@ class TxtCreator:
 
         for vol_num in sorted_volumes:
             if settings.get("group_by_volumes") and total_volumes > 1:
-                lines.append(f"Том {vol_num}\n")
-                lines.append("-" * 60 + "\n")
+                f.write(f"Том {vol_num}\n\n")
+                f.write("-" * 60 + "\n\n")
 
             for prep in volume_chapters[vol_num]:
-                lines.append(self._format_chapter_to_text(prep, vol_num, total_volumes))
-
-        return "\n".join(lines)
+                f.write(self._format_chapter_to_text(prep, vol_num, total_volumes) + "\n")
 
     def _format_chapter_to_text(
         self, prepared_chapter: Dict[str, Any], volume: str, total_volumes: int
