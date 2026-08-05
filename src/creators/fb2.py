@@ -125,7 +125,6 @@ class Fb2Creator:
         cover_filename = self.processor.chapter_loader.download_cover(novel_info, image_folder)
 
         description_xml = self._build_description_xml(novel_info, cover_filename)
-        body_xml, referenced_images = self._build_body_xml(prepared_chapters, novel_info)
 
         title = self.processor.metadata_extractor.extract_title_author_summary(novel_info)[0]
         fb2_filename = self.processor.file_manager.get_safe_filename(title, "fb2")
@@ -134,7 +133,7 @@ class Fb2Creator:
             f.write('<?xml version="1.0" encoding="utf-8"?>\n')
             f.write(f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n')
             f.write(description_xml + "\n")
-            f.write(body_xml + "\n")
+            referenced_images = self._write_body_xml(f, prepared_chapters, novel_info)
             self._write_binaries(f, image_folder, referenced_images, cover_filename)
             f.write("</FictionBook>")
 
@@ -348,45 +347,51 @@ class Fb2Creator:
   </document-info>
 </description>"""
 
-    def _build_body_xml(
+    def _write_body_xml(
         self,
+        f,
         prepared_chapters: List[Dict[str, Any]],
         novel_info: Dict[str, Any],
-    ) -> Tuple[str, Set[str]]:
-        """Создание XML-блока <body> и возвращение множества всех использованных изображений."""
-        volume_chapters: Dict[str, List[str]] = {}
+    ) -> Set[str]:
+        """Потоковая запись XML-блока <body> и возвращение множества всех использованных изображений."""
+        volume_chapters: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
         all_referenced_images: Set[str] = set()
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
         print("📦 Создание FB2...")
+        
         for i, prep in enumerate(prepared_chapters, 1):
-            ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
             vol_num = str(prep["volume"])
+            volume_chapters.setdefault(vol_num, []).append((i, prep))
 
+        f.write("<body>\n")
+        
+        def process_and_write_chapter(index: int, prep: Dict[str, Any], v_num: str):
+            ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
             chapter_title = self.processor.chapter_formatter.format_chapter_title(
-                ch_name_decoded, prep["number"], vol_num, total_volumes
+                ch_name_decoded, prep["number"], v_num, total_volumes
             )
             fb2_fragment, images = self._html_to_fb2(prep["html"])
             all_referenced_images.update(images)
-            section_xml = f"""\
-<section id="ch{i}"><title><p>{saxutils.escape(chapter_title)}</p></title>
-{fb2_fragment}
-</section>"""
-            volume_chapters.setdefault(vol_num, []).append(section_xml)
+            
+            f.write(f'<section id="ch{index}"><title><p>{saxutils.escape(chapter_title)}</p></title>\n')
+            f.write(f"{fb2_fragment}\n")
+            f.write("</section>\n")
 
-        body_parts = []
         if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
             for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
-                chapters_xml = "\n".join(volume_chapters[vol_num])
-                body_parts.append(
-                    f'<section id="vol{vol_num}"><title><p>Том {vol_num}</p></title>{chapters_xml}</section>'
-                )
+                f.write(f'<section id="vol{vol_num}"><title><p>Том {vol_num}</p></title>\n')
+                for idx, prep in volume_chapters[vol_num]:
+                    process_and_write_chapter(idx, prep, vol_num)
+                f.write("</section>\n")
         elif volume_chapters:
             for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
-                body_parts.extend(volume_chapters[vol_num])
+                for idx, prep in volume_chapters[vol_num]:
+                    process_and_write_chapter(idx, prep, vol_num)
+        f.write("</body>\n")
 
-        return f"<body>\n{''.join(body_parts)}\n</body>", all_referenced_images
+        return all_referenced_images
 
     def _write_binaries(
         self, f, image_folder: str, referenced_images: Set[str], cover_filename: Optional[str]
