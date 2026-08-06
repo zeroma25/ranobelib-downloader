@@ -7,21 +7,16 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
-from ..branches import parse_volume_number
 from ..settings import settings
+from .base import BookCreator
 
 
-class TxtCreator:
-    def __init__(self, processor):
-        self.processor = processor
-        self.parser = processor.parser
+class TxtCreator(BookCreator):
+    """Генератор книг в формате TXT."""
 
-    """Класс для создания TXT-файлов"""
-
-    @property
-    def format_name(self) -> str:
-        """Возвращает имя формата книги."""
-        return "TXT"
+    format_name = "TXT"
+    extension = "txt"
+    description = "Простой текст без форматирования и изображений"
 
     def create(
         self,
@@ -39,7 +34,7 @@ class TxtCreator:
         print(f"📦 Создание {self.format_name}...")
 
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
-        txt_filename = self.processor.file_manager.get_safe_filename(title, "txt")
+        txt_filename = self.processor.file_manager.get_safe_filename(title, self.extension)
 
         with open(txt_filename, "w", encoding="utf-8") as f:
             self._write_text_content(f, novel_info, prepared_chapters)
@@ -55,30 +50,23 @@ class TxtCreator:
             f.write(f"Автор: {author}\n")
         f.write("\n" + "=" * 60 + "\n\n")
 
-        volume_chapters: Dict[str, List[Dict[str, Any]]] = {}
-        for chapter in prepared_chapters:
-            volume_chapters.setdefault(str(chapter["volume"]), []).append(chapter)
-
-        sorted_volumes = sorted(volume_chapters.keys(), key=parse_volume_number)
+        sorted_volumes = self._group_by_volume(prepared_chapters)
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
-        for vol_num in sorted_volumes:
+        for vol_num, chapters_in_vol in sorted_volumes:
             if settings.get("group_by_volumes") and total_volumes > 1:
                 f.write(f"Том {vol_num}\n\n")
                 f.write("-" * 60 + "\n\n")
 
-            for prep in volume_chapters[vol_num]:
+            for prep in chapters_in_vol:
                 f.write(self._format_chapter_to_text(prep, vol_num, total_volumes) + "\n")
 
     def _format_chapter_to_text(
         self, prepared_chapter: Dict[str, Any], volume: str, total_volumes: int
     ) -> str:
         """Форматирование одной главы в текстовый блок."""
-        ch_name = self.parser.decode_html_entities(prepared_chapter.get("name", "").strip())
-        chapter_title = self.processor.chapter_formatter.format_chapter_title(
-            ch_name, prepared_chapter["number"], volume, total_volumes
-        )
+        chapter_title = self._chapter_title(prepared_chapter, volume, total_volumes)
 
         html_content = prepared_chapter["html"]
         plain_text = self._html_to_text(html_content)

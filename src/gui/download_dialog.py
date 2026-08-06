@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..branches import extract_branch_id
-from ..creators import EpubCreator, Fb2Creator, HtmlCreator, TxtCreator
+from ..creators import CREATORS
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..processing import ContentProcessor
@@ -244,12 +244,7 @@ class DownloadWorker(QThread):
             "add_translator", processor.chapter_loader.add_translator
         )
 
-        creators = {
-            "EPUB": EpubCreator(processor),
-            "FB2": Fb2Creator(processor),
-            "HTML": HtmlCreator(processor),
-            "TXT": TxtCreator(processor),
-        }
+        creators = {name: cls(processor) for name, cls in CREATORS.items()}
 
         total_formats = len(self.selected_formats)
         for i, format_name in enumerate(self.selected_formats):

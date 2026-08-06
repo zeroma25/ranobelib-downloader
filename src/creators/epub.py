@@ -10,21 +10,16 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
-from ..branches import parse_volume_number
 from ..settings import settings
+from .base import BookCreator
 
 
-class EpubCreator:
-    def __init__(self, processor):
-        self.processor = processor
-        self.parser = processor.parser
+class EpubCreator(BookCreator):
+    """Генератор книг в формате EPUB."""
 
-    """Класс для создания EPUB-файлов"""
-
-    @property
-    def format_name(self) -> str:
-        """Возвращает имя формата книги."""
-        return "EPUB"
+    format_name = "EPUB"
+    extension = "epub"
+    description = "Универсальный формат для большинства устройств и приложений"
 
     def create(
         self,
@@ -57,7 +52,7 @@ class EpubCreator:
         book.add_item(epub.EpubNav())
 
         title = self.parser.decode_html_entities(book.title)
-        epub_filename = self.processor.file_manager.get_safe_filename(title, "epub")
+        epub_filename = self.processor.file_manager.get_safe_filename(title, self.extension)
 
         epub.write_epub(epub_filename, book, {})
 
@@ -120,10 +115,7 @@ class EpubCreator:
         print("📦 Создание EPUB...")
         for i, prep in enumerate(prepared_chapters):
             vol_num = str(prep["volume"])
-            ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
-            chapter_title_raw = self.processor.chapter_formatter.format_chapter_title(
-                ch_name_decoded, prep["number"], vol_num, total_volumes
-            )
+            chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
             chapter_title = html_lib.escape(chapter_title_raw)
 
             chapter = epub.EpubHtml(
@@ -138,12 +130,13 @@ class EpubCreator:
             for img_filename in re.findall(r"src=['\"]images/([^'\"]+)['\"]", prep["html"]):
                 referenced_images.setdefault(img_filename, None)
 
+        sorted_volumes = self._group_by_volume(prepared_chapters)
         if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
-            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
+            for vol_num, _ in sorted_volumes:
                 toc.append((epub.Section(f"Том {vol_num}"), tuple(volume_chapters[vol_num])))
         elif volume_chapters:
             all_chapters = []
-            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
+            for vol_num, _ in sorted_volumes:
                 all_chapters.extend(volume_chapters[vol_num])
             toc.extend(all_chapters)
 

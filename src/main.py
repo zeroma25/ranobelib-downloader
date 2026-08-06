@@ -17,7 +17,7 @@ from .branches import (
     get_formatted_branches_with_teams,
     get_unique_chapters_count,
 )
-from .creators import EpubCreator, Fb2Creator, HtmlCreator, TxtCreator
+from .creators import CREATORS
 from .img import ImageHandler
 from .parser import RanobeLibParser
 from .processing import ContentProcessor
@@ -54,12 +54,7 @@ def run_cli():
     signal.signal(signal.SIGINT, signal_handler)
 
     processor = ContentProcessor(api, parser, image_handler)
-    creators = [
-        EpubCreator(processor),
-        Fb2Creator(processor),
-        HtmlCreator(processor),
-        TxtCreator(processor),
-    ]
+    creators = [cls(processor) for cls in CREATORS.values()]
 
     _print_header()
     _handle_authentication(auth)

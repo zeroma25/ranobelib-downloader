@@ -11,21 +11,16 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup, Tag
 
-from ..branches import parse_volume_number
 from ..settings import settings
+from .base import BookCreator
 
 
-class HtmlCreator:
-    def __init__(self, processor):
-        self.processor = processor
-        self.parser = processor.parser
+class HtmlCreator(BookCreator):
+    """Генератор книг в формате HTML."""
 
-    """Класс для создания HTML-файлов"""
-
-    @property
-    def format_name(self) -> str:
-        """Возвращает имя формата книги."""
-        return "HTML"
+    format_name = "HTML"
+    extension = "html"
+    description = "Веб-страница со встроенными изображениями для чтения в браузере"
 
     def create(
         self,
@@ -44,7 +39,7 @@ class HtmlCreator:
         print(f"📦 Создание {self.format_name}...")
 
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
-        html_filename = self.processor.file_manager.get_safe_filename(title, "html")
+        html_filename = self.processor.file_manager.get_safe_filename(title, self.extension)
 
         with open(html_filename, "w", encoding="utf-8") as f:
             self._write_html_content(
@@ -90,22 +85,15 @@ class HtmlCreator:
         if summary:
             f.write(f'<div class="summary">{summary}</div>\n')
 
-        volume_chapters: Dict[str, List[Dict[str, Any]]] = {}
-        for chapter in prepared_chapters:
-            volume_chapters.setdefault(str(chapter["volume"]), []).append(chapter)
-
-        sorted_volumes = sorted(volume_chapters.keys(), key=parse_volume_number)
+        sorted_volumes = self._group_by_volume(prepared_chapters)
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
-        for vol_num in sorted_volumes:
+        for vol_num, chapters_in_vol in sorted_volumes:
             if settings.get("group_by_volumes") and total_volumes > 1:
                 f.write(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>\n')
 
-            for prep in volume_chapters[vol_num]:
-                ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
-                chapter_title_raw = self.processor.chapter_formatter.format_chapter_title(
-                    ch_name_decoded, prep["number"], vol_num, total_volumes
-                )
+            for prep in chapters_in_vol:
+                chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 
                 chapter_id = f'ch-{prep["volume"]}-{prep["number"]}'
@@ -265,28 +253,21 @@ class HtmlCreator:
     <h2>Оглавление</h2>
 </div>"""
 
-        volume_chapters: Dict[str, List[Dict[str, Any]]] = {}
-        for chapter in prepared_chapters:
-            volume_chapters.setdefault(str(chapter["volume"]), []).append(chapter)
-
-        sorted_volumes = sorted(volume_chapters.keys(), key=parse_volume_number)
+        sorted_volumes = self._group_by_volume(prepared_chapters)
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
         has_volumes = settings.get("group_by_volumes") and total_volumes > 1
 
         toc_list_parts = ['<ul class="toc-main-list">']
-        for vol_num in sorted_volumes:
+        for vol_num, chapters_in_vol in sorted_volumes:
             if has_volumes:
                 toc_list_parts.append(
                     f'<li><div class="toc-volume-header open"><strong>Том {vol_num}</strong></div><ul class="toc-volume-chapters open">'
                 )
 
-            for prep in volume_chapters[vol_num]:
-                ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
-                chapter_title_raw = self.processor.chapter_formatter.format_chapter_title(
-                    ch_name_decoded, prep["number"], vol_num, total_volumes
-                )
+            for prep in chapters_in_vol:
+                chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 
                 chapter_id = f'ch-{prep["volume"]}-{prep["number"]}'

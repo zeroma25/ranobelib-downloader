@@ -12,16 +12,16 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
-from ..branches import parse_volume_number
 from ..settings import settings
+from .base import BookCreator
 
 
-class Fb2Creator:
-    def __init__(self, processor):
-        self.processor = processor
-        self.parser = processor.parser
+class Fb2Creator(BookCreator):
+    """Генератор книг в формате FB2."""
 
-    """Класс для создания FB2-файлов"""
+    format_name = "FB2"
+    extension = "fb2"
+    description = "Популярный в России формат на основе XML"
 
     _FB2_NAMESPACE = "http://www.gribuser.ru/xml/fictionbook/2.0"
     _XLINK_NAMESPACE = "http://www.w3.org/1999/xlink"
@@ -105,11 +105,6 @@ class Fb2Creator:
         "section", "article", "h1", "h2", "h3", "h4", "h5", "h6",
     }
 
-    @property
-    def format_name(self) -> str:
-        """Возвращает имя формата книги."""
-        return "FB2"
-
     def create(
         self,
         novel_info: Dict[str, Any],
@@ -127,7 +122,7 @@ class Fb2Creator:
         description_xml = self._build_description_xml(novel_info, cover_filename)
 
         title = self.processor.metadata_extractor.extract_title_author_summary(novel_info)[0]
-        fb2_filename = self.processor.file_manager.get_safe_filename(title, "fb2")
+        fb2_filename = self.processor.file_manager.get_safe_filename(title, self.extension)
 
         with open(fb2_filename, "w", encoding="utf-8") as f:
             f.write('<?xml version="1.0" encoding="utf-8"?>\n')
@@ -368,10 +363,7 @@ class Fb2Creator:
         f.write("<body>\n")
         
         def process_and_write_chapter(index: int, prep: Dict[str, Any], v_num: str):
-            ch_name_decoded = self.parser.decode_html_entities(prep.get("name", "").strip())
-            chapter_title = self.processor.chapter_formatter.format_chapter_title(
-                ch_name_decoded, prep["number"], v_num, total_volumes
-            )
+            chapter_title = self._chapter_title(prep, v_num, total_volumes)
             fb2_fragment, images = self._html_to_fb2(prep["html"])
             all_referenced_images.update(images)
             
@@ -379,14 +371,15 @@ class Fb2Creator:
             f.write(f"{fb2_fragment}\n")
             f.write("</section>\n")
 
+        sorted_volumes = self._group_by_volume(prepared_chapters)
         if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
-            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
+            for vol_num, _ in sorted_volumes:
                 f.write(f'<section id="vol{vol_num}"><title><p>Том {vol_num}</p></title>\n')
                 for idx, prep in volume_chapters[vol_num]:
                     process_and_write_chapter(idx, prep, vol_num)
                 f.write("</section>\n")
         elif volume_chapters:
-            for vol_num in sorted(volume_chapters.keys(), key=parse_volume_number):
+            for vol_num, _ in sorted_volumes:
                 for idx, prep in volume_chapters[vol_num]:
                     process_and_write_chapter(idx, prep, vol_num)
         f.write("</body>\n")

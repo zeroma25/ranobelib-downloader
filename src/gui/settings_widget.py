@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..creators import CREATORS
 from ..settings import settings
 
 
@@ -130,20 +131,13 @@ class SettingsWidget(QWidget):
         formats_label.setStyleSheet("margin-top: 5px;")
         settings_layout.addWidget(formats_label)
 
-        formats = [
-            ("EPUB", "Универсальный формат для большинства устройств и приложений"),
-            ("FB2", "Популярный в России формат на основе XML"),
-            ("HTML", "Веб-страница для чтения в браузере"),
-            ("TXT", "Простой текст без форматирования и изображений"),
-        ]
-
         formats_layout = QGridLayout()
         formats_layout.setSpacing(5)
 
-        for i, (format_name, format_desc) in enumerate(formats):
+        for i, (format_name, creator_cls) in enumerate(CREATORS.items()):
             checkbox = QCheckBox(format_name)
             checkbox.setChecked(format_name == "EPUB")
-            checkbox.setToolTip(format_desc)
+            checkbox.setToolTip(creator_cls.description or format_name)
 
             row = i // 4
             col = i % 4
@@ -327,7 +321,7 @@ class SettingsWidget(QWidget):
             if checkbox is not None:
                 chain.append(checkbox)
 
-        for key in ["EPUB", "FB2", "HTML", "TXT"]:
+        for key in CREATORS:
             checkbox = self.format_checkboxes.get(key)
             if checkbox is not None:
                 chain.append(checkbox)
