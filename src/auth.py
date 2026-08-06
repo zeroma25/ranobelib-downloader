@@ -139,6 +139,14 @@ class RanobeLibAuth:
 
         return self.finish_authorization(auth_data)
 
+    def _keyring_chunk_count(self) -> int:
+        """Получение количества сохраненных чанков из keyring."""
+        try:
+            raw = keyring.get_password(self.keyring_service, f"{self.keyring_username}_count")
+            return int(raw) if raw else 0
+        except Exception:
+            return 0
+
     def save_token(self, token_data: Dict[str, Any], skip_keyring: bool = False) -> None:
         """Сохранение данных аутентификации (keyring с фолбэком на файл)."""
         saved_to_keyring = False
@@ -148,10 +156,20 @@ class RanobeLibAuth:
                 chunk_size = 1000
                 chunks = [token_json[i:i + chunk_size] for i in range(0, len(token_json), chunk_size)]
                 
-                keyring.set_password(self.keyring_service, f"{self.keyring_username}_count", str(len(chunks)))
+                old_count = self._keyring_chunk_count()
+
                 for i, chunk in enumerate(chunks):
                     keyring.set_password(self.keyring_service, f"{self.keyring_username}_{i}", chunk)
+                
+                keyring.set_password(self.keyring_service, f"{self.keyring_username}_count", str(len(chunks)))
+
                 saved_to_keyring = True
+
+                for i in range(len(chunks), old_count):
+                    try:
+                        keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                    except Exception:
+                        pass
             except Exception as e:
                 print(f"⚠️ Не удалось сохранить токен в keyring (используем фолбэк): {e}")
 
@@ -174,17 +192,16 @@ class RanobeLibAuth:
             except keyring.errors.PasswordDeleteError:
                 pass
 
-            count_str = keyring.get_password(self.keyring_service, f"{self.keyring_username}_count")
-            if count_str:
-                for i in range(int(count_str)):
-                    try:
-                        keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
-                    except keyring.errors.PasswordDeleteError:
-                        pass
+            old_count = self._keyring_chunk_count()
+            for i in range(max(old_count, 0) + 10):
                 try:
-                    keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
+                    keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
                 except keyring.errors.PasswordDeleteError:
                     pass
+            try:
+                keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
+            except keyring.errors.PasswordDeleteError:
+                pass
             print("🗑️ Токен удален из keyring (если был).")
         except Exception as e:
             print(f"⚠️ Ошибка при удалении токена из keyring: {e}")
@@ -202,15 +219,37 @@ class RanobeLibAuth:
         token_data = None
         
         try:
-            count_str = keyring.get_password(self.keyring_service, f"{self.keyring_username}_count")
-            if count_str:
+            count = self._keyring_chunk_count()
+            if count > 0:
                 token_json = ""
-                for i in range(int(count_str)):
+                chunks_read = 0
+                for i in range(count):
                     chunk = keyring.get_password(self.keyring_service, f"{self.keyring_username}_{i}")
                     if chunk is not None:
                         token_json += chunk
-                if token_json:
-                    token_data = json.loads(token_json)
+                        chunks_read += 1
+                
+                if chunks_read == count and token_json:
+                    try:
+                        token_data = json.loads(token_json)
+                    except json.JSONDecodeError:
+                        print("⚠️ Данные токена в keyring повреждены (ошибка JSON).")
+                        token_data = None
+                else:
+                    print(f"⚠️ Прочитано {chunks_read} чанков из {count}. Токен повреждён.")
+                    token_data = None
+                    
+                if token_data is None:
+                    print("🧹 Очистка поврежденных данных из keyring...")
+                    for i in range(count + 10):
+                        try:
+                            keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                        except keyring.errors.PasswordDeleteError:
+                            pass
+                    try:
+                        keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
+                    except keyring.errors.PasswordDeleteError:
+                        pass
         except Exception as e:
             print(f"⚠️ Ошибка доступа к keyring при загрузке: {e}")
 
