@@ -7,14 +7,16 @@ import os
 import re
 import secrets
 import threading
-from typing import Optional, Tuple
+from typing import Optional, Tuple, TYPE_CHECKING
 
 import requests
 from PIL import Image
 from urllib.parse import urlparse
 
 from .api import RanobeLibAPI, OperationCancelledError
-from .settings import settings
+
+if TYPE_CHECKING:
+    from .settings import DownloadOptions
 
 Image.MAX_IMAGE_PIXELS = 50_000_000
 
@@ -28,6 +30,7 @@ class ImageHandler:
 
     def __init__(self, api: RanobeLibAPI):
         self.api = api
+        self.options: Optional["DownloadOptions"] = None
         self.image_counters: dict[str, int] = {}
         self._counter_lock = threading.Lock()
         self.hash_to_filename: dict[str, str] = {}
@@ -128,7 +131,7 @@ class ImageHandler:
 
         processed_path = self._convert_image(temp_path)
 
-        if settings.get("compress_images") and not settings.get("cache_chapters", True):
+        if self.options and self.options.compress_images and not self.options.cache_chapters:
             self._compress_image(processed_path, processed_path)
 
         if deduplicate:

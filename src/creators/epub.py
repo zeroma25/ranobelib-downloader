@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
-from ..settings import settings
 from .base import BookCreator
 
 
@@ -131,7 +130,7 @@ class EpubCreator(BookCreator):
                 referenced_images.setdefault(img_filename, None)
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
-        if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
+        if self.options.group_by_volumes and total_volumes > 1 and volume_chapters:
             for vol_num, _ in sorted_volumes:
                 toc.append((epub.Section(f"Том {vol_num}"), tuple(volume_chapters[vol_num])))
         elif volume_chapters:

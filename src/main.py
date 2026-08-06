@@ -53,7 +53,7 @@ def run_cli():
 
     signal.signal(signal.SIGINT, signal_handler)
 
-    processor = ContentProcessor(api, parser, image_handler)
+    processor = ContentProcessor(api, parser, image_handler, settings.snapshot())
     creators = [cls(processor) for cls in CREATORS.values()]
 
     _print_header()
@@ -64,6 +64,8 @@ def run_cli():
 
     if _ask_change_settings():
         _change_settings()
+        processor = ContentProcessor(api, parser, image_handler, settings.snapshot())
+        creators = [cls(processor) for cls in CREATORS.values()]
     print("─" * 60)
 
     slug = _get_novel_slug(api)
@@ -109,9 +111,8 @@ def run_cli():
             print("🔄 Загрузка глав...")
             try:
                 creator = creators[0]
-                creator.processor.update_settings()
                 _, image_folder = creator.processor.file_manager.prepare_dirs(novel_info.get("id"))
-                if settings.get("cache_chapters", True):
+                if creator.processor.options.cache_chapters:
                     novel_name = novel_info.get("rus_name") or novel_info.get("name")
                     if novel_name:
                         from .cache import ChapterCache
@@ -353,40 +354,39 @@ def _generate_books(
 ):
     """Запуск процесса создания файлов книг в выбранных форматах."""
     print("─" * 60)
-    
+
     novel_id = novel_info.get("id")
     temp_dir = os.path.join(USER_DATA_DIR, "cache")
-    
-    if settings.get("cache_chapters", True):
+    opts = creators[0].processor.options
+
+    if opts.cache_chapters:
         source_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
     else:
         source_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
-        
-    if settings.get("cache_chapters", True):
+
+    if opts.cache_chapters:
         novel_name = novel_info.get("rus_name") or novel_info.get("name")
         if novel_name:
             from .cache import ChapterCache
             ChapterCache().save_novel_info(str(novel_info.get("id")), str(novel_name))
-        
+
     override_folder = None
-    
+
     if creators:
-        creators[0].processor.update_settings()
         _, image_folder = creators[0].processor.file_manager.prepare_dirs(novel_id)
         creators[0].processor.chapter_loader.prepare_chapters(novel_info, chapters_data, selected_branch_id, image_folder)
 
-    if settings.get("compress_images") and (settings.get("download_images") or settings.get("download_cover")) and creators:
-        if settings.get("cache_chapters", True):
+    if opts.compress_images and (opts.download_images or opts.download_cover) and creators:
+        if opts.cache_chapters:
             print("Сжатие изображений...")
             target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
             creators[0].processor.image_handler.compress_folder(source_folder, target_folder)
             override_folder = target_folder
-        
+
     for creator in creators:
         try:
             if override_folder:
                 creator.processor.override_image_folder = override_folder
-            creator.processor.update_settings()
 
             filename = creator.create(novel_info, chapters_data, selected_branch_id)
             print(f"✅ {creator.format_name} успешно создан: {filename}")

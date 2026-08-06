@@ -4,7 +4,11 @@
 
 import json
 import os
-from typing import Any, Dict, Optional
+from dataclasses import dataclass, fields as _dc_fields
+from typing import Any, Dict, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    pass
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER_DATA_DIR = os.path.join(APP_ROOT, "data")
@@ -91,5 +95,29 @@ class Settings:
             settings_copy["save_directory"] = self.get("save_directory")
         return settings_copy
 
+    def snapshot(self, **overrides: Any) -> "DownloadOptions":
+        """Создаёт неизменяемый снимок настроек для одной операции загрузки."""
+        return DownloadOptions.from_settings(self, **overrides)
 
-settings = Settings() 
+
+@dataclass(frozen=True)
+class DownloadOptions:
+    """Неизменяемый снимок настроек для одной операции загрузки."""
+    cache_chapters: bool = True
+    download_cover: bool = True
+    download_images: bool = True
+    compress_images: bool = True
+    add_translator: bool = False
+    group_by_volumes: bool = True
+
+    @classmethod
+    def from_settings(cls, s: Settings, **overrides: Any) -> "DownloadOptions":
+        """Создаёт снимок из настроек приложения с опциональными переопределениями."""
+        values = {f.name: s.get(f.name, f.default) for f in _dc_fields(cls)}
+        for key, val in overrides.items():
+            if key in values:
+                values[key] = val
+        return cls(**values)
+
+
+settings = Settings()

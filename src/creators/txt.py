@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
-from ..settings import settings
 from .base import BookCreator
 
 
@@ -55,7 +54,7 @@ class TxtCreator(BookCreator):
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
         for vol_num, chapters_in_vol in sorted_volumes:
-            if settings.get("group_by_volumes") and total_volumes > 1:
+            if self.options.group_by_volumes and total_volumes > 1:
                 f.write(f"Том {vol_num}\n\n")
                 f.write("-" * 60 + "\n\n")
 

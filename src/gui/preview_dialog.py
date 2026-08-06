@@ -50,18 +50,17 @@ class ContentLoader(QThread):
             if self._stop.is_set():
                 return
             from ..settings import USER_DATA_DIR, settings
+            from ..processing import ContentProcessor
             import os
             
             novel_id = str(self.novel_info.get("id"))
-            
-            if settings.get("cache_chapters", True):
-                from ..processing import ContentProcessor
-                
+            options = settings.snapshot()
+
+            if options.cache_chapters:
                 image_folder = os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}")
                 os.makedirs(image_folder, exist_ok=True)
 
-                processor = ContentProcessor(self.api, self.parser, self.image_handler)
-                processor.update_settings()
+                processor = ContentProcessor(self.api, self.parser, self.image_handler, options)
 
                 branch_id_str = self.branch_id if self.branch_id and self.branch_id != "0" else "0"
                 volume = str(self.chapter_info.get("volume", "1"))
@@ -138,8 +137,9 @@ class ContentLoader(QThread):
                 if html_content:
                     from bs4 import BeautifulSoup, Tag
                     from ..processing import HtmlProcessor
+                    from ..settings import DownloadOptions
                     
-                    html_processor = HtmlProcessor(None, None)
+                    html_processor = HtmlProcessor(None, None, DownloadOptions())
                     
                     soup = BeautifulSoup(html_content, "lxml")
                     for img in soup.find_all("img"):

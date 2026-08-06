@@ -27,7 +27,7 @@ from ..creators import CREATORS
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..processing import ContentProcessor
-from ..settings import USER_DATA_DIR
+from ..settings import USER_DATA_DIR, settings
 
 
 class DownloadWorker(QThread):
@@ -59,7 +59,7 @@ class DownloadWorker(QThread):
         self.parser = parser
         self.image_handler = image_handler
         self.save_dir = save_dir
-        self.options = options
+        self.overrides = options
         self.is_cancelled = False
         self._temp_dir = ""
 
@@ -90,7 +90,7 @@ class DownloadWorker(QThread):
             except Exception:
                 pass
 
-        if self.options.get("cache_chapters", True):
+        if self.overrides.get("cache_chapters", True):
             self._temp_dir = os.path.join(temp_dir_base, f"cache_images_{novel_id}")
         else:
             self._temp_dir = temp_images_dir
@@ -99,7 +99,7 @@ class DownloadWorker(QThread):
         try:
             os.makedirs(self._temp_dir, exist_ok=True)
             
-            if self.options.get("cache_chapters", True):
+            if self.overrides.get("cache_chapters", True):
                 novel_name = self.novel_info.get("rus_name") or self.novel_info.get("name")
                 if novel_name:
                     from ..cache import ChapterCache
@@ -127,18 +127,8 @@ class DownloadWorker(QThread):
         total_chapters = len(self.selected_chapters)
         self.progress_update.emit("Подготовка к загрузке глав...", 0)
 
-        processor = ContentProcessor(self.api, self.parser, self.image_handler)
-        processor.update_settings()
-
-        processor.chapter_loader.download_cover_enabled = self.options.get(
-            "download_cover", processor.chapter_loader.download_cover_enabled
-        )
-        processor.html_processor.download_images_enabled = self.options.get(
-            "download_images", processor.html_processor.download_images_enabled
-        )
-        processor.chapter_loader.add_translator = self.options.get(
-            "add_translator", processor.chapter_loader.add_translator
-        )
+        download_options = settings.snapshot(**self.overrides)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, download_options)
 
         non_cached_chapters_done = 0
         total_download_time = 0.0
@@ -217,32 +207,23 @@ class DownloadWorker(QThread):
         """Создание книг в выбранных форматах"""
         novel_id = self.novel_info.get("id")
         temp_dir = os.path.join(USER_DATA_DIR, "cache")
-        
-        if self.options.get("cache_chapters", True):
+
+        if self.overrides.get("cache_chapters", True):
             source_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
         else:
             source_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
-            
+
         override_folder = None
-        
-        if self.options.get("compress_images") and (self.options.get("download_images") or self.options.get("download_cover")) and self.selected_formats:
-            if self.options.get("cache_chapters", True):
+
+        if self.overrides.get("compress_images") and (self.overrides.get("download_images") or self.overrides.get("download_cover")) and self.selected_formats:
+            if self.overrides.get("cache_chapters", True):
                 self.progress_update.emit("Сжатие изображений...", 0)
                 target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
                 self.image_handler.compress_folder(source_folder, target_folder)
                 override_folder = target_folder
 
-        processor = ContentProcessor(self.api, self.parser, self.image_handler)
-        processor.update_settings()
-        processor.chapter_loader.download_cover_enabled = self.options.get(
-            "download_cover", processor.chapter_loader.download_cover_enabled
-        )
-        processor.html_processor.download_images_enabled = self.options.get(
-            "download_images", processor.html_processor.download_images_enabled
-        )
-        processor.chapter_loader.add_translator = self.options.get(
-            "add_translator", processor.chapter_loader.add_translator
-        )
+        download_options = settings.snapshot(**self.overrides)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, download_options)
 
         creators = {name: cls(processor) for name, cls in CREATORS.items()}
 

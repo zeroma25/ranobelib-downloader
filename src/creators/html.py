@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup, Tag
 
-from ..settings import settings
 from .base import BookCreator
 
 
@@ -78,7 +77,7 @@ class HtmlCreator(BookCreator):
         f.write(f"<h1>{html_lib.escape(self.parser.decode_html_entities(title))}</h1>\n")
         if author:
             f.write(f"<h2>{html_lib.escape(self.parser.decode_html_entities(author))}</h2>\n")
-        if cover_filename and self.processor.chapter_loader.download_cover_enabled:
+        if cover_filename and self.options.download_cover:
             src = self._embed_image_src(f"images/{cover_filename}", image_folder)
             f.write(f'<div class="cover"><img src="{src}" alt="Обложка"></div>\n')
 
@@ -89,7 +88,7 @@ class HtmlCreator(BookCreator):
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
         for vol_num, chapters_in_vol in sorted_volumes:
-            if settings.get("group_by_volumes") and total_volumes > 1:
+            if self.options.group_by_volumes and total_volumes > 1:
                 f.write(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>\n')
 
             for prep in chapters_in_vol:
@@ -257,7 +256,7 @@ class HtmlCreator(BookCreator):
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
-        has_volumes = settings.get("group_by_volumes") and total_volumes > 1
+        has_volumes = self.options.group_by_volumes and total_volumes > 1
 
         toc_list_parts = ['<ul class="toc-main-list">']
         for vol_num, chapters_in_vol in sorted_volumes:

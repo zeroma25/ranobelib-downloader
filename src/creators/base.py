@@ -3,9 +3,12 @@
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from ..branches import parse_volume_number
+
+if TYPE_CHECKING:
+    from ..settings import DownloadOptions
 
 
 class BookCreator(ABC):
@@ -37,6 +40,11 @@ class BookCreator(ABC):
         selected_branch_id: Optional[str] = None,
     ) -> str:
         """Создать файл книги и вернуть путь к нему."""
+
+    @property
+    def options(self) -> "DownloadOptions":
+        """Неизменяемый снимок настроек текущей операции загрузки."""
+        return self.processor.options
 
     def _group_by_volume(
         self, chapters: List[Dict[str, Any]]

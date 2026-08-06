@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
-from ..settings import settings
 from .base import BookCreator
 
 
@@ -372,7 +371,7 @@ class Fb2Creator(BookCreator):
             f.write("</section>\n")
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
-        if settings.get("group_by_volumes") and total_volumes > 1 and volume_chapters:
+        if self.options.group_by_volumes and total_volumes > 1 and volume_chapters:
             for vol_num, _ in sorted_volumes:
                 f.write(f'<section id="vol{vol_num}"><title><p>Том {vol_num}</p></title>\n')
                 for idx, prep in volume_chapters[vol_num]:

@@ -16,18 +16,15 @@ from .branches import extract_branch_id, parse_chapter_number, parse_volume_numb
 from .cache import ChapterCache
 from .img import ImageHandler
 from .parser import RanobeLibParser
-from .settings import USER_DATA_DIR, settings
+from .settings import USER_DATA_DIR, settings, DownloadOptions
 
 
 class FileManager:
     """Управление файлами и директориями."""
-    
-    def __init__(self):
-        self.override_image_folder = None
-        self.update_settings()
 
-    def update_settings(self):
-        self.cache_chapters = settings.get("cache_chapters", True)
+    def __init__(self, options: DownloadOptions):
+        self.options = options
+        self.override_image_folder = None
 
     def prepare_dirs(self, novel_id: Any) -> Tuple[str, str]:
         """Подготовка каталога загрузок и временного каталога."""
@@ -39,7 +36,7 @@ class FileManager:
             
         temp_dir = os.path.join(USER_DATA_DIR, "cache")
         os.makedirs(temp_dir, exist_ok=True)
-        if self.cache_chapters:
+        if self.options.cache_chapters:
             image_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
         else:
             image_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
@@ -152,13 +149,10 @@ class MetadataExtractor:
 class HtmlProcessor:
     """Обработка HTML контента."""
     
-    def __init__(self, image_handler: ImageHandler, parser: RanobeLibParser):
+    def __init__(self, image_handler: ImageHandler, parser: RanobeLibParser, options: DownloadOptions):
         self.image_handler = image_handler
         self.parser = parser
-        self.update_settings()
-
-    def update_settings(self):
-        self.download_images_enabled = settings.get("download_images")
+        self.options = options
 
     def process_html_images(self, soup: BeautifulSoup, image_folder: str, branch_id: str) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
@@ -166,7 +160,7 @@ class HtmlProcessor:
             if not isinstance(img, Tag):
                 continue
 
-            if not self.download_images_enabled:
+            if not self.options.download_images:
                 img.decompose()
                 continue
 
@@ -238,9 +232,12 @@ class HtmlProcessor:
 class ChapterFormatter:
     """Форматирование текстовых блоков и заголовков."""
 
+    def __init__(self, options: DownloadOptions):
+        self.options = options
+
     def format_chapter_title(self, chapter_name: str, chapter_number: str, volume_number: str, total_volumes: int) -> str:
         """Форматирует заголовок главы с учетом настроек (group_by_volumes)."""
-        if total_volumes > 1 and not settings.get("group_by_volumes") and volume_number != "0":
+        if total_volumes > 1 and not self.options.group_by_volumes and volume_number != "0":
             title = f"Том {volume_number} Глава {chapter_number}"
         else:
             title = f"Глава {chapter_number}"
@@ -258,18 +255,13 @@ class ChapterLoader:
     _global_cache: "OrderedDict[Tuple[Any, Optional[str]], List[Dict[str, Any]]]" = OrderedDict()
     _MAX_CACHED_NOVELS = 2
 
-    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, html_processor: HtmlProcessor):
+    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, html_processor: HtmlProcessor, options: DownloadOptions):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
         self.html_processor = html_processor
+        self.options = options
         self.cache = ChapterCache()
-        self.update_settings()
-
-    def update_settings(self):
-        self.cache_chapters = settings.get("cache_chapters", True)
-        self.download_cover_enabled = settings.get("download_cover")
-        self.add_translator = settings.get("add_translator")
 
     @classmethod
     def clear_cache(cls, novel_id: Any) -> None:
@@ -291,7 +283,7 @@ class ChapterLoader:
 
     def download_cover(self, novel_info: Dict[str, Any], image_folder: str) -> Optional[str]:
         """Скачивание обложки."""
-        if not self.download_cover_enabled:
+        if not self.options.download_cover:
             return None
 
         cover_filename: Optional[str] = None
@@ -326,8 +318,6 @@ class ChapterLoader:
         image_folder: str,
     ) -> List[Dict[str, Any]]:
         """Получение списка подготовленных глав."""
-        self.update_settings()
-
         cache_key = (novel_info.get("id"), selected_branch_id)
         with self._cache_lock:
             if cache_key in self._global_cache:
@@ -463,7 +453,7 @@ class ChapterLoader:
         processed_html = None
         is_cached = False
 
-        if self.cache_chapters:
+        if self.options.cache_chapters:
             cached = self.cache.get_chapter(novel_id, branch_id, volume, number)
             if cached:
                 html = cached.get("html", "")
@@ -498,12 +488,12 @@ class ChapterLoader:
             if fetched_name:
                 chapter_name = fetched_name
             processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
-            if self.cache_chapters:
+            if self.options.cache_chapters:
                 self.cache.save_chapter(
                     novel_id, branch_id, volume, number, chapter_name, processed_html
                 )
 
-        if self.add_translator and isinstance(branch, dict):
+        if self.options.add_translator and isinstance(branch, dict):
             translator_names = []
 
             teams = branch.get("teams")
@@ -540,18 +530,20 @@ class ChapterLoader:
 class ContentProcessor:
     """Фасад для доступа к компонентам обработки контента."""
     
-    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler):
+    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, options: DownloadOptions):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
+        self.options = options
         
-        self.file_manager = FileManager()
+        self.image_handler.options = options
+        
+        self.file_manager = FileManager(options)
         self.metadata_extractor = MetadataExtractor(parser, api)
-        self.html_processor = HtmlProcessor(image_handler, parser)
-        self.chapter_loader = ChapterLoader(api, parser, image_handler, self.html_processor)
-        self.chapter_formatter = ChapterFormatter()
+        self.html_processor = HtmlProcessor(image_handler, parser, options)
+        self.chapter_loader = ChapterLoader(api, parser, image_handler, self.html_processor, options)
+        self.chapter_formatter = ChapterFormatter(options)
         
-        self.update_settings()
 
     @property
     def override_image_folder(self):
@@ -560,12 +552,6 @@ class ContentProcessor:
     @override_image_folder.setter
     def override_image_folder(self, value):
         self.file_manager.override_image_folder = value
-
-    def update_settings(self):
-        """Обновление настроек во всех подсистемах."""
-        self.file_manager.update_settings()
-        self.html_processor.update_settings()
-        self.chapter_loader.update_settings()
         
     @classmethod
     def clear_novel_cache(cls, novel_id: Any) -> None:
