@@ -2,6 +2,7 @@
 Модуль для работы с API RanobeLIB
 """
 
+import random
 import threading
 import time
 from collections import deque
@@ -11,10 +12,9 @@ from urllib.parse import urlparse
 import requests
 from requests.auth import AuthBase
 
-DEFAULT_REQUESTS_LIMIT = 90
+DEFAULT_REQUESTS_LIMIT = 100
 REQUESTS_PERIOD = 60
 REQUEST_TIMEOUT = 10
-RETRY_DELAYS = [3, 3, 30, 30, 30]
 
 
 class DomainRestrictedAuth(AuthBase):
@@ -35,6 +35,85 @@ class OperationCancelledError(Exception):
     """Исключение, выбрасываемое при отмене операции."""
 
 
+class RateLimiter:
+    """Локальный Token Bucket для контроля частоты запросов."""
+
+    def __init__(self, limit: int = 100, period: float = 60.0):
+        self._limit = limit
+        self._period = period
+        self._timestamps: Deque[float] = deque()
+        self._lock = threading.Lock()
+        self._retry_after_until = 0.0
+        
+        self._last_remaining = limit
+        self._req_counter = 0
+        self._last_response_req_id = -1
+        self._last_reset_req_id = -1
+
+    def acquire(self, cancel: threading.Event) -> int:
+        """Ожидает доступности токена и возвращает уникальный ID запроса (req_id)."""
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                if now < self._retry_after_until:
+                    wait = self._retry_after_until - now
+                else:
+                    while self._timestamps and now - self._timestamps[0] >= self._period:
+                        self._timestamps.popleft()
+                    if len(self._timestamps) < self._limit:
+                        self._timestamps.append(now)
+                        req_id = self._req_counter
+                        self._req_counter += 1
+                        return req_id
+                    wait = self._period - (now - self._timestamps[0])
+            if cancel.wait(timeout=min(wait, 0.5)):
+                raise OperationCancelledError("Операция отменена")
+
+    def observe(self, response: requests.Response, req_id: int) -> None:
+        """Синхронизация состояния Token Bucket с заголовками ответа сервера."""
+        with self._lock:
+            if response.status_code == 429:
+                retry_after = response.headers.get("Retry-After", "")
+                if retry_after.replace(".", "", 1).isdigit():
+                    self._retry_after_until = time.monotonic() + float(retry_after)
+                else:
+                    deficit = self._limit - len(self._timestamps)
+                    now = time.monotonic()
+                    for _ in range(max(0, deficit)):
+                        self._timestamps.append(now)
+                return
+
+            if req_id < self._last_reset_req_id:
+                return
+
+            limit_str = response.headers.get("X-RateLimit-Limit")
+            if limit_str and limit_str.isdigit():
+                self._limit = max(1, int(limit_str))
+
+            remaining_str = response.headers.get("X-RateLimit-Remaining")
+            if remaining_str and remaining_str.isdigit():
+                remaining = int(remaining_str)
+                used_server = self._limit - remaining
+
+                if req_id > self._last_response_req_id:
+                    reset_detected = remaining > self._last_remaining
+                    self._last_remaining = remaining
+                    self._last_response_req_id = req_id
+
+                    if reset_detected:
+                        self._timestamps.clear()
+                        self._last_reset_req_id = req_id
+                        for _ in range(max(0, used_server)):
+                            self._timestamps.append(time.monotonic())
+                        return
+
+                if used_server > len(self._timestamps):
+                    deficit = used_server - len(self._timestamps)
+                    now = time.monotonic()
+                    for _ in range(deficit):
+                        self._timestamps.append(now)
+
+
 class RanobeLibAPI:
     """Класс для работы с API RanobeLIB"""
 
@@ -50,11 +129,9 @@ class RanobeLibAPI:
                 "Site-Id": "3",
             }
         )
-        self.rate_limit = DEFAULT_REQUESTS_LIMIT
-        self.rate_remaining = DEFAULT_REQUESTS_LIMIT
-        self.window_start_time = time.monotonic()
-        self.token_refresh_callback: Optional[Callable[[], bool]] = None
         self.cancellation_event = threading.Event()
+        self.rate_limiter = RateLimiter(DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD)
+        self.token_refresh_callback: Optional[Callable[[], bool]] = None
 
     def cancel_pending_requests(self):
         """Установка флага отмены для ожидающих запросов."""
@@ -85,11 +162,6 @@ class RanobeLibAPI:
         retry: bool = True,
     ) -> Dict[str, Any]:
         """Выполнение запроса к API с контролем частоты, обработкой ошибок и повторными попытками."""
-        if self.cancellation_event.is_set():
-            raise OperationCancelledError("Операция отменена")
-            
-        self.wait_for_rate_limit()
-        
         if self.cancellation_event.is_set():
             raise OperationCancelledError("Операция отменена")
 
@@ -192,22 +264,6 @@ class RanobeLibAPI:
         data = self.make_request(url, retry=False)
         return data.get("data", {})
 
-    def wait_for_rate_limit(self) -> None:
-        """Динамическая задержка на основе реальных заголовков сервера."""
-        if self.rate_remaining <= 2:
-            elapsed = time.monotonic() - self.window_start_time
-            wait_time = REQUESTS_PERIOD - elapsed
-            if wait_time > 0:
-                self._interruptible_sleep(wait_time)
-            self.window_start_time = time.monotonic()
-            
-        elif self.rate_remaining <= 10:
-            elapsed = time.monotonic() - self.window_start_time
-            remaining_time = REQUESTS_PERIOD - elapsed
-            if remaining_time > 0:
-                delay = remaining_time / self.rate_remaining
-                self._interruptible_sleep(delay)
-
     def _interruptible_sleep(self, duration: float):
         """Приостанавливает выполнение на заданное время, но может быть прервано событием отмены."""
         if duration <= 0:
@@ -219,46 +275,46 @@ class RanobeLibAPI:
                 raise OperationCancelledError("Операция отменена")
 
     def _retry_request(self, func: Callable, *args, **kwargs) -> Any:
-        """Выполнение функции с повторными попытками."""
-        for i, delay in enumerate(RETRY_DELAYS):
+        """Выполнение функции с экспоненциальным backoff и джиттером."""
+        MAX_ATTEMPTS = 5
+        BASE_DELAY = 2.0
+        
+        for attempt in range(MAX_ATTEMPTS):
             try:
                 return func(*args, **kwargs)
+            except requests.exceptions.HTTPError as e:
+                status = e.response.status_code if e.response is not None else 0
+                if 400 <= status < 500 and status not in (408, 429):
+                    raise
+                if attempt == MAX_ATTEMPTS - 1:
+                    raise
+                delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
+                print(f"\n⚠️ Ошибка HTTP {status}: {e}. Попытка {attempt + 2}/{MAX_ATTEMPTS} через {delay:.1f} сек...")
+                self._interruptible_sleep(delay)
             except requests.exceptions.RequestException as e:
-                is_last_attempt = i == len(RETRY_DELAYS) - 1
-                is_long_delay = delay >= 30
-
-                if is_long_delay:
-                    print(f"\n⚠️ Ошибка соединения: {e}. Следующая попытка через {delay} секунд...")
-
-                if is_last_attempt:
+                if attempt == MAX_ATTEMPTS - 1:
                     print(f"❌ Соединение не установлено: {e}. Проверьте подключение к сети или попробуйте позже.")
                     raise
-
+                delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
+                print(f"\n⚠️ Ошибка соединения: {e}. Попытка {attempt + 2}/{MAX_ATTEMPTS} через {delay:.1f} сек...")
                 self._interruptible_sleep(delay)
 
         return None
 
     def _perform_request(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
+        req_id = self.rate_limiter.acquire(self.cancellation_event)
         try:
             response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
-
-            limit_header = response.headers.get("X-RateLimit-Limit")
-            if limit_header and limit_header.isdigit():
-                self.rate_limit = int(limit_header)
-
-            remaining_header = response.headers.get("X-RateLimit-Remaining")
-            if remaining_header and remaining_header.isdigit():
-                new_remaining = int(remaining_header)
-                if new_remaining > self.rate_remaining:
-                    self.window_start_time = time.monotonic()
-                self.rate_remaining = new_remaining
+            self.rate_limiter.observe(response, req_id)
 
             if response.status_code == 401 and self.token_refresh_callback:
                 print("\n🔑 Токен недействителен. Попытка обновления...")
                 if self.token_refresh_callback():
                     print("✅ Токен обновлен. Повторяем запрос...")
+                    req_id = self.rate_limiter.acquire(self.cancellation_event)
                     response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+                    self.rate_limiter.observe(response, req_id)
                 else:
                     print("⚠️ Не удалось обновить токен.")
 
