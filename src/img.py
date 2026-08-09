@@ -20,9 +20,11 @@ if TYPE_CHECKING:
 
 Image.MAX_IMAGE_PIXELS = 50_000_000
 
-MAX_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_IMAGE_BYTES = 50 * 1024 * 1024
 CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 30
+PARTIAL_HASH_BYTES = 64 * 1024
+EARLY_ABORT_MIN_REMAINING_BYTES = 512 * 1024
 
 
 class ImageHandler:
@@ -35,6 +37,9 @@ class ImageHandler:
         self._counter_lock = threading.Lock()
         self.hash_to_filename: dict[str, str] = {}
         self.size_to_filenames: dict[int, list[str]] = {}
+        self.partial_hash_to_filename: dict[tuple[int, str], str] = {}
+        self._partial_hash_scanned: set[tuple[str, int]] = set()
+        self.url_cache: dict[tuple[str, str], str] = {}
         self.populated_folders: set[str] = set()
 
     def reset(self):
@@ -43,6 +48,9 @@ class ImageHandler:
             self.image_counters = {}
         self.hash_to_filename = {}
         self.size_to_filenames = {}
+        self.partial_hash_to_filename = {}
+        self._partial_hash_scanned = set()
+        self.url_cache = {}
         self.populated_folders = set()
 
     def _init_counter(self, folder: str, prefix: str) -> None:
@@ -99,6 +107,21 @@ class ImageHandler:
                     if file_hash and file_hash not in self.hash_to_filename:
                         self.hash_to_filename[file_hash] = filename
 
+    def _ensure_partial_hashes_for_size(self, folder: str, size: int) -> None:
+        """Лениво считает частичные хэши для уже существующих файлов заданного размера."""
+        cache_key = (folder, size)
+        if cache_key in self._partial_hash_scanned:
+            return
+        self._partial_hash_scanned.add(cache_key)
+
+        for filename in self.size_to_filenames.get(size, []):
+            filepath = os.path.join(folder, filename)
+            if not os.path.exists(filepath):
+                continue
+            partial_hash = self._get_partial_hash(filepath)
+            if partial_hash:
+                self.partial_hash_to_filename.setdefault((size, partial_hash), filename)
+
     def download_image(
         self,
         url: str,
@@ -108,7 +131,15 @@ class ImageHandler:
         filename_prefix: str = "img",
     ) -> Optional[str]:
         """Скачивание, обработка и сохранение изображения."""
+        cache_key = (folder, url)
+
+        if deduplicate:
+            cached_name = self.url_cache.get(cache_key)
+            if cached_name and os.path.exists(os.path.join(folder, cached_name)):
+                return cached_name
+
         file_hash = None
+        processed_partial_hash = None
         processed_size = -1
 
         if deduplicate:
@@ -117,10 +148,18 @@ class ImageHandler:
         os.makedirs(folder, exist_ok=True)
 
         try:
-            content, content_type = self._fetch_image(url)
+            content, content_type, early_match = self._fetch_image(
+                url,
+                partial_hash_cache=self.partial_hash_to_filename if deduplicate else None,
+                folder=folder,
+            )
         except (requests.exceptions.RequestException, ValueError) as e:
             print(f"\n⚠️ Ошибка при скачивании изображения {url}: {e}")
             return None
+
+        if early_match:
+            self.url_cache[cache_key] = early_match
+            return early_match
 
         ext = self._get_extension_from_content_type(content_type)
         temp_name = f"temp_{secrets.token_hex(8)}{ext}"
@@ -149,13 +188,14 @@ class ImageHandler:
                             if ex_hash and ex_hash not in self.hash_to_filename:
                                 self.hash_to_filename[ex_hash] = existing_filename
 
-            file_hash = self._get_file_hash(processed_path)
+            file_hash, processed_partial_hash = self._get_full_and_partial_hash(processed_path)
             if file_hash and file_hash in self.hash_to_filename:
                 target_filename = self.hash_to_filename[file_hash]
                 target_path = os.path.join(folder, target_filename)
                 if os.path.exists(target_path):
                     if os.path.exists(processed_path):
                         os.remove(processed_path)
+                    self.url_cache[cache_key] = target_filename
                     return target_filename
                 else:
                     del self.hash_to_filename[file_hash]
@@ -184,17 +224,33 @@ class ImageHandler:
                         pass
                 return None
 
-        if deduplicate and file_hash:
-            self.hash_to_filename[file_hash] = final_name
-            if processed_size > 0:
-                if processed_size not in self.size_to_filenames:
-                    self.size_to_filenames[processed_size] = []
-                if final_name not in self.size_to_filenames[processed_size]:
-                    self.size_to_filenames[processed_size].append(final_name)
+        if deduplicate:
+            self.url_cache[cache_key] = final_name
+
+            if file_hash:
+                self.hash_to_filename[file_hash] = final_name
+                if processed_size > 0:
+                    if processed_size not in self.size_to_filenames:
+                        self.size_to_filenames[processed_size] = []
+                    if final_name not in self.size_to_filenames[processed_size]:
+                        self.size_to_filenames[processed_size].append(final_name)
+
+            raw_partial_hash = hashlib.blake2b(
+                content[:PARTIAL_HASH_BYTES], digest_size=16
+            ).hexdigest()
+            self.partial_hash_to_filename[(len(content), raw_partial_hash)] = final_name
+
+            if processed_size > 0 and processed_partial_hash:
+                self.partial_hash_to_filename[(processed_size, processed_partial_hash)] = final_name
 
         return final_name
 
-    def _fetch_image(self, url: str) -> Tuple[bytes, Optional[str]]:
+    def _fetch_image(
+        self,
+        url: str,
+        partial_hash_cache: Optional[dict[tuple[int, str], str]] = None,
+        folder: Optional[str] = None,
+    ) -> Tuple[bytes, Optional[str], Optional[str]]:
         """Скачивание содержимого изображения и его Content-Type с повторными попытками."""
         def fetch():
             full_url = self.api.site_url.rstrip("/") + url if url.startswith("/") else url
@@ -215,23 +271,51 @@ class ImageHandler:
             )
             try:
                 response.raise_for_status()
-                
+
                 declared = response.headers.get("Content-Length")
-                if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
-                    raise ValueError(f"Изображение слишком велико: {int(declared) // 1024} КБ")
+                declared_size = int(declared) if declared and declared.isdigit() else None
+                if declared_size and declared_size > MAX_IMAGE_BYTES:
+                    raise ValueError(f"Изображение слишком велико: {declared_size // 1024} КБ")
+
+                if partial_hash_cache is not None and declared_size is not None and folder is not None:
+                    self._ensure_partial_hashes_for_size(folder, declared_size)
 
                 content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
-                
+
+                def check_prefix_match(prefix: bytes) -> Optional[str]:
+                    if not partial_hash_cache or declared_size is None or folder is None:
+                        return None
+                    prefix_hash = hashlib.blake2b(prefix, digest_size=16).hexdigest()
+                    candidate = partial_hash_cache.get((declared_size, prefix_hash))
+                    if candidate and os.path.exists(os.path.join(folder, candidate)):
+                        return candidate
+                    return None
+
                 buf = bytearray()
+                match_result: Optional[str] = None
+                checked_prefix = partial_hash_cache is None or declared_size is None
                 for chunk in response.iter_content(64 * 1024):
                     buf.extend(chunk)
+
+                    if not checked_prefix and len(buf) >= PARTIAL_HASH_BYTES:
+                        checked_prefix = True
+                        match_result = check_prefix_match(bytes(buf[:PARTIAL_HASH_BYTES]))
+
+                        if match_result and declared_size is not None:
+                            remaining = declared_size - len(buf)
+                            if remaining >= EARLY_ABORT_MIN_REMAINING_BYTES:
+                                return bytes(buf), content_type, match_result
+
                     if len(buf) > MAX_IMAGE_BYTES:
                         raise ValueError("Изображение превысило лимит размера")
 
-                return bytes(buf), content_type
+                if not checked_prefix:
+                    match_result = check_prefix_match(bytes(buf))
+
+                return bytes(buf), content_type, match_result
             finally:
                 response.close()
-            
+
         return self.api._retry_request(fetch)
 
     def _get_extension_from_content_type(self, content_type: Optional[str]) -> str:
@@ -314,3 +398,35 @@ class ImageHandler:
         except OSError as e:
             print(f"\n⚠️ Не удалось вычислить хэш изображения {filepath}: {e}")
             return None
+
+    def _get_partial_hash(self, filepath: str, max_bytes: int = PARTIAL_HASH_BYTES) -> Optional[str]:
+        """Вычисление BLAKE2b-хэша первых max_bytes байт файла (для быстрого раннего сравнения)."""
+        try:
+            hash_obj = hashlib.blake2b(digest_size=16)
+            with open(filepath, "rb") as f:
+                hash_obj.update(f.read(max_bytes))
+            return hash_obj.hexdigest()
+        except OSError as e:
+            print(f"\n⚠️ Не удалось вычислить частичный хэш изображения {filepath}: {e}")
+            return None
+
+    def _get_full_and_partial_hash(
+        self, filepath: str, max_bytes: int = PARTIAL_HASH_BYTES
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Считает полный хэш и хэш первых max_bytes байт за один проход по файлу."""
+        try:
+            full_hash = hashlib.blake2b(digest_size=16)
+            partial_hash = hashlib.blake2b(digest_size=16)
+            read_so_far = 0
+            with open(filepath, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    full_hash.update(chunk)
+                    if read_so_far < max_bytes:
+                        partial_hash.update(chunk[: max_bytes - read_so_far])
+                    read_so_far += len(chunk)
+            if read_so_far == 0:
+                return None, None
+            return full_hash.hexdigest(), partial_hash.hexdigest()
+        except OSError as e:
+            print(f"\n⚠️ Не удалось вычислить хэши изображения {filepath}: {e}")
+            return None, None
