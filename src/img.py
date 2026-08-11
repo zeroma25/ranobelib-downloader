@@ -296,11 +296,21 @@ class ImageHandler:
 
             try:
                 site_netloc = urlparse(self.api.site_url).netloc
+                api_netloc = urlparse(self.api.api_url).netloc
                 target_netloc = urlparse(full_url).netloc
-                if site_netloc and target_netloc and target_netloc == site_netloc:
-                    self.api.wait_for_rate_limit()
-            except Exception:
-                pass
+                
+                is_trusted_host = bool(
+                    site_netloc and target_netloc and
+                    (target_netloc == site_netloc or target_netloc == "cdnlibs.org" or target_netloc.endswith(".cdnlibs.org"))
+                )
+                is_api_host = bool(api_netloc and target_netloc and target_netloc == api_netloc)
+            except ValueError:
+                is_trusted_host = False
+                is_api_host = False
+
+            req_id = None
+            if is_trusted_host:
+                req_id = self.api.rate_limiter.acquire(self.api.cancellation_event)
 
             if self.api.cancellation_event.is_set():
                 raise OperationCancelledError
@@ -309,6 +319,8 @@ class ImageHandler:
                 full_url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True
             )
             try:
+                if req_id is not None and is_api_host:
+                    self.api.rate_limiter.observe(response, req_id)
                 response.raise_for_status()
 
                 declared = response.headers.get("Content-Length")
