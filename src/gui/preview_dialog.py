@@ -5,7 +5,7 @@
 from typing import Any, Dict
 import threading
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
 
 from ..api import OperationCancelledError, RanobeLibAPI
@@ -17,7 +17,7 @@ from ..parser import RanobeLibParser
 class ContentLoader(QThread):
     """Рабочий поток для загрузки содержимого главы"""
 
-    content_loaded = pyqtSignal(str)
+    content_loaded = pyqtSignal(str, list)
     error_occurred = pyqtSignal(str)
     chapter_cached = pyqtSignal(str, str, str, str)
     title_loaded = pyqtSignal(str)
@@ -39,10 +39,11 @@ class ContentLoader(QThread):
         self.branch_id = branch_id
         self.image_handler = image_handler
         self._stop = threading.Event()
+        self._temp_files_to_delete = []
+        self._result_emitted = False
 
     def request_stop(self):
         self._stop.set()
-        self.api.cancel_pending_requests()
 
     def run(self):
         """Загружает содержимое главы"""
@@ -52,7 +53,7 @@ class ContentLoader(QThread):
             from ..settings import USER_DATA_DIR, settings
             from ..processing import ContentProcessor
             import os
-            
+
             novel_id = str(self.novel_info.get("id"))
             options = settings.snapshot()
 
@@ -83,14 +84,14 @@ class ContentLoader(QThread):
                 from ..cache import ChapterCache
                 cache = ChapterCache()
                 is_from_cache = False
-                
+
                 cached = cache.get_chapter(novel_id, branch_id_str, volume, number)
                 if cached and cached.get("html"):
                     is_from_cache = True
 
                 processed_chapter = processor.chapter_loader._process_single_chapter(ch_data, self.novel_info, image_folder)
                 html_content = processed_chapter.get("html", "")
-                
+
                 fetched_name = processed_chapter.get("name")
                 if fetched_name:
                     self.title_loaded.emit(fetched_name)
@@ -107,7 +108,9 @@ class ContentLoader(QThread):
                 if not is_from_cache:
                     self.chapter_cached.emit(novel_id, branch_id_str, volume, number)
 
-                self.content_loaded.emit(html_content)
+                html_content = self._process_images_in_content(html_content)
+                self._result_emitted = True
+                self.content_loaded.emit(html_content, list(self._temp_files_to_delete))
             else:
                 novel_slug = self.novel_info.get("slug_url") or f"{novel_id}--{self.novel_info.get('slug')}"
                 if not novel_slug:
@@ -133,46 +136,149 @@ class ContentLoader(QThread):
                         )
                     else:
                         html_content = str(content)
-                        
+
                 if html_content:
                     from bs4 import BeautifulSoup, Tag
                     from ..processing import HtmlProcessor
                     from ..settings import DownloadOptions
-                    
+
                     html_processor = HtmlProcessor(None, None, DownloadOptions())
-                    
+
                     soup = BeautifulSoup(html_content, "lxml")
                     for img in soup.find_all("img"):
                         if isinstance(img, Tag):
                             img.insert_before(soup.new_tag("br"))
                             img.insert_after(soup.new_tag("br"))
-                    
+
                     html_processor.cleanup_html_text(soup)
                     html_content = html_processor.convert_br_to_paragraphs(soup)
-                    
+
                     soup = BeautifulSoup(html_content, "lxml")
                     html_content = str(soup)
-                    
+
                     import re
                     body_match = re.search(r'<body[^>]*>(.*?)</body>', html_content, re.IGNORECASE | re.DOTALL)
                     if body_match:
                         html_content = body_match.group(1).strip()
-                
+
                 if not html_content:
                     raise ValueError("Содержимое главы пустое")
-                self.content_loaded.emit(html_content)
+                html_content = self._process_images_in_content(html_content)
+                self._result_emitted = True
+                self.content_loaded.emit(html_content, list(self._temp_files_to_delete))
 
         except OperationCancelledError:
             return
         except Exception as e:
             self.error_occurred.emit(str(e))
         finally:
+            if not getattr(self, '_result_emitted', False):
+                import os
+                for file_path in getattr(self, '_temp_files_to_delete', []):
+                    try:
+                        if os.path.exists(file_path):
+                            os.remove(file_path)
+                    except Exception:
+                        pass
+                if hasattr(self, '_temp_files_to_delete'):
+                    self._temp_files_to_delete.clear()
+
             self.api.close_thread_session()
+
+    def _process_images_in_content(self, content: str) -> str:
+        """Обрабатывает изображения в содержимом, сохраняя их во временную папку"""
+        import re
+
+        def replace_image(match):
+            if self._stop.is_set():
+                return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Загрузка отменена]</div></div>'
+
+            img_url = match.group(1)
+            try:
+                import os
+                if img_url.startswith('data:'):
+                    return f'<div class="image-container"><img src="{img_url}" alt="Изображение"></div>'
+
+                from ..settings import USER_DATA_DIR
+                from PyQt6.QtCore import QUrl
+
+                novel_id = str(self.novel_info.get("id"))
+
+                check_paths = [
+                    img_url,
+                    os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else "",
+                    os.path.join(USER_DATA_DIR, "cache", f"temp_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else ""
+                ]
+
+                local_path = None
+                for path in check_paths:
+                    if path and os.path.exists(path):
+                        local_path = path
+                        break
+
+                if local_path:
+                    res_url = QUrl.fromLocalFile(os.path.abspath(local_path)).toString()
+                    return f'<div class="image-container"><img src="{res_url}" alt="Изображение"></div>'
+
+                if img_url.startswith('/'):
+                    img_url = f"https://ranobelib.me{img_url}"
+                elif not img_url.startswith(('http://', 'https://')):
+                    img_url = f"https://ranobelib.me/{img_url}"
+
+                response = self.api.session.get(img_url, timeout=10)
+                if self._stop.is_set():
+                    return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Загрузка отменена]</div></div>'
+                response.raise_for_status()
+
+                content_type = response.headers.get("content-type", "").lower()
+                ext = ".jpg"
+                if "image/png" in content_type:
+                    ext = ".png"
+                elif "image/gif" in content_type:
+                    ext = ".gif"
+                elif "image/webp" in content_type:
+                    ext = ".webp"
+                elif "image/svg" in content_type:
+                    ext = ".svg"
+                else:
+                    lower_url = img_url.lower()
+                    if lower_url.endswith(".png") or ".png?" in lower_url:
+                        ext = ".png"
+                    elif lower_url.endswith(".gif") or ".gif?" in lower_url:
+                        ext = ".gif"
+                    elif lower_url.endswith(".webp") or ".webp?" in lower_url:
+                        ext = ".webp"
+
+                import uuid
+                temp_filename = f"img_{uuid.uuid4().hex}{ext}"
+                temp_dir = os.path.join(USER_DATA_DIR, "cache", f"preview_images_{novel_id}")
+                os.makedirs(temp_dir, exist_ok=True)
+
+                temp_path = os.path.join(temp_dir, temp_filename)
+                with open(temp_path, "wb") as f:
+                    f.write(response.content)
+
+                if hasattr(self, '_temp_files_to_delete'):
+                    self._temp_files_to_delete.append(temp_path)
+
+                res_url = QUrl.fromLocalFile(os.path.abspath(temp_path)).toString()
+                return f'<div class="image-container"><img src="{res_url}" alt="Изображение"></div>'
+
+            except Exception as e:
+                print(f"Ошибка загрузки изображения {img_url}: {e}")
+                return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Изображение не загружено]</div></div>'
+
+        pattern = r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>'
+        processed_content = re.sub(pattern, replace_image, content)
+        processed_content = re.sub(r'<p[^>]*>\s*(<div class="image-container">.*?</div>)\s*(</p>)?', r'\1', processed_content, flags=re.IGNORECASE | re.DOTALL)
+        processed_content = re.sub(r'(<div class="image-container">.*?</div>)\s*</p>', r'\1', processed_content, flags=re.IGNORECASE | re.DOTALL)
+
+        return processed_content
 
 
 class PreviewDialog(QDialog):
     """Диалог для предпросмотра главы с настройками отображения"""
-    
+
     chapter_cached = pyqtSignal(str, str, str, str)
 
     def __init__(
@@ -264,65 +370,65 @@ class PreviewDialog(QDialog):
             color: #e0e0e0;
             background-color: transparent;
         }}
-        
+
         p {{
             text-indent: 15px;  /* Красная строка */
             margin: 0.5em 0;
             text-align: justify;
         }}
-        
+
         h1, h2, h3, h4, h5, h6 {{
             text-indent: 0;
             margin: 1.5em 0 1em 0;
             font-weight: bold;
         }}
-        
+
         h1 {{ font-size: {self.font_size + 6}px; }}
         h2 {{ font-size: {self.font_size + 4}px; }}
         h3 {{ font-size: {self.font_size + 2}px; }}
-        
+
         .image-container {{
             display: block;
             margin: 2em 0;
             text-align: center;
             clear: both;
         }}
-        
+
         .image-container img {{
             max-width: 100%;
             height: auto;
             display: inline-block;
             border-radius: 4px;
         }}
-        
+
         /* Обеспечиваем отступы от текста */
         p + .image-container {{
             margin-top: 2em;
         }}
-        
+
         .image-container + p {{
             margin-top: 2em;
         }}
-        
+
         .image-container + * {{
             margin-top: 1.5em;
         }}
-        
+
         blockquote {{
             border-left: 3px solid #2a82da;
             padding-left: 1em;
             margin: 1em 0;
             font-style: italic;
         }}
-        
+
         em, i {{
             font-style: italic;
         }}
-        
+
         strong, b {{
             font-weight: bold;
         }}
-        
+
         hr {{
             border: none;
             border-top: 1px solid #555555;
@@ -354,10 +460,12 @@ class PreviewDialog(QDialog):
         self.content_loader.title_loaded.connect(self._update_window_title)
         self.content_loader.start()
 
-    def _on_content_loaded(self, content: str):
+    def _on_content_loaded(self, content: str, temp_files: list):
         """Обработка успешной загрузки содержимого"""
         try:
-            self.original_content = self._process_images_in_content(content)
+            self.original_content = content
+            if hasattr(self, '_temp_files_to_delete'):
+                self._temp_files_to_delete.extend(temp_files)
             self._update_content_display()
 
         except Exception as e:
@@ -392,7 +500,7 @@ class PreviewDialog(QDialog):
             styled_content = self._setup_content_styles() + self.original_content
             self.content_area.clear()
             self.content_area.setHtml(styled_content)
-            self.content_area.verticalScrollBar().setValue(0)     
+            self.content_area.verticalScrollBar().setValue(0)
             self.content_area.update()
             self.content_area.repaint()
 
@@ -406,92 +514,6 @@ class PreviewDialog(QDialog):
             </div>
             """
         )
-
-    def _process_images_in_content(self, content: str) -> str:
-        """Обрабатывает изображения в содержимом, сохраняя их во временную папку"""
-        import re
-
-        def replace_image(match):
-            img_url = match.group(1)
-            try:
-                import os
-                if img_url.startswith('data:'):
-                    return f'<div class="image-container"><img src="{img_url}" alt="Изображение"></div>'
-                    
-                from ..settings import USER_DATA_DIR
-                from PyQt6.QtCore import QUrl
-                import hashlib
-                
-                novel_id = str(self.novel_info.get("id"))
-                
-                check_paths = [
-                    img_url,
-                    os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else "",
-                    os.path.join(USER_DATA_DIR, "cache", f"temp_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else ""
-                ]
-                
-                local_path = None
-                for path in check_paths:
-                    if path and os.path.exists(path):
-                        local_path = path
-                        break
-                        
-                if local_path:
-                    res_url = QUrl.fromLocalFile(os.path.abspath(local_path)).toString()
-                    return f'<div class="image-container"><img src="{res_url}" alt="Изображение"></div>'
-
-                if img_url.startswith('/'):
-                    img_url = f"https://ranobelib.me{img_url}"
-                elif not img_url.startswith(('http://', 'https://')):
-                    img_url = f"https://ranobelib.me/{img_url}"
-                
-                response = self.api.session.get(img_url, timeout=10)
-                response.raise_for_status()
-
-                content_type = response.headers.get("content-type", "").lower()
-                ext = ".jpg"
-                if "image/png" in content_type:
-                    ext = ".png"
-                elif "image/gif" in content_type:
-                    ext = ".gif"
-                elif "image/webp" in content_type:
-                    ext = ".webp"
-                elif "image/svg" in content_type:
-                    ext = ".svg"
-                else:
-                    lower_url = img_url.lower()
-                    if lower_url.endswith(".png") or ".png?" in lower_url:
-                        ext = ".png"
-                    elif lower_url.endswith(".gif") or ".gif?" in lower_url:
-                        ext = ".gif"
-                    elif lower_url.endswith(".webp") or ".webp?" in lower_url:
-                        ext = ".webp"
-
-                import uuid
-                temp_filename = f"img_{uuid.uuid4().hex}{ext}"
-                temp_dir = os.path.join(USER_DATA_DIR, "cache", f"preview_images_{novel_id}")
-                os.makedirs(temp_dir, exist_ok=True)
-                
-                temp_path = os.path.join(temp_dir, temp_filename)
-                with open(temp_path, "wb") as f:
-                    f.write(response.content)
-
-                if hasattr(self, '_temp_files_to_delete'):
-                    self._temp_files_to_delete.append(temp_path)
-
-                res_url = QUrl.fromLocalFile(os.path.abspath(temp_path)).toString()
-                return f'<div class="image-container"><img src="{res_url}" alt="Изображение"></div>'
-
-            except Exception as e:
-                print(f"Ошибка загрузки изображения {img_url}: {e}")
-                return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Изображение не загружено]</div></div>'
-
-        pattern = r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>'
-        processed_content = re.sub(pattern, replace_image, content)
-        processed_content = re.sub(r'<p[^>]*>\s*(<div class="image-container">.*?</div>)\s*(</p>)?', r'\1', processed_content, flags=re.IGNORECASE | re.DOTALL)
-        processed_content = re.sub(r'(<div class="image-container">.*?</div>)\s*</p>', r'\1', processed_content, flags=re.IGNORECASE | re.DOTALL)
-
-        return processed_content
 
     def _increase_font(self):
         """Увеличивает размер шрифта"""
@@ -519,7 +541,7 @@ class PreviewDialog(QDialog):
             while self.current_zoom_factor < 0.95:
                 self.content_area.zoomIn(1)
                 self.current_zoom_factor *= 1.1
-        
+
         self.font_size = 12
         self.current_zoom_factor = 1.0
         self.font_size_label.setText(f"{self.font_size}px")
@@ -531,14 +553,23 @@ class PreviewDialog(QDialog):
 
     def closeEvent(self, event):
         """Обработка закрытия диалога"""
+        if getattr(self, '_is_closing', False):
+            self._cleanup_temp_files()
+            super().closeEvent(event)
+            return
+
         if self.content_loader and self.content_loader.isRunning():
+            self._is_closing = True
             self.content_loader.request_stop()
-            if not self.content_loader.wait(5000):
-                self.setWindowTitle("Завершение загрузки...")
-                event.ignore()
-                QTimer.singleShot(500, self.close)
-                return
-            
+            self.content_loader.finished.connect(self.close)
+            self.hide()
+            event.ignore()
+            return
+
+        self._cleanup_temp_files()
+        super().closeEvent(event)
+
+    def _cleanup_temp_files(self):
         if hasattr(self, '_temp_files_to_delete'):
             import os
             for file_path in self._temp_files_to_delete:
@@ -548,7 +579,7 @@ class PreviewDialog(QDialog):
                 except Exception as e:
                     print(f"Ошибка удаления временного файла {file_path}: {e}")
             self._temp_files_to_delete.clear()
-            
+
             novel_id = str(self.novel_info.get("id"))
             from ..settings import USER_DATA_DIR
             temp_dir = os.path.join(USER_DATA_DIR, "cache", f"preview_images_{novel_id}")
@@ -556,6 +587,4 @@ class PreviewDialog(QDialog):
                 if os.path.exists(temp_dir) and not os.listdir(temp_dir):
                     os.rmdir(temp_dir)
             except Exception:
-                pass
-                
-        super().closeEvent(event) 
+                pass 
