@@ -450,48 +450,28 @@ class ChapterLoader:
         novel_id = str(novel_info.get("id"))
         
         chapter_name = ch_info.get("name")
-        processed_html = None
+        raw_html = None
         is_cached = False
 
         if self.options.cache_chapters:
             cached = self.cache.get_chapter(novel_id, branch_id, volume, number)
             if cached:
-                html = cached.get("html", "")
+                raw_html = cached.get("html", "")
                 cached_name = cached.get("name")
-                all_images_exist = True
-                
-                for match in re.finditer(r'<img[^>]*src=["\'](images/[^"\']+)["\']', html):
-                    img_filename = os.path.basename(match.group(1))
-                    img_path = os.path.join(image_folder, img_filename)
-                    if not os.path.exists(img_path):
-                        all_images_exist = False
-                        print(f"⚠️ Изображение {img_filename} из кэша не найдено. Глава будет перекачана.")
-                        break
-                
-                if all_images_exist:
-                    processed_html = html
-                    is_cached = True
-                    if cached_name:
-                        chapter_name = cached_name
-                else:
-                    for match in re.finditer(r'<img[^>]*src=["\'](images/[^"\']+)["\']', html):
-                        img_filename = os.path.basename(match.group(1))
-                        img_path = os.path.join(image_folder, img_filename)
-                        if os.path.exists(img_path):
-                            try:
-                                os.remove(img_path)
-                            except OSError:
-                                pass
+                is_cached = True
+                if cached_name:
+                    chapter_name = cached_name
 
-        if processed_html is None:
+        if raw_html is None:
             raw_html, fetched_name = self._fetch_chapter_html(novel_info, volume, number, branch_id)
             if fetched_name:
                 chapter_name = fetched_name
-            processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
             if self.options.cache_chapters:
                 self.cache.save_chapter(
-                    novel_id, branch_id, volume, number, chapter_name, processed_html
+                    novel_id, branch_id, volume, number, chapter_name, raw_html
                 )
+
+        processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
 
         if self.options.add_translator and isinstance(branch, dict):
             translator_names = []

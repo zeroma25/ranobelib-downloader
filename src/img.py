@@ -14,6 +14,7 @@ from PIL import Image
 from urllib.parse import urlparse
 
 from .api import RanobeLibAPI, OperationCancelledError
+from .cache import ChapterCache
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions
@@ -41,6 +42,20 @@ class ImageHandler:
         self._partial_hash_scanned: set[tuple[str, int]] = set()
         self.url_cache: dict[tuple[str, str], str] = {}
         self.populated_folders: set[str] = set()
+        self.persistent_cache = ChapterCache()
+
+    def _save_to_persistent_cache(self, folder: str, url: str, filename: str) -> None:
+        """Сохраняет запись в персистентный кэш, если разрешено настройками."""
+        if not (self.options and self.options.cache_chapters):
+            return
+            
+        folder_basename = os.path.basename(os.path.normpath(folder))
+        try:
+            filepath = os.path.join(folder, filename)
+            size = os.path.getsize(filepath)
+            self.persistent_cache.save_image(folder_basename, url, filename, size)
+        except OSError:
+            pass
 
     def reset(self):
         """Сброс состояния обработчика для новой сессии скачивания."""
@@ -138,6 +153,25 @@ class ImageHandler:
             if cached_name and os.path.exists(os.path.join(folder, cached_name)):
                 return cached_name
 
+            if self.options and self.options.cache_chapters:
+                folder_basename = os.path.basename(os.path.normpath(folder))
+                entry = self.persistent_cache.get_cached_image(folder_basename, url)
+                if entry:
+                    candidate_path = os.path.join(folder, entry["filename"])
+                    try:
+                        on_disk_size = os.path.getsize(candidate_path)
+                    except OSError:
+                        on_disk_size = None
+                    if on_disk_size is not None:
+                        if on_disk_size == entry["size"]:
+                            self.url_cache[cache_key] = entry["filename"]
+                            return entry["filename"]
+                        else:
+                            try:
+                                os.remove(candidate_path)
+                            except OSError:
+                                pass
+
         file_hash = None
         processed_partial_hash = None
         processed_size = -1
@@ -159,6 +193,8 @@ class ImageHandler:
 
         if early_match:
             self.url_cache[cache_key] = early_match
+            if deduplicate:
+                self._save_to_persistent_cache(folder, url, early_match)
             return early_match
 
         ext = self._get_extension_from_content_type(content_type)
@@ -196,6 +232,7 @@ class ImageHandler:
                     if os.path.exists(processed_path):
                         os.remove(processed_path)
                     self.url_cache[cache_key] = target_filename
+                    self._save_to_persistent_cache(folder, url, target_filename)
                     return target_filename
                 else:
                     del self.hash_to_filename[file_hash]
@@ -242,6 +279,8 @@ class ImageHandler:
 
             if processed_size > 0 and processed_partial_hash:
                 self.partial_hash_to_filename[(processed_size, processed_partial_hash)] = final_name
+
+            self._save_to_persistent_cache(folder, url, final_name)
 
         return final_name
 

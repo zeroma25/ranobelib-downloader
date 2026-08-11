@@ -57,27 +57,43 @@ class ChapterCache:
         """Инициализация таблиц базы данных."""
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         with self._db_lock, self.conn:
-            self.conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS chapters (
-                    novel_id TEXT,
-                    branch_id TEXT,
-                    volume TEXT,
-                    number TEXT,
-                    name TEXT,
-                    html TEXT,
-                    PRIMARY KEY (novel_id, branch_id, volume, number)
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            if version < 1:
+                self.conn.execute("DROP TABLE IF EXISTS chapters")
+                
+                self.conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS chapters (
+                        novel_id TEXT,
+                        branch_id TEXT,
+                        volume TEXT,
+                        number TEXT,
+                        name TEXT,
+                        raw_html TEXT,
+                        PRIMARY KEY (novel_id, branch_id, volume, number)
+                    )
+                    """
                 )
-                """
-            )
-            self.conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS novels (
-                    novel_id TEXT PRIMARY KEY,
-                    name TEXT
+                self.conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS novels (
+                        novel_id TEXT PRIMARY KEY,
+                        name TEXT
+                    )
+                    """
                 )
-                """
-            )
+                self.conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS images (
+                        folder TEXT NOT NULL,
+                        url TEXT NOT NULL,
+                        filename TEXT NOT NULL,
+                        size INTEGER,
+                        PRIMARY KEY (folder, url)
+                    )
+                    """
+                )
+                self.conn.execute("PRAGMA user_version = 1")
 
     def save_novel_info(self, novel_id: str, name: str):
         """Сохранение информации о новелле для отображения в списке кэша."""
@@ -108,7 +124,7 @@ class ChapterCache:
             cursor = self.conn.cursor()
             cursor.execute(
                 """
-                SELECT name, html FROM chapters
+                SELECT name, raw_html FROM chapters
                 WHERE novel_id = ? AND branch_id = ? AND volume = ? AND number = ?
                 """,
                 (str(novel_id), str(branch_id), str(volume), str(number)),
@@ -143,23 +159,26 @@ class ChapterCache:
         volume: str,
         number: str,
         name: Optional[str],
-        html: str,
+        raw_html: str,
     ):
         """Сохранение главы в кэш."""
         with self._db_lock, self.conn:
             self.conn.execute(
                 """
-                INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, html)
+                INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, raw_html)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (str(novel_id), str(branch_id), str(volume), str(number), name, html),
+                (str(novel_id), str(branch_id), str(volume), str(number), name, raw_html),
             )
 
     def clear_novel_cache(self, novel_id: str, clear_images: bool = True):
         """Очистка кэша (и изображений) для конкретной новеллы."""
+        folder_basename = f"cache_images_{novel_id}"
         with self._db_lock, self.conn:
             self.conn.execute("DELETE FROM chapters WHERE novel_id = ?", (str(novel_id),))
             self.conn.execute("DELETE FROM novels WHERE novel_id = ?", (str(novel_id),))
+            if clear_images:
+                self.conn.execute("DELETE FROM images WHERE folder = ?", (folder_basename,))
         
         if clear_images:
             temp_dir = os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}")
@@ -175,6 +194,8 @@ class ChapterCache:
             with self.conn:
                 self.conn.execute("DELETE FROM chapters")
                 self.conn.execute("DELETE FROM novels")
+                if clear_images:
+                    self.conn.execute("DELETE FROM images")
             self.conn.execute("VACUUM")
         
         if clear_images:
@@ -190,3 +211,24 @@ class ChapterCache:
                                 os.remove(item_path)
                         except OSError:
                             pass
+
+    def get_cached_image(self, folder_basename: str, url: str) -> Optional[Dict[str, Any]]:
+        """Получение информации о закэшированном изображении."""
+        with self._db_lock:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "SELECT filename, size FROM images WHERE folder = ? AND url = ?",
+                (folder_basename, url)
+            )
+            row = cursor.fetchone()
+            if row:
+                return {"filename": row[0], "size": row[1]}
+            return None
+
+    def save_image(self, folder_basename: str, url: str, filename: str, size: int):
+        """Сохранение информации о скачанном изображении."""
+        with self._db_lock, self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO images (folder, url, filename, size) VALUES (?, ?, ?, ?)",
+                (folder_basename, url, filename, size)
+            )
