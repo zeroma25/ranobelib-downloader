@@ -122,6 +122,7 @@ class DownloadWorker(QThread):
                 self.error.emit(str(e))
         finally:
             self._cleanup_temp_files()
+            self.api.close_thread_session()
             if should_emit_finish:
                 self.download_finished.emit(self.created_files)
 

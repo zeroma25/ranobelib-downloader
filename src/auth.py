@@ -281,8 +281,11 @@ class RanobeLibAuth:
 
         return token_data
 
-    def refresh_token(self) -> bool:
+    def refresh_token(self, expected_epoch: Optional[int] = None) -> bool:
         """Обновление access-токена с помощью refresh-токена."""
+        if expected_epoch is None:
+            expected_epoch = self.api.get_auth_epoch()
+            
         token_data = self.load_token()
         if not token_data or "refresh_token" not in token_data:
             return False
@@ -296,10 +299,16 @@ class RanobeLibAuth:
             "client_id": 1,
             "refresh_token": refresh_token_str,
         }
-        headers = dict(self.api.session.headers)
+        session = self.api.session
+        headers = dict(session.headers)
 
         try:
-            response = self.api.session.post(token_url, json=payload, headers=headers, timeout=10)
+            old_auth = session.auth
+            session.auth = None
+            try:
+                response = session.post(token_url, json=payload, headers=headers, timeout=10)
+            finally:
+                session.auth = old_auth
 
             if response.status_code == 400:
                 print("⚠️ Refresh-токен недействителен. Требуется повторная авторизация.")
@@ -310,7 +319,9 @@ class RanobeLibAuth:
 
             if "access_token" in new_token_data:
                 print("✅ Токен успешно обновлён")
-                self.api.set_token(new_token_data["access_token"])
+                if not self.api.set_token(new_token_data["access_token"], expected_epoch=expected_epoch):
+                    print("⚠️ Токен отклонен: состояние авторизации изменилось (вероятно выход из аккаунта).")
+                    return False
                 self.save_token(new_token_data)
                 return True
             else:

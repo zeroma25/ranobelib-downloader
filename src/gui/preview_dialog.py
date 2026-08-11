@@ -166,6 +166,8 @@ class ContentLoader(QThread):
             return
         except Exception as e:
             self.error_occurred.emit(str(e))
+        finally:
+            self.api.close_thread_session()
 
 
 class PreviewDialog(QDialog):

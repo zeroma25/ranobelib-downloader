@@ -54,4 +54,6 @@ def run_gui():
     main_window = MainWindow()
     main_window.show()
 
-    return app.exec() 
+    result = app.exec()
+    main_window.api.close_thread_session()
+    return result 

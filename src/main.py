@@ -134,6 +134,7 @@ def run_cli():
         print("\n⛔️ Прервано пользователем.")
     finally:
         _cleanup_temp_folder(novel_info.get("id"))
+        api.close_thread_session()
 
 
 def _print_header():

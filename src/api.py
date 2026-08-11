@@ -120,8 +120,23 @@ class RanobeLibAPI:
     def __init__(self):
         self.api_url = "https://api.cdnlibs.org/api/manga/"
         self.site_url = "https://ranobelib.me"
-        self.session = requests.Session()
-        self.session.headers.update(
+        
+        self._local = threading.local()
+        self._token: Optional[str] = None
+        self._token_lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
+        self._token_generation = 0
+        self._auth_epoch = 0
+        self._last_failed_refresh_time = 0.0
+        self._last_failed_refresh_generation = -1
+
+        self.cancellation_event = threading.Event()
+        self.rate_limiter = RateLimiter(DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD)
+        self.token_refresh_callback: Optional[Callable[[int], bool]] = None
+
+    def _build_session(self) -> requests.Session:
+        s = requests.Session()
+        s.headers.update(
             {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
                 "Origin": self.site_url,
@@ -129,31 +144,109 @@ class RanobeLibAPI:
                 "Site-Id": "3",
             }
         )
-        self.cancellation_event = threading.Event()
-        self.rate_limiter = RateLimiter(DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD)
-        self.token_refresh_callback: Optional[Callable[[], bool]] = None
+        adapter = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        return s
+
+    def _get_session_and_generation(self) -> tuple[requests.Session, int]:
+        """Возвращает сессию для текущего потока и актуальное поколение токена атомарно."""
+        s = getattr(self._local, "session", None)
+        if s is None:
+            s = self._local.session = self._build_session()
+            self._local.token_generation = -1
+            
+        with self._token_lock:
+            generation = self._token_generation
+            local_generation = getattr(self._local, "token_generation", -1)
+            
+            if local_generation != generation:
+                s.auth = DomainRestrictedAuth(self._token) if self._token else None
+                self._local.token_generation = generation
+                
+            return s, generation
+
+    @property
+    def session(self) -> requests.Session:
+        """Отдельная Session на каждый поток."""
+        return self._get_session_and_generation()[0]
+
+    def close_thread_session(self) -> None:
+        """Закрывает сессию текущего потока и освобождает ресурсы (сокеты)."""
+        session = getattr(self._local, "session", None)
+        if session is not None:
+            session.close()
+            del self._local.session
+            if hasattr(self._local, "token_generation"):
+                del self._local.token_generation
 
     def cancel_pending_requests(self):
         """Установка флага отмены для ожидающих запросов."""
         self.cancellation_event.set()
 
-    def set_token_refresh_callback(self, callback: Callable[[], bool]):
+    def set_token_refresh_callback(self, callback: Callable[[int], bool]):
         """Установка функции-обработчика для обновления токена."""
         self.token_refresh_callback = callback
 
-    def set_token(self, token: str) -> None:
+    def set_token(self, token: str, expected_epoch: Optional[int] = None) -> bool:
         """Установка токена для авторизованных запросов."""
         token = token.strip()
-        if token:
-            self.session.auth = DomainRestrictedAuth(token)
-            if "Authorization" in self.session.headers:
-                del self.session.headers["Authorization"]
+        if not token:
+            return False
+        with self._token_lock:
+            if expected_epoch is not None and expected_epoch != self._auth_epoch:
+                return False
+            self._token = token
+            self._token_generation += 1
+            return True
+
+    def get_auth_epoch(self) -> int:
+        """Возвращает текущую эпоху авторизации (увеличивается при каждом выходе)."""
+        with self._token_lock:
+            return self._auth_epoch
 
     def clear_token(self) -> None:
         """Очистка токена из заголовков сессии."""
-        self.session.auth = None
-        if "Authorization" in self.session.headers:
-            del self.session.headers["Authorization"]
+        with self._token_lock:
+            self._token = None
+            self._token_generation += 1
+            self._auth_epoch += 1
+
+    def _refresh_token_once(self, failed_generation: int) -> bool:
+        """Гарантирует, что refresh выполняет только один поток."""
+        if getattr(self._local, "refresh_in_progress", False):
+            return False
+
+        with self._refresh_lock:
+            with self._token_lock:
+                if self._token_generation != failed_generation:
+                    return self._token is not None
+                    
+                now = time.monotonic()
+                if self._last_failed_refresh_generation == failed_generation and (now - self._last_failed_refresh_time) < 10.0:
+                    return False
+                    
+                current_epoch = self._auth_epoch
+
+            self._local.refresh_in_progress = True
+            try:
+                callback = self.token_refresh_callback
+                if not callback:
+                    return False
+                    
+                success = callback(current_epoch)
+            finally:
+                self._local.refresh_in_progress = False
+
+            with self._token_lock:
+                if not success:
+                    self._last_failed_refresh_generation = failed_generation
+                    self._last_failed_refresh_time = time.monotonic()
+                    return False
+                    
+                if self._auth_epoch != current_epoch:
+                    return False
+                return self._token_generation != failed_generation
 
     def make_request(
         self,
@@ -305,15 +398,18 @@ class RanobeLibAPI:
         """Непосредственное выполнение запроса и обработка ответа."""
         req_id = self.rate_limiter.acquire(self.cancellation_event)
         try:
-            response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+            session, request_generation = self._get_session_and_generation()
+
+            response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
             self.rate_limiter.observe(response, req_id)
 
             if response.status_code == 401 and self.token_refresh_callback:
                 print("\n🔑 Токен недействителен. Попытка обновления...")
-                if self.token_refresh_callback():
+                if self._refresh_token_once(request_generation):
                     print("✅ Токен обновлен. Повторяем запрос...")
                     req_id = self.rate_limiter.acquire(self.cancellation_event)
-                    response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+                    session, _ = self._get_session_and_generation()
+                    response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
                     self.rate_limiter.observe(response, req_id)
                 else:
                     print("⚠️ Не удалось обновить токен.")

@@ -86,6 +86,8 @@ class NovelInfoWorker(QThread):
             self.info_loaded.emit(novel_info, chapters_data, thumb_b64)
         except Exception as e:
             self.error.emit(str(e))
+        finally:
+            self.api.close_thread_session()
 
 
 class MainWindow(QMainWindow):

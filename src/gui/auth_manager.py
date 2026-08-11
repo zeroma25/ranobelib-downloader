@@ -73,15 +73,15 @@ class AvatarLoader(QThread):
     avatar_loaded = pyqtSignal(QPixmap)
     error = pyqtSignal(str)
 
-    def __init__(self, url: str, session, parent=None):
+    def __init__(self, url: str, api, parent=None):
         super().__init__(parent)
         self.url = url
-        self.session = session
+        self.api = api
 
     def run(self):
         """Запуск загрузки изображения."""
         try:
-            response = self.session.get(self.url, timeout=10)
+            response = self.api.session.get(self.url, timeout=10)
             response.raise_for_status()
             pixmap = QPixmap()
             if not pixmap.loadFromData(response.content):
@@ -89,6 +89,8 @@ class AvatarLoader(QThread):
             self.avatar_loaded.emit(pixmap)
         except Exception as e:
             self.error.emit(str(e))
+        finally:
+            self.api.close_thread_session()
 
 
 class SilentWebEnginePage(QWebEnginePage if QWebEnginePage else object):
@@ -478,7 +480,7 @@ class AuthManager(QObject):
                 target_widget.setFixedSize(height, height)
             target_widget.setEnabled(False)
 
-        self.avatar_worker = AvatarLoader(avatar_url, self.api.session)
+        self.avatar_worker = AvatarLoader(avatar_url, self.api)
 
         def on_avatar_loaded(avatar_pixmap: QPixmap):
             """Обработка успешной загрузки аватара."""
