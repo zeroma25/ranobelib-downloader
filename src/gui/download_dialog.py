@@ -213,6 +213,10 @@ class DownloadWorker(QThread):
         else:
             source_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
 
+        download_options = settings.snapshot(**self.overrides)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, download_options)
+        self.novel_info["cover_filename"] = processor.chapter_loader.download_cover(self.novel_info, source_folder)
+
         override_folder = None
 
         if self.overrides.get("compress_images") and (self.overrides.get("download_images") or self.overrides.get("download_cover")) and self.selected_formats:
@@ -221,9 +225,6 @@ class DownloadWorker(QThread):
                 target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
                 self.image_handler.compress_folder(source_folder, target_folder)
                 override_folder = target_folder
-
-        download_options = settings.snapshot(**self.overrides)
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, download_options)
 
         creators = {name: cls(processor) for name, cls in CREATORS.items()}
 

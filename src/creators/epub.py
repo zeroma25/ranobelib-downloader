@@ -82,7 +82,7 @@ class EpubCreator(BookCreator):
         self, book: epub.EpubBook, novel_info: Dict[str, Any], image_folder: str
     ) -> Optional[epub.EpubCoverHtml]:
         """Скачивание и установка обложки."""
-        cover_path = self.processor.chapter_loader.download_cover(novel_info, image_folder)
+        cover_path = novel_info.get("cover_filename")
         if not cover_path:
             return None
 

@@ -116,7 +116,7 @@ class Fb2Creator(BookCreator):
         prepared_chapters = self.processor.chapter_loader.prepare_chapters(
             novel_info, chapters_data, selected_branch_id, image_folder
         )
-        cover_filename = self.processor.chapter_loader.download_cover(novel_info, image_folder)
+        cover_filename = novel_info.get("cover_filename")
 
         description_xml = self._build_description_xml(novel_info, cover_filename)
 

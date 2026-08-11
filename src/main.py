@@ -375,6 +375,7 @@ def _generate_books(
     if creators:
         _, image_folder = creators[0].processor.file_manager.prepare_dirs(novel_id)
         creators[0].processor.chapter_loader.prepare_chapters(novel_info, chapters_data, selected_branch_id, image_folder)
+        novel_info["cover_filename"] = creators[0].processor.chapter_loader.download_cover(novel_info, image_folder)
 
     if opts.compress_images and (opts.download_images or opts.download_cover) and creators:
         if opts.cache_chapters:
