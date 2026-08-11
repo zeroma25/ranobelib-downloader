@@ -80,6 +80,11 @@ class DownloadWorker(QThread):
         self.image_handler.reset()
         self.api.cancellation_event.clear()
 
+        cache_enabled = self.overrides.get("cache_chapters", settings.get("cache_chapters"))
+        if not cache_enabled and len(self.selected_formats) == 1 and self.selected_formats[0] == "TXT":
+            self.overrides["download_images"] = False
+            self.overrides["download_cover"] = False
+
         novel_id = self.novel_info.get("id")
         temp_dir_base = os.path.join(USER_DATA_DIR, "cache")
         temp_images_dir = os.path.join(temp_dir_base, f"temp_images_{novel_id}")
@@ -97,8 +102,6 @@ class DownloadWorker(QThread):
 
         should_emit_finish = True
         try:
-            os.makedirs(self._temp_dir, exist_ok=True)
-            
             if self.overrides.get("cache_chapters", True):
                 novel_name = self.novel_info.get("rus_name") or self.novel_info.get("name")
                 if novel_name:

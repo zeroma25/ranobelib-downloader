@@ -359,6 +359,15 @@ def _generate_books(
     temp_dir = os.path.join(USER_DATA_DIR, "cache")
     opts = creators[0].processor.options
 
+    if not opts.cache_chapters and len(creators) == 1 and creators[0].format_name == "TXT":
+        from dataclasses import replace
+        new_opts = replace(opts, download_images=False, download_cover=False)
+        old_proc = creators[0].processor
+        new_proc = ContentProcessor(old_proc.api, old_proc.parser, old_proc.image_handler, new_opts)
+        for creator in creators:
+            creator.processor = new_proc
+        opts = new_opts
+
     if opts.cache_chapters:
         source_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
     else:
