@@ -11,6 +11,7 @@ from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
 from ..branches import branch_sort_key, extract_branch_id, get_formatted_branches_with_teams
+from ..cache import ChapterCache
 from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
 from .settings_widget import SettingsWidget
@@ -19,8 +20,9 @@ from .settings_widget import SettingsWidget
 class ChaptersWidget(QWidget):
     """Виджет для отображения и выбора глав"""
 
-    def __init__(self):
+    def __init__(self, cache: ChapterCache):
         super().__init__()
+        self.cache = cache
         self.novel_info = None
         self.chapters_data = None
         self.branches = {}
@@ -58,7 +60,7 @@ class ChaptersWidget(QWidget):
         self.filter_widget = TranslationFilterWidget()
         filters_layout.addWidget(self.filter_widget)
 
-        self.settings_widget = SettingsWidget()
+        self.settings_widget = SettingsWidget(self.cache)
         filters_layout.addWidget(self.settings_widget)
 
         chapters_widget = QWidget()
@@ -113,7 +115,7 @@ class ChaptersWidget(QWidget):
 
         chapters_layout.addLayout(header_layout)
 
-        self.chapters_tree = ChapterTree()
+        self.chapters_tree = ChapterTree(self.cache)
         chapters_layout.addWidget(self.chapters_tree)
 
         splitter.addWidget(chapters_widget)
@@ -165,8 +167,7 @@ class ChaptersWidget(QWidget):
         novel_id = str(novel_info.get("id", ""))
         novel_name = novel_info.get("rus_name") or novel_info.get("eng_name") or novel_info.get("name") or f"Новелла {novel_id}"
         if novel_id:
-            from ..cache import ChapterCache
-            ChapterCache().save_novel_info(novel_id, str(novel_name))
+            self.cache.save_novel_info(novel_id, str(novel_name))
             self.settings_widget.set_current_novel_id(novel_id)
 
         self.branches = get_formatted_branches_with_teams(novel_info, chapters_data)

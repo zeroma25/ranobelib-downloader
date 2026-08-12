@@ -31,6 +31,7 @@ from ..api import RanobeLibAPI
 from ..auth import RanobeLibAuth
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
+from ..cache import ChapterCache
 from .auth_manager import AuthManager
 from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
@@ -99,7 +100,8 @@ class MainWindow(QMainWindow):
         self.api = RanobeLibAPI()
         self.auth = RanobeLibAuth(self.api)
         self.parser = RanobeLibParser(self.api)
-        self.image_handler = ImageHandler(self.api)
+        self.cache = ChapterCache()
+        self.image_handler = ImageHandler(self.api, self.cache)
         self.api.set_token_refresh_callback(self.auth.refresh_token)
         self.auth_manager = AuthManager(self.api, self.auth, self)
 
@@ -236,7 +238,7 @@ class MainWindow(QMainWindow):
 
         main_layout.addWidget(self.novel_info_bar, 0)
 
-        self.chapters_widget = ChaptersWidget()
+        self.chapters_widget = ChaptersWidget(self.cache)
         main_layout.addWidget(self.chapters_widget, 1)
 
     def _setup_connections(self):
@@ -476,7 +478,8 @@ class MainWindow(QMainWindow):
             self.image_handler,
             save_dir,
             options,
-            self,
+            self.cache,
+            parent=self,
         )
         download_dialog.exec()
         self.chapters_widget._update_chapters_tree()
@@ -486,4 +489,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "chapters_widget") and hasattr(self.chapters_widget, "settings_widget"):
             self.chapters_widget.settings_widget.flush_pending_settings()
         self._save_settings()
+        if hasattr(self, "cache"):
+            self.cache.close()
         super().closeEvent(event) 

@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..settings import settings
 
@@ -31,8 +32,9 @@ class SettingsWidget(QWidget):
     settings_changed = pyqtSignal()
     cache_cleared = pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, cache: ChapterCache):
         super().__init__()
+        self.cache = cache
         self.format_checkboxes = {}
         self.option_checkboxes = {}
         self.current_novel_id = None
@@ -249,9 +251,7 @@ class SettingsWidget(QWidget):
 
     def _show_clear_cache_menu(self):
         from PyQt6.QtWidgets import QMenu
-        from ..cache import ChapterCache
         
-        cache = ChapterCache()
         menu = QMenu(self)
         
         action_clear_all = menu.addAction("Очистить весь кэш")
@@ -261,7 +261,7 @@ class SettingsWidget(QWidget):
             action_clear_current = menu.addAction("Очистить кэш текущей новеллы")
             action_clear_current.triggered.connect(lambda checked: self._clear_novel_cache(self.current_novel_id))
             
-        cached_novels = cache.get_all_cached_novels()
+        cached_novels = self.cache.get_all_cached_novels()
         if cached_novels:
             menu.addSeparator()
             for novel in cached_novels:
@@ -282,8 +282,7 @@ class SettingsWidget(QWidget):
         )
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                from ..cache import ChapterCache
-                ChapterCache().clear_all_cache()
+                self.cache.clear_all_cache()
                 QMessageBox.information(self, "Успех", "Кэш успешно очищен.")
                 self.cache_cleared.emit()
             except Exception as e:
@@ -301,8 +300,7 @@ class SettingsWidget(QWidget):
         )
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                from ..cache import ChapterCache
-                ChapterCache().clear_novel_cache(novel_id)
+                self.cache.clear_novel_cache(novel_id)
                 QMessageBox.information(self, "Успех", "Кэш новеллы успешно очищен.")
                 self.cache_cleared.emit()
             except Exception as e:

@@ -35,7 +35,7 @@ MAX_IMAGE_DIMENSION = 800
 class ImageHandler:
     """Класс для обработки изображений"""
 
-    def __init__(self, api: RanobeLibAPI):
+    def __init__(self, api: RanobeLibAPI, cache: ChapterCache):
         self.api = api
         self.options: Optional["DownloadOptions"] = None
         self.image_counters: dict[str, int] = {}
@@ -46,7 +46,7 @@ class ImageHandler:
         self._partial_hash_scanned: set[tuple[str, int]] = set()
         self.url_cache: dict[tuple[str, str], str] = {}
         self.populated_folders: set[str] = set()
-        self.persistent_cache = ChapterCache()
+        self.persistent_cache = cache
 
     def _save_to_persistent_cache(self, folder: str, url: str, filename: str) -> None:
         """Сохраняет запись в персистентный кэш, если разрешено настройками."""

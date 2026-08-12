@@ -17,11 +17,12 @@ from .branches import (
     get_formatted_branches_with_teams,
     get_unique_chapters_count,
 )
+from .cache import ChapterCache
 from .creators import CREATORS
 from .img import ImageHandler
 from .parser import RanobeLibParser
 from .processing import ContentProcessor
-from .settings import USER_DATA_DIR, settings
+from .settings import settings
 
 
 def main(use_gui: bool = False):
@@ -44,97 +45,102 @@ def run_cli():
     api = RanobeLibAPI()
     auth = RanobeLibAuth(api)
     parser = RanobeLibParser(api)
-    image_handler = ImageHandler(api)
-    api.set_token_refresh_callback(auth.refresh_token)
-
-    def signal_handler(sig, frame):
-        api.cancel_pending_requests()
-        raise OperationCancelledError("Операция отменена пользователем")
-
-    signal.signal(signal.SIGINT, signal_handler)
-
-    processor = ContentProcessor(api, parser, image_handler, settings.snapshot())
-    creators = [cls(processor) for cls in CREATORS.values()]
-
-    _print_header()
-    _handle_authentication(auth)
-    print("─" * 60)
-
-    _show_settings()
-
-    if _ask_change_settings():
-        _change_settings()
-        processor = ContentProcessor(api, parser, image_handler, settings.snapshot())
-        creators = [cls(processor) for cls in CREATORS.values()]
-    print("─" * 60)
-
-    slug = _get_novel_slug(api)
-
-    print("🔄 Получение информации о новелле...")
-    novel_info = api.get_novel_info(slug)
-    if not novel_info.get("id"):
-        print(
-            "❌ Не удалось загрузить информацию о новелле. Возможно, ссылка некорректна или требуется авторизация."
-        )
-        return
-
-    title_raw = novel_info.get("rus_name") or novel_info.get("eng_name") or "Без названия"
-    title = re.sub(r"\s*\((?:Новелла|Novel)\)\s*$", "", title_raw, flags=re.IGNORECASE).strip()
-    print(f"📖 Название: {title}")
-
+    cache = ChapterCache()
     try:
-        print("🔄 Получение списка глав...")
-        chapters_data = api.get_novel_chapters(slug)
-        if not chapters_data:
-            if novel_info.get("is_licensed"):
-                print("❌ Доступ ограничен по требованию Правообладателя или РКН")
-            else:
-                print("❌ Не удалось загрузить список глав.")
-            return
+        image_handler = ImageHandler(api, cache)
+        api.set_token_refresh_callback(auth.refresh_token)
 
-        branches = get_formatted_branches_with_teams(novel_info, chapters_data)
-        selected_branch_id = _select_branch(branches, chapters_data)
-        if not selected_branch_id:
-            return
+        def signal_handler(sig, frame):
+            api.cancel_pending_requests()
+            raise OperationCancelledError("Операция отменена пользователем")
 
-        selected_creators = _select_output_formats(creators)
+        signal.signal(signal.SIGINT, signal_handler)
 
-        temp_images_dir = os.path.join(USER_DATA_DIR, "cache", f"temp_images_{novel_info.get('id')}")
-        if os.path.exists(temp_images_dir):
-            try:
-                shutil.rmtree(temp_images_dir)
-            except Exception:
-                pass
+        processor = ContentProcessor(api, parser, image_handler, settings.snapshot(), cache)
+        creators = [cls(processor) for cls in CREATORS.values()]
 
-        if selected_creators == "CACHE_ONLY":
-            print("─" * 60)
-            print("🔄 Загрузка глав...")
-            try:
-                creator = creators[0]
-                _, image_folder = creator.processor.file_manager.prepare_dirs(novel_info.get("id"))
-                if creator.processor.options.cache_chapters:
-                    novel_name = novel_info.get("rus_name") or novel_info.get("name")
-                    if novel_name:
-                        from .cache import ChapterCache
-                        ChapterCache().save_novel_info(str(novel_info.get("id")), str(novel_name))
-                creator.processor.chapter_loader.prepare_chapters(novel_info, chapters_data, selected_branch_id, image_folder)
-                print("✅ Главы успешно загружены в кэш")
-            except OperationCancelledError:
-                raise
-            except Exception as e:
-                print(f"❌ Ошибка при загрузке глав: {e}")
-        elif selected_creators:
-            _generate_books(
-                novel_info,
-                chapters_data,
-                selected_branch_id,
-                selected_creators,
+        _print_header()
+        _handle_authentication(auth)
+        print("─" * 60)
+
+        _show_settings()
+
+        if _ask_change_settings():
+            _change_settings(cache)
+            processor = ContentProcessor(api, parser, image_handler, settings.snapshot(), cache)
+            creators = [cls(processor) for cls in CREATORS.values()]
+        print("─" * 60)
+
+        slug = _get_novel_slug(api)
+
+        print("🔄 Получение информации о новелле...")
+        novel_info = api.get_novel_info(slug)
+        if not novel_info.get("id"):
+            print(
+                "❌ Не удалось загрузить информацию о новелле. Возможно, ссылка некорректна или требуется авторизация."
             )
-    except OperationCancelledError:
-        print("\n⛔️ Прервано пользователем.")
+            return
+
+        title_raw = novel_info.get("rus_name") or novel_info.get("eng_name") or "Без названия"
+        title = re.sub(r"\s*\((?:Новелла|Novel)\)\s*$", "", title_raw, flags=re.IGNORECASE).strip()
+        print(f"📖 Название: {title}")
+
+        try:
+            print("🔄 Получение списка глав...")
+            chapters_data = api.get_novel_chapters(slug)
+            if not chapters_data:
+                if novel_info.get("is_licensed"):
+                    print("❌ Доступ ограничен по требованию Правообладателя или РКН")
+                else:
+                    print("❌ Не удалось загрузить список глав.")
+                return
+
+            branches = get_formatted_branches_with_teams(novel_info, chapters_data)
+            selected_branch_id = _select_branch(branches, chapters_data)
+            if not selected_branch_id:
+                return
+
+            selected_creators = _select_output_formats(creators)
+
+            temp_images_dir = os.path.join(cache.cache_dir, f"temp_images_{novel_info.get('id')}")
+            if os.path.exists(temp_images_dir):
+                try:
+                    shutil.rmtree(temp_images_dir)
+                except Exception:
+                    pass
+
+            if selected_creators == "CACHE_ONLY":
+                print("─" * 60)
+                print("🔄 Загрузка глав...")
+                try:
+                    creator = creators[0]
+                    _, image_folder = creator.processor.file_manager.prepare_dirs(novel_info.get("id"))
+                    if creator.processor.options.cache_chapters:
+                        novel_name = novel_info.get("rus_name") or novel_info.get("name")
+                        if novel_name:
+                            cache.save_novel_info(str(novel_info.get("id")), str(novel_name))
+                    creator.processor.chapter_loader.prepare_chapters(novel_info, chapters_data, selected_branch_id, image_folder)
+                    print("✅ Главы успешно загружены в кэш")
+                except OperationCancelledError:
+                    raise
+                except Exception as e:
+                    print(f"❌ Ошибка при загрузке глав: {e}")
+            elif selected_creators:
+                _generate_books(
+                    novel_info,
+                    chapters_data,
+                    selected_branch_id,
+                    selected_creators,
+                    cache,
+                )
+        except OperationCancelledError:
+            print("\n⛔️ Прервано пользователем.")
+        finally:
+            _cleanup_temp_folder(novel_info.get("id"), cache.cache_dir)
     finally:
-        _cleanup_temp_folder(novel_info.get("id"))
         api.close_thread_session()
+        cache.close()
+
 
 
 def _print_header():
@@ -198,7 +204,7 @@ def _ask_change_settings():
     return choice in {"y", "yes", "да", "д", "1"}
 
 
-def _change_settings():
+def _change_settings(cache: ChapterCache):
     """Изменение настроек пользователем."""
     print("⚙️ Изменение настроек:")
 
@@ -212,8 +218,7 @@ def _change_settings():
             clear_choice = input("  Очистить весь кэш загрузок прямо сейчас? (y/n) [n]: ").strip().lower()
             if clear_choice in {"y", "yes", "да", "д", "1"}:
                 try:
-                    from .cache import ChapterCache
-                    ChapterCache().clear_all_cache()
+                    cache.clear_all_cache()
                     print("✅ Кэш очищен")
                 except Exception as e:
                     print(f"❌ Не удалось очистить кэш: {e}")
@@ -352,19 +357,20 @@ def _generate_books(
     chapters_data,
     selected_branch_id,
     creators: List[Any],
+    cache: ChapterCache,
 ):
     """Запуск процесса создания файлов книг в выбранных форматах."""
     print("─" * 60)
 
     novel_id = novel_info.get("id")
-    temp_dir = os.path.join(USER_DATA_DIR, "cache")
+    temp_dir = cache.cache_dir
     opts = creators[0].processor.options
 
     if not opts.cache_chapters and len(creators) == 1 and creators[0].format_name == "TXT":
         from dataclasses import replace
         new_opts = replace(opts, download_images=False, download_cover=False)
         old_proc = creators[0].processor
-        new_proc = ContentProcessor(old_proc.api, old_proc.parser, old_proc.image_handler, new_opts)
+        new_proc = ContentProcessor(old_proc.api, old_proc.parser, old_proc.image_handler, new_opts, cache)
         for creator in creators:
             creator.processor = new_proc
         opts = new_opts
@@ -377,8 +383,7 @@ def _generate_books(
     if opts.cache_chapters:
         novel_name = novel_info.get("rus_name") or novel_info.get("name")
         if novel_name:
-            from .cache import ChapterCache
-            ChapterCache().save_novel_info(str(novel_info.get("id")), str(novel_name))
+            cache.save_novel_info(str(novel_info.get("id")), str(novel_name))
 
     override_folder = None
 
@@ -407,9 +412,9 @@ def _generate_books(
             print(f"❌ Ошибка при создании {creator.format_name}: {e}")
 
 
-def _cleanup_temp_folder(novel_id: Any):
+def _cleanup_temp_folder(novel_id: Any, cache_dir: str):
     """Удаление временной папки текущей сессии и очистка кэшей в памяти."""
-    temp_dir = os.path.join(USER_DATA_DIR, "cache", f"temp_images_{novel_id}")
+    temp_dir = os.path.join(cache_dir, f"temp_images_{novel_id}")
     if os.path.exists(temp_dir):
         print("🧹 Очистка временных файлов...")
         try:

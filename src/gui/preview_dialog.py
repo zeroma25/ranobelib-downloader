@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar
 
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..branches import extract_branch_id
+from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 
@@ -30,8 +31,10 @@ class ContentLoader(QThread):
         chapter_info: Dict[str, Any],
         branch_id: str,
         image_handler: ImageHandler,
+        cache: ChapterCache,
     ):
         super().__init__()
+        self.cache = cache
         self.api = api
         self.parser = parser
         self.novel_info = novel_info
@@ -50,7 +53,7 @@ class ContentLoader(QThread):
         try:
             if self._stop.is_set():
                 return
-            from ..settings import USER_DATA_DIR, settings
+            from ..settings import settings
             from ..processing import ContentProcessor
             import os
 
@@ -58,10 +61,10 @@ class ContentLoader(QThread):
             options = settings.snapshot()
 
             if options.cache_chapters:
-                image_folder = os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}")
+                image_folder = os.path.join(self.cache.cache_dir, f"cache_images_{novel_id}")
                 os.makedirs(image_folder, exist_ok=True)
 
-                processor = ContentProcessor(self.api, self.parser, self.image_handler, options)
+                processor = ContentProcessor(self.api, self.parser, self.image_handler, options, self.cache)
 
                 branch_id_str = self.branch_id if self.branch_id and self.branch_id != "0" else "0"
                 volume = str(self.chapter_info.get("volume", "1"))
@@ -81,11 +84,9 @@ class ContentLoader(QThread):
                     "branch": branch_info
                 }
 
-                from ..cache import ChapterCache
-                cache = ChapterCache()
                 is_from_cache = False
 
-                cached = cache.get_chapter(novel_id, branch_id_str, volume, number)
+                cached = self.cache.get_chapter(novel_id, branch_id_str, volume, number)
                 if cached and cached.get("html"):
                     is_from_cache = True
 
@@ -199,15 +200,14 @@ class ContentLoader(QThread):
                 if img_url.startswith('data:'):
                     return f'<div class="image-container"><img src="{img_url}" alt="Изображение"></div>'
 
-                from ..settings import USER_DATA_DIR
                 from PyQt6.QtCore import QUrl
 
                 novel_id = str(self.novel_info.get("id"))
 
                 check_paths = [
                     img_url,
-                    os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else "",
-                    os.path.join(USER_DATA_DIR, "cache", f"temp_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else ""
+                    os.path.join(self.cache.cache_dir, f"cache_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else "",
+                    os.path.join(self.cache.cache_dir, f"temp_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else ""
                 ]
 
                 local_path = None
@@ -251,7 +251,7 @@ class ContentLoader(QThread):
 
                 import uuid
                 temp_filename = f"img_{uuid.uuid4().hex}{ext}"
-                temp_dir = os.path.join(USER_DATA_DIR, "cache", f"preview_images_{novel_id}")
+                temp_dir = os.path.join(self.cache.cache_dir, f"preview_images_{novel_id}")
                 os.makedirs(temp_dir, exist_ok=True)
 
                 temp_path = os.path.join(temp_dir, temp_filename)
@@ -289,9 +289,11 @@ class PreviewDialog(QDialog):
         api: RanobeLibAPI,
         parser: RanobeLibParser,
         image_handler: ImageHandler,
+        cache: ChapterCache,
         parent=None,
     ):
         super().__init__(parent)
+        self.cache = cache
         self.novel_info = novel_info
         self.chapter_info = chapter_info
         self.branch_id = branch_id
@@ -452,7 +454,7 @@ class PreviewDialog(QDialog):
         )
 
         self.content_loader = ContentLoader(
-            self.api, self.parser, self.novel_info, self.chapter_info, self.branch_id, self.image_handler
+            self.api, self.parser, self.novel_info, self.chapter_info, self.branch_id, self.image_handler, self.cache
         )
         self.content_loader.content_loaded.connect(self._on_content_loaded)
         self.content_loader.error_occurred.connect(self._on_content_error)
@@ -581,8 +583,7 @@ class PreviewDialog(QDialog):
             self._temp_files_to_delete.clear()
 
             novel_id = str(self.novel_info.get("id"))
-            from ..settings import USER_DATA_DIR
-            temp_dir = os.path.join(USER_DATA_DIR, "cache", f"preview_images_{novel_id}")
+            temp_dir = os.path.join(self.cache.cache_dir, f"preview_images_{novel_id}")
             try:
                 if os.path.exists(temp_dir) and not os.listdir(temp_dir):
                     os.rmdir(temp_dir)

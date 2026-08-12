@@ -17,7 +17,7 @@ from .branches import extract_branch_id, parse_chapter_number, parse_volume_numb
 from .cache import ChapterCache
 from .img import ImageHandler
 from .parser import RanobeLibParser
-from .settings import USER_DATA_DIR, settings, DownloadOptions
+from .settings import settings, DownloadOptions
 
 
 class FileManager:
@@ -30,8 +30,9 @@ class FileManager:
     }
     _MAX_STEM_UTF8_BYTES = 200
 
-    def __init__(self, options: DownloadOptions):
+    def __init__(self, options: DownloadOptions, cache_dir: str):
         self.options = options
+        self.cache_dir = cache_dir
         self.override_image_folder = None
 
     def prepare_dirs(self, novel_id: Any) -> Tuple[str, str]:
@@ -42,7 +43,7 @@ class FileManager:
         if self.override_image_folder:
             return downloads_dir, self.override_image_folder
             
-        temp_dir = os.path.join(USER_DATA_DIR, "cache")
+        temp_dir = self.cache_dir
         os.makedirs(temp_dir, exist_ok=True)
         if self.options.cache_chapters:
             image_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
@@ -294,13 +295,13 @@ class ChapterLoader:
     _global_cache: "OrderedDict[Tuple[Any, Optional[str]], List[Dict[str, Any]]]" = OrderedDict()
     _MAX_CACHED_NOVELS = 2
 
-    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, html_processor: HtmlProcessor, options: DownloadOptions):
+    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, html_processor: HtmlProcessor, options: DownloadOptions, cache: ChapterCache):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
         self.html_processor = html_processor
         self.options = options
-        self.cache = ChapterCache()
+        self.cache = cache
 
     @classmethod
     def clear_cache(cls, novel_id: Any) -> None:
@@ -549,7 +550,7 @@ class ChapterLoader:
 class ContentProcessor:
     """Фасад для доступа к компонентам обработки контента."""
     
-    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, options: DownloadOptions):
+    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, options: DownloadOptions, cache: ChapterCache):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
@@ -557,10 +558,10 @@ class ContentProcessor:
         
         self.image_handler.options = options
         
-        self.file_manager = FileManager(options)
+        self.file_manager = FileManager(options, cache.cache_dir)
         self.metadata_extractor = MetadataExtractor(parser, api)
         self.html_processor = HtmlProcessor(image_handler, parser, options)
-        self.chapter_loader = ChapterLoader(api, parser, image_handler, self.html_processor, options)
+        self.chapter_loader = ChapterLoader(api, parser, image_handler, self.html_processor, options, cache)
         self.chapter_formatter = ChapterFormatter(options)
         
 

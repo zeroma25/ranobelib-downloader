@@ -10,8 +10,9 @@ from PyQt6.QtWidgets import QMenu, QTreeWidgetItem, QTreeWidgetItemIterator, QTr
 import base64
 
 from ..api import RanobeLibAPI
-from ..img import ImageHandler
 from ..branches import parse_volume_number
+from ..cache import ChapterCache
+from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from .chapter_delegate import TEAM_NAME_ROLE, SINGLE_LINE_ITEM_ROLE, ChapterItemDelegate
 from .preview_dialog import PreviewDialog
@@ -22,8 +23,9 @@ class ChapterTree(QTreeWidget):
 
     stats_changed = pyqtSignal(int, int)
 
-    def __init__(self, parent=None):
+    def __init__(self, cache: ChapterCache, parent=None):
         super().__init__(parent)
+        self.cache = cache
         self.chapters_state = {}
         self._stats_update_timer = QTimer(self)
         self._stats_update_timer.setSingleShot(True)
@@ -83,8 +85,7 @@ class ChapterTree(QTreeWidget):
         cached_chapters = set()
         if self.novel_info:
             try:
-                from ..cache import ChapterCache
-                cached_chapters = ChapterCache().get_cached_chapters(str(self.novel_info.get("id")))
+                cached_chapters = self.cache.get_cached_chapters(str(self.novel_info.get("id")))
             except Exception:
                 pass
 
@@ -377,6 +378,7 @@ class ChapterTree(QTreeWidget):
                 api=self.api,
                 parser=self.parser,
                 image_handler=self.image_handler,
+                cache=self.cache,
                 parent=self.window()
             )
             

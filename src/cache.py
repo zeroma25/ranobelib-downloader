@@ -14,36 +14,40 @@ from .settings import USER_DATA_DIR
 
 class ChapterCache:
     """Менеджер кэша глав на основе SQLite."""
-    
-    _instance = None
-    _lock = threading.Lock()
 
-    def __new__(cls, db_path: Optional[str] = None):
-        with cls._lock:
-            if cls._instance is None:
-                cls._instance = super(ChapterCache, cls).__new__(cls)
-                cls._instance._initialized = False
-            return cls._instance
-
-    def __init__(self, db_path: Optional[str] = None):
-        if getattr(self, '_initialized', False):
-            return
-            
+    def __init__(self, db_path: Optional[str] = None, cache_dir: Optional[str] = None):
         if db_path is None:
             db_path = os.path.join(USER_DATA_DIR, "cache", "cache.db")
+        if cache_dir is None:
+            if db_path != ":memory:":
+                cache_dir = os.path.dirname(db_path) or "."
+            else:
+                import tempfile
+                cache_dir = tempfile.mkdtemp(prefix="ranobe_cache_")
+                self._owns_cache_dir = True
+            
         self.db_path = db_path
+        self.cache_dir = cache_dir
+        if not hasattr(self, "_owns_cache_dir"):
+            self._owns_cache_dir = False
         self._conn = None
         self._db_lock = threading.RLock()
         self._init_db()
-        self._initialized = True
         atexit.register(self.close)
 
     def close(self):
         """Закрытие соединения перед выходом."""
+        if hasattr(atexit, "unregister"):
+            atexit.unregister(self.close)
         with self._db_lock:
             if self._conn:
                 self._conn.close()
                 self._conn = None
+            if self._owns_cache_dir and os.path.exists(self.cache_dir):
+                try:
+                    shutil.rmtree(self.cache_dir)
+                except OSError:
+                    pass
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -51,13 +55,16 @@ class ChapterCache:
         with self._db_lock:
             if self._conn is None:
                 self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
-                self._conn.execute("PRAGMA journal_mode=WAL;")
+                if self.db_path != ":memory:":
+                    self._conn.execute("PRAGMA journal_mode=WAL;")
                 self._conn.execute("PRAGMA synchronous=NORMAL;")
             return self._conn
 
     def _init_db(self):
         """Инициализация таблиц базы данных."""
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        db_dir = os.path.dirname(self.db_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
         with self._db_lock, self.conn:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if version < 1:
@@ -183,7 +190,7 @@ class ChapterCache:
                 self.conn.execute("DELETE FROM images WHERE folder = ?", (folder_basename,))
         
         if clear_images:
-            temp_dir = os.path.join(USER_DATA_DIR, "cache", f"cache_images_{novel_id}")
+            temp_dir = os.path.join(self.cache_dir, f"cache_images_{novel_id}")
             if os.path.exists(temp_dir):
                 try:
                     shutil.rmtree(temp_dir)
@@ -201,7 +208,7 @@ class ChapterCache:
             self.conn.execute("VACUUM")
         
         if clear_images:
-            temp_dir = os.path.join(USER_DATA_DIR, "cache")
+            temp_dir = self.cache_dir
             if os.path.exists(temp_dir):
                 for item in os.listdir(temp_dir):
                     if item.startswith("cache_images_"):

@@ -23,11 +23,12 @@ from PyQt6.QtWidgets import (
 
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..branches import extract_branch_id
+from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..processing import ContentProcessor
-from ..settings import USER_DATA_DIR, settings
+from ..settings import settings
 
 
 class DownloadWorker(QThread):
@@ -50,8 +51,10 @@ class DownloadWorker(QThread):
         image_handler: ImageHandler,
         save_dir: str,
         options: Dict[str, bool],
+        cache: ChapterCache,
     ):
         super().__init__()
+        self.cache = cache
         self.novel_info = novel_info
         self.selected_chapters = selected_chapters
         self.selected_formats = selected_formats
@@ -87,7 +90,7 @@ class DownloadWorker(QThread):
             self.download_options = replace(self.download_options, download_images=False, download_cover=False)
 
         novel_id = self.novel_info.get("id")
-        temp_dir_base = os.path.join(USER_DATA_DIR, "cache")
+        temp_dir_base = self.cache.cache_dir
         temp_images_dir = os.path.join(temp_dir_base, f"temp_images_{novel_id}")
         
         if os.path.exists(temp_images_dir):
@@ -106,8 +109,7 @@ class DownloadWorker(QThread):
             if self.download_options.cache_chapters:
                 novel_name = self.novel_info.get("rus_name") or self.novel_info.get("name")
                 if novel_name:
-                    from ..cache import ChapterCache
-                    ChapterCache().save_novel_info(str(self.novel_info.get("id")), str(novel_name))
+                    self.cache.save_novel_info(str(self.novel_info.get("id")), str(novel_name))
 
             self._download_chapters()
 
@@ -132,7 +134,7 @@ class DownloadWorker(QThread):
         total_chapters = len(self.selected_chapters)
         self.progress_update.emit("Подготовка к загрузке глав...", 0)
 
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options, self.cache)
 
         non_cached_chapters_done = 0
         total_download_time = 0.0
@@ -210,14 +212,14 @@ class DownloadWorker(QThread):
     def _create_books(self):
         """Создание книг в выбранных форматах"""
         novel_id = self.novel_info.get("id")
-        temp_dir = os.path.join(USER_DATA_DIR, "cache")
+        temp_dir = self.cache.cache_dir
 
         if self.download_options.cache_chapters:
             source_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
         else:
             source_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
 
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options, self.cache)
         self.novel_info["cover_filename"] = processor.chapter_loader.download_cover(self.novel_info, source_folder)
 
         override_folder = None
@@ -269,7 +271,7 @@ class DownloadWorker(QThread):
         """Очистка кэша в памяти и временных файлов"""
         novel_id = self.novel_info.get("id")
         
-        temp_dir = os.path.join(USER_DATA_DIR, "cache", f"temp_images_{novel_id}")
+        temp_dir = os.path.join(self.cache.cache_dir, f"temp_images_{novel_id}")
         if os.path.exists(temp_dir):
             self.progress_update.emit("Очистка временных файлов...", 0)
             try:
@@ -295,9 +297,11 @@ class DownloadDialog(QDialog):
         image_handler: ImageHandler,
         save_dir: str,
         options: Dict[str, bool],
+        cache: ChapterCache,
         parent=None,
     ):
         super().__init__(parent)
+        self.cache = cache
         self.novel_info = novel_info
         self.selected_chapters = selected_chapters
         self.selected_formats = selected_formats
@@ -405,6 +409,7 @@ class DownloadDialog(QDialog):
             self.image_handler,
             self.save_dir,
             self.options,
+            self.cache,
         )
 
         self.download_worker.progress_update.connect(self._on_progress_update)
