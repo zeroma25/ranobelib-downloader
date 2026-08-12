@@ -140,9 +140,9 @@ class ContentLoader(QThread):
                 if html_content:
                     from bs4 import BeautifulSoup, Tag
                     from ..processing import HtmlProcessor
-                    from ..settings import DownloadOptions
+                    from ..settings import settings
 
-                    html_processor = HtmlProcessor(None, None, DownloadOptions())
+                    html_processor = HtmlProcessor(None, None, settings.snapshot())
 
                     soup = BeautifulSoup(html_content, "lxml")
                     for img in soup.find_all("img"):
