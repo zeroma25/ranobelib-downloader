@@ -3,7 +3,7 @@
 """
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Tuple
 
 
 def extract_branch_id(branch: Any) -> str:
@@ -14,6 +14,16 @@ def extract_branch_id(branch: Any) -> str:
     if branch is not None:
         return str(branch)
     return "0"
+
+
+def branch_sort_key(branch_id: str) -> Tuple[int, int, str]:
+    """Ключ сортировки для ID веток. Числовые — по возрастанию, нечисловые — после них, лексикографически."""
+    text = str(branch_id)
+    try:
+        number = int(text)
+        return (0, number, text)
+    except (TypeError, ValueError):
+        return (1, 0, text)
 
 
 def get_formatted_branches_with_teams(

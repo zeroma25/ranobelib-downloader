@@ -3,12 +3,30 @@
 """
 
 import sys
+import traceback
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPalette
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from .main_window import MainWindow
+
+def _global_exception_handler(exc_type, exc_value, exc_traceback):
+    """Глобальный обработчик неперехваченных исключений."""
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
+
+    print("Неперехваченное исключение:", file=sys.stderr)
+    traceback.print_exception(exc_type, exc_value, exc_traceback)
+
+    try:
+        if QApplication.instance():
+            error_msg = f"{exc_type.__name__}: {exc_value}"
+            QMessageBox.critical(None, "Критическая ошибка", f"Произошла непредвиденная ошибка:\n\n{error_msg}")
+    except Exception:
+        pass
+
 
 
 def run_gui():
@@ -21,6 +39,8 @@ def run_gui():
     app = QApplication(sys.argv)
     app.setApplicationName("RanobeLIB Downloader")
     app.setOrganizationName("RanobeLIB")
+
+    sys.excepthook = _global_exception_handler
 
     app.setStyle("Fusion")
 

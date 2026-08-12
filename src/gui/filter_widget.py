@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Set, Tuple
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
+from ..branches import branch_sort_key
+
 TEAM_COLORS = [
     "#ff6b6b",
     "#739dff",
@@ -80,7 +82,7 @@ class TranslationFilterWidget(QWidget):
         """Обновление фильтров на основе данных о ветках и командах"""
         self._clear_layout(self.branches_layout)
         self.branches = branches
-        sorted_branches = sorted(branches.items(), key=lambda item: int(item[0]))
+        sorted_branches = sorted(branches.items(), key=lambda item: branch_sort_key(item[0]))
         global_team_groups_ordered = []
         seen_global_keys = set()
 

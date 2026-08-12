@@ -10,7 +10,7 @@ from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
-from ..branches import extract_branch_id, get_formatted_branches_with_teams
+from ..branches import branch_sort_key, extract_branch_id, get_formatted_branches_with_teams
 from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
 from .settings_widget import SettingsWidget
@@ -171,7 +171,7 @@ class ChaptersWidget(QWidget):
 
         self.branches = get_formatted_branches_with_teams(novel_info, chapters_data)
 
-        sorted_branches = sorted(self.branches.items(), key=lambda item: int(item[0]))
+        sorted_branches = sorted(self.branches.items(), key=lambda item: branch_sort_key(item[0]))
 
         branch_team_groups_ordered = {bid: [] for bid, _ in sorted_branches}
         global_team_groups_ordered = []
