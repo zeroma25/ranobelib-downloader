@@ -33,25 +33,27 @@ class ChapterCache:
             db_path = os.path.join(USER_DATA_DIR, "cache", "cache.db")
         self.db_path = db_path
         self._conn = None
-        self._db_lock = threading.Lock()
+        self._db_lock = threading.RLock()
         self._init_db()
         self._initialized = True
         atexit.register(self.close)
 
     def close(self):
         """Закрытие соединения перед выходом."""
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        with self._db_lock:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
 
     @property
     def conn(self) -> sqlite3.Connection:
         """Получение или создание подключения к БД (одно на все потоки)."""
-        if self._conn is None:
-            self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA synchronous=NORMAL;")
-        return self._conn
+        with self._db_lock:
+            if self._conn is None:
+                self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+                self._conn.execute("PRAGMA synchronous=NORMAL;")
+            return self._conn
 
     def _init_db(self):
         """Инициализация таблиц базы данных."""
