@@ -22,6 +22,7 @@ class TxtCreator(BookCreator):
         novel_info: Dict[str, Any],
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
+        save_dir: Optional[str] = None,
     ) -> str:
         """Создание TXT файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
@@ -33,7 +34,7 @@ class TxtCreator(BookCreator):
         print(f"📦 Создание {self.format_name}...")
 
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
-        txt_filename = self.processor.file_manager.get_safe_filename(title, self.extension)
+        txt_filename = self.processor.file_manager.get_safe_filename(title, self.extension, save_dir)
 
         with open(txt_filename, "w", encoding="utf-8") as f:
             self._write_text_content(f, novel_info, prepared_chapters)

@@ -25,6 +25,7 @@ class EpubCreator(BookCreator):
         novel_info: Dict[str, Any],
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
+        save_dir: Optional[str] = None,
     ) -> str:
         """Создание EPUB файла с главами новеллы."""
         book = epub.EpubBook()
@@ -51,7 +52,7 @@ class EpubCreator(BookCreator):
         book.add_item(epub.EpubNav())
 
         title = self.parser.decode_html_entities(book.title)
-        epub_filename = self.processor.file_manager.get_safe_filename(title, self.extension)
+        epub_filename = self.processor.file_manager.get_safe_filename(title, self.extension, save_dir)
 
         epub.write_epub(epub_filename, book, {})
 

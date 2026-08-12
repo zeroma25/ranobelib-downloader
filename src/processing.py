@@ -42,10 +42,10 @@ class FileManager:
             image_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
         return downloads_dir, image_folder
 
-    def get_safe_filename(self, title: str, extension: str) -> str:
+    def get_safe_filename(self, title: str, extension: str, save_dir: Optional[str] = None) -> str:
         """Создание безопасного имени файла и обеспечение его уникальности."""
         safe_title = re.sub(r'[\\/*?:"<>|]', "", title)
-        downloads_dir = settings.get("save_directory")
+        downloads_dir = save_dir if save_dir else settings.get("save_directory")
         os.makedirs(downloads_dir, exist_ok=True)
         filename = os.path.join(downloads_dir, f"{safe_title}.{extension}")
         counter = 1

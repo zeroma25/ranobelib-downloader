@@ -38,6 +38,7 @@ class BookCreator(ABC):
         novel_info: Dict[str, Any],
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
+        save_dir: Optional[str] = None,
     ) -> str:
         """Создать файл книги и вернуть путь к нему."""
 
