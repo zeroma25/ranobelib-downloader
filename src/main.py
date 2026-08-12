@@ -175,20 +175,20 @@ def _handle_authentication(auth: RanobeLibAuth):
 
 
 _BOOL_SETTINGS = [
-    ("cache_chapters", "Использовать локальный кэш", "Использовать локальный кэш?", True),
-    ("download_cover", "Скачивать обложку", "Скачивать обложку?", False),
-    ("download_images", "Скачивать изображения", "Скачивать изображения из глав?", False),
-    ("compress_images", "Сжимать изображения", "Сжимать изображения?", False),
-    ("add_translator", "Добавлять данные о переводчике", "Добавлять данные о переводчике?", False),
-    ("group_by_volumes", "Группировать по томам", "Группировать главы по томам?", False),
+    ("cache_chapters", "Использовать локальный кэш", "Использовать локальный кэш?"),
+    ("download_cover", "Скачивать обложку", "Скачивать обложку?"),
+    ("download_images", "Скачивать изображения", "Скачивать изображения из глав?"),
+    ("compress_images", "Сжимать изображения", "Сжимать изображения?"),
+    ("add_translator", "Добавлять данные о переводчике", "Добавлять данные о переводчике?"),
+    ("group_by_volumes", "Группировать по томам", "Группировать главы по томам?"),
 ]
 
 
 def _show_settings():
     """Отображение текущих настроек."""
     print("⚙️ Текущие настройки:")
-    for key, display_name, _, default_val in _BOOL_SETTINGS:
-        print(f"  • {display_name}: {'✅' if settings.get(key, default_val) else '❌'}")
+    for key, display_name, _ in _BOOL_SETTINGS:
+        print(f"  • {display_name}: {'✅' if settings.get(key) else '❌'}")
     print(f"  • Каталог для сохранения: {settings.get('save_directory')}")
 
 
@@ -202,8 +202,8 @@ def _change_settings():
     """Изменение настроек пользователем."""
     print("⚙️ Изменение настроек:")
 
-    for key, _, prompt, default_val in _BOOL_SETTINGS:
-        current_val = settings.get(key, default_val)
+    for key, _, prompt in _BOOL_SETTINGS:
+        current_val = settings.get(key)
         choice = input(f"  {prompt} (y/n) [{('y' if current_val else 'n')}]: ").strip().lower()
         if choice:
             settings.set(key, choice in {"y", "yes", "да", "д", "1"})
@@ -294,7 +294,7 @@ def _select_output_formats(creators: List[Any]) -> Union[List[Any], str]:
     has_all_option = len(creators) > 1
     all_option_num = str(len(creators) + 1) if has_all_option else None
 
-    cache_enabled = settings.get("cache_chapters", True)
+    cache_enabled = settings.get("cache_chapters")
 
     while True:
         print("─" * 60)

@@ -454,7 +454,7 @@ class MainWindow(QMainWindow):
         selected_formats = settings_widget.get_selected_formats()
         options = settings_widget.get_options()
         
-        if not selected_formats and not options.get("cache_chapters", True):
+        if not selected_formats and not options["cache_chapters"]:
             show_error_message(self, "Ошибка", "Не выбран ни один формат для скачивания")
             return
 

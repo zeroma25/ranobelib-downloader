@@ -80,10 +80,11 @@ class DownloadWorker(QThread):
         self.image_handler.reset()
         self.api.cancellation_event.clear()
 
-        cache_enabled = self.overrides.get("cache_chapters", settings.get("cache_chapters"))
-        if not cache_enabled and len(self.selected_formats) == 1 and self.selected_formats[0] == "TXT":
-            self.overrides["download_images"] = False
-            self.overrides["download_cover"] = False
+        self.download_options = settings.snapshot(**self.overrides)
+
+        if not self.download_options.cache_chapters and len(self.selected_formats) == 1 and self.selected_formats[0] == "TXT":
+            from dataclasses import replace
+            self.download_options = replace(self.download_options, download_images=False, download_cover=False)
 
         novel_id = self.novel_info.get("id")
         temp_dir_base = os.path.join(USER_DATA_DIR, "cache")
@@ -95,14 +96,14 @@ class DownloadWorker(QThread):
             except Exception:
                 pass
 
-        if self.overrides.get("cache_chapters", True):
+        if self.download_options.cache_chapters:
             self._temp_dir = os.path.join(temp_dir_base, f"cache_images_{novel_id}")
         else:
             self._temp_dir = temp_images_dir
 
         should_emit_finish = True
         try:
-            if self.overrides.get("cache_chapters", True):
+            if self.download_options.cache_chapters:
                 novel_name = self.novel_info.get("rus_name") or self.novel_info.get("name")
                 if novel_name:
                     from ..cache import ChapterCache
@@ -131,8 +132,7 @@ class DownloadWorker(QThread):
         total_chapters = len(self.selected_chapters)
         self.progress_update.emit("Подготовка к загрузке глав...", 0)
 
-        download_options = settings.snapshot(**self.overrides)
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, download_options)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options)
 
         non_cached_chapters_done = 0
         total_download_time = 0.0
@@ -212,19 +212,18 @@ class DownloadWorker(QThread):
         novel_id = self.novel_info.get("id")
         temp_dir = os.path.join(USER_DATA_DIR, "cache")
 
-        if self.overrides.get("cache_chapters", True):
+        if self.download_options.cache_chapters:
             source_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
         else:
             source_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
 
-        download_options = settings.snapshot(**self.overrides)
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, download_options)
+        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options)
         self.novel_info["cover_filename"] = processor.chapter_loader.download_cover(self.novel_info, source_folder)
 
         override_folder = None
 
-        if self.overrides.get("compress_images") and (self.overrides.get("download_images") or self.overrides.get("download_cover")) and self.selected_formats:
-            if self.overrides.get("cache_chapters", True):
+        if self.download_options.compress_images and (self.download_options.download_images or self.download_options.download_cover) and self.selected_formats:
+            if self.download_options.cache_chapters:
                 self.progress_update.emit("Сжатие изображений...", 0)
                 target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
                 self.image_handler.compress_folder(source_folder, target_folder)

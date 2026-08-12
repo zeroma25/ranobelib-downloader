@@ -14,6 +14,8 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER_DATA_DIR = os.path.join(APP_ROOT, "data")
 os.makedirs(USER_DATA_DIR, exist_ok=True)
 
+_MISSING = object()
+
 
 class Settings:
     """Класс для управления настройками приложения"""
@@ -39,15 +41,15 @@ class Settings:
 
     def load(self) -> None:
         """Загрузка настроек из файла"""
+        self._settings = dict(self._defaults)
         try:
             if os.path.exists(self._settings_file):
                 with open(self._settings_file, "r", encoding="utf-8") as f:
-                    self._settings = json.load(f)
-            else:
-                self._settings = self._defaults.copy()
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    self._settings.update(loaded)
         except Exception as e:
             print(f"⚠️ Ошибка при загрузке настроек: {e}")
-            self._settings = self._defaults.copy()
 
     def save(self) -> None:
         """Сохранение настроек в файл"""
@@ -57,9 +59,14 @@ class Settings:
         except Exception as e:
             print(f"⚠️ Ошибка при сохранении настроек: {e}")
 
-    def get(self, key: str, default: Any = None) -> Any:
+    def get(self, key: str, default: Any = _MISSING) -> Any:
         """Получение значения настройки"""
-        value = self._settings.get(key, default if default is not None else self._defaults.get(key))
+        if key in self._settings:
+            value = self._settings[key]
+        elif default is not _MISSING:
+            value = default
+        else:
+            value = self._defaults.get(key)
 
         if key == "save_directory":
             if not value:
@@ -103,17 +110,17 @@ class Settings:
 @dataclass(frozen=True)
 class DownloadOptions:
     """Неизменяемый снимок настроек для одной операции загрузки."""
-    cache_chapters: bool = True
-    download_cover: bool = True
-    download_images: bool = True
-    compress_images: bool = True
-    add_translator: bool = False
-    group_by_volumes: bool = True
+    cache_chapters: bool
+    download_cover: bool
+    download_images: bool
+    compress_images: bool
+    add_translator: bool
+    group_by_volumes: bool
 
     @classmethod
-    def from_settings(cls, s: Settings, **overrides: Any) -> "DownloadOptions":
+    def from_settings(cls, s: "Settings", **overrides: Any) -> "DownloadOptions":
         """Создаёт снимок из настроек приложения с опциональными переопределениями."""
-        values = {f.name: s.get(f.name, f.default) for f in _dc_fields(cls)}
+        values = {f.name: s.get(f.name) for f in _dc_fields(cls)}
         for key, val in overrides.items():
             if key in values:
                 values[key] = val

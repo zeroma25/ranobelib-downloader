@@ -62,7 +62,6 @@ class SettingsWidget(QWidget):
         cache_layout.setContentsMargins(0, 0, 0, 0)
         
         self.option_checkboxes["cache_chapters"] = QCheckBox("Использовать локальный кэш")
-        self.option_checkboxes["cache_chapters"].setChecked(True)
         self.option_checkboxes["cache_chapters"].setToolTip(
             "Сохранять главы на устройстве и использовать их при повторных запросах"
         )
@@ -94,33 +93,28 @@ class SettingsWidget(QWidget):
         settings_layout.addSpacing(5)
 
         self.option_checkboxes["download_cover"] = QCheckBox("Скачивать обложку")
-        self.option_checkboxes["download_cover"].setChecked(True)
         self.option_checkboxes["download_cover"].setToolTip("Включает скачивание обложки новеллы")
         settings_layout.addWidget(self.option_checkboxes["download_cover"])
 
         self.option_checkboxes["download_images"] = QCheckBox("Скачивать изображения из глав")
-        self.option_checkboxes["download_images"].setChecked(True)
         self.option_checkboxes["download_images"].setToolTip(
             "Включает скачивание изображений из глав"
         )
         settings_layout.addWidget(self.option_checkboxes["download_images"])
 
         self.option_checkboxes["compress_images"] = QCheckBox("Сжимать изображения")
-        self.option_checkboxes["compress_images"].setChecked(True)
         self.option_checkboxes["compress_images"].setToolTip(
             "Ограничение высоты/ширины изображений до 800px"
         )
         settings_layout.addWidget(self.option_checkboxes["compress_images"])
 
         self.option_checkboxes["add_translator"] = QCheckBox("Добавлять данные о переводчике")
-        self.option_checkboxes["add_translator"].setChecked(False)
         self.option_checkboxes["add_translator"].setToolTip(
             "Добавляет строку с переводчиком после названия главы"
         )
         settings_layout.addWidget(self.option_checkboxes["add_translator"])
 
         self.option_checkboxes["group_by_volumes"] = QCheckBox("Группировать главы по томам")
-        self.option_checkboxes["group_by_volumes"].setChecked(True)
         self.option_checkboxes["group_by_volumes"].setToolTip(
             "Группировка по томам вместо указания тома в названии главы"
         )
@@ -136,7 +130,6 @@ class SettingsWidget(QWidget):
 
         for i, (format_name, creator_cls) in enumerate(CREATORS.items()):
             checkbox = QCheckBox(format_name)
-            checkbox.setChecked(format_name == "EPUB")
             checkbox.setToolTip(creator_cls.description or format_name)
 
             row = i // 4
@@ -188,7 +181,7 @@ class SettingsWidget(QWidget):
 
         self.path_edit.setText(settings.get("save_directory"))
 
-        selected_formats = settings.get("selected_formats", ["EPUB"])
+        selected_formats = settings.get("selected_formats")
         for format_name, checkbox in self.format_checkboxes.items():
             checkbox.setChecked(format_name in selected_formats)
 
