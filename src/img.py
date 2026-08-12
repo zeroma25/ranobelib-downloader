@@ -6,7 +6,9 @@ import hashlib
 import os
 import re
 import secrets
+import shutil
 import threading
+import uuid
 from typing import Optional, Tuple, TYPE_CHECKING
 
 import requests
@@ -26,6 +28,7 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 30
 PARTIAL_HASH_BYTES = 64 * 1024
 EARLY_ABORT_MIN_REMAINING_BYTES = 512 * 1024
+MAX_IMAGE_DIMENSION = 800
 
 
 class ImageHandler:
@@ -403,27 +406,56 @@ class ImageHandler:
 
     def _compress_image(self, src_path: str, dst_path: str) -> None:
         """Универсальная функция сжатия одного изображения."""
-        import shutil
-        in_place = os.path.abspath(src_path) == os.path.abspath(dst_path)
+        in_place = os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(dst_path))
+        tmp_path = f"{dst_path}.{uuid.uuid4().hex[:8]}.tmp"
+        needs_replace = False
 
         try:
             with Image.open(src_path) as img:
+                if img.format == "GIF" and getattr(img, "is_animated", False):
+                    if not in_place:
+                        shutil.copy2(src_path, dst_path)
+                    return
+
                 width, height = img.size
                 img_format = img.format or "JPEG"
-                if width > 800 or height > 800:
-                    ratio = min(800 / width, 800 / height)
+                if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                    ratio = min(MAX_IMAGE_DIMENSION / width, MAX_IMAGE_DIMENSION / height)
                     new_size = (int(width * ratio), int(height * ratio))
                     resample_filter = getattr(Image, "LANCZOS", getattr(Image, "ANTIALIAS", 0))
                     resized_img = img.resize(new_size, resample_filter)
-                    resized_img.save(dst_path, format=img_format, quality=90)
+                    
+                    save_kwargs = {}
+                    if img_format in ("JPEG", "WEBP"):
+                        save_kwargs["quality"] = 90
+                        
+                    resized_img.save(tmp_path, format=img_format, **save_kwargs)
+                    needs_replace = True
                 else:
                     if not in_place:
                         shutil.copy2(src_path, dst_path)
 
         except Exception as e:
             print(f"\n⚠️ Не удалось изменить размер изображения {src_path}: {e}")
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
             if not in_place:
                 shutil.copy2(src_path, dst_path)
+            return
+
+        if needs_replace:
+            try:
+                os.replace(tmp_path, dst_path)
+            except OSError as e:
+                print(f"\n⚠️ Ошибка при замене файла {dst_path}: {e}")
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
 
     def compress_folder(self, source_folder: str, target_folder: str) -> None:
         """Сжатие всех изображений из исходной папки в целевую."""
