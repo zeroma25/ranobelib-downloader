@@ -4,6 +4,7 @@
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass, fields as _dc_fields
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
@@ -51,13 +52,24 @@ class Settings:
         except Exception as e:
             print(f"⚠️ Ошибка при загрузке настроек: {e}")
 
-    def save(self) -> None:
-        """Сохранение настроек в файл"""
+    def save(self) -> bool:
+        """Сохранение настроек в файл (атомарно)"""
         try:
-            with open(self._settings_file, "w", encoding="utf-8") as f:
+            fd, tmp_path = tempfile.mkstemp(dir=USER_DATA_DIR, prefix="settings_", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self._settings, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self._settings_file)
+            return True
         except Exception as e:
             print(f"⚠️ Ошибка при сохранении настроек: {e}")
+            try:
+                if 'tmp_path' in locals() and os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            return False
 
     def get(self, key: str, default: Any = _MISSING) -> Any:
         """Получение значения настройки"""
@@ -79,7 +91,7 @@ class Settings:
 
         return value
 
-    def set(self, key: str, value: Any) -> None:
+    def set(self, key: str, value: Any) -> bool:
         """Установка значения настройки"""
         if key == "save_directory" and value:
             norm_value = os.path.normpath(value)
@@ -93,7 +105,23 @@ class Settings:
                 value = norm_value
 
         self._settings[key] = value
-        self.save()
+        return self.save()
+
+    def set_many(self, values: Dict[str, Any]) -> bool:
+        """Пакетное обновление настроек — одна запись на диск."""
+        for key, value in values.items():
+            if key == "save_directory" and value:
+                norm_value = os.path.normpath(value)
+                try:
+                    rel_path = os.path.relpath(norm_value, APP_ROOT)
+                    if not rel_path.startswith("..") and not os.path.splitdrive(rel_path)[0]:
+                        value = rel_path
+                    else:
+                        value = norm_value
+                except ValueError:
+                    value = norm_value
+            self._settings[key] = value
+        return self.save()
 
     def get_all(self) -> Dict[str, Any]:
         """Получение всех настроек в виде словаря с разрешенными путями"""

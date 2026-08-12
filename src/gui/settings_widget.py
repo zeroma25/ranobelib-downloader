@@ -6,7 +6,7 @@ import base64
 import os
 from typing import Any, Dict, List
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import pyqtSignal, QTimer
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -36,6 +36,14 @@ class SettingsWidget(QWidget):
         self.format_checkboxes = {}
         self.option_checkboxes = {}
         self.current_novel_id = None
+        
+        self._pending_updates = {}
+        self._loading = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(1000)
+        self._save_timer.timeout.connect(self._commit_settings)
+        
         self._setup_ui()
         self._load_settings()
         self._connect_signals()
@@ -176,14 +184,18 @@ class SettingsWidget(QWidget):
 
     def _load_settings(self):
         """Загрузка настроек из модуля settings"""
-        for key, checkbox in self.option_checkboxes.items():
-            checkbox.setChecked(settings.get(key))
+        self._loading = True
+        try:
+            for key, checkbox in self.option_checkboxes.items():
+                checkbox.setChecked(settings.get(key))
 
-        self.path_edit.setText(settings.get("save_directory"))
+            self.path_edit.setText(settings.get("save_directory"))
 
-        selected_formats = settings.get("selected_formats")
-        for format_name, checkbox in self.format_checkboxes.items():
-            checkbox.setChecked(format_name in selected_formats)
+            selected_formats = settings.get("selected_formats")
+            for format_name, checkbox in self.format_checkboxes.items():
+                checkbox.setChecked(format_name in selected_formats)
+        finally:
+            self._loading = False
 
     def _connect_signals(self):
         """Подключение сигналов к слотам"""
@@ -197,14 +209,31 @@ class SettingsWidget(QWidget):
 
     def _save_option(self, key: str, value: Any):
         """Сохранение отдельной настройки"""
-        settings.set(key, value)
-        self.settings_changed.emit()
+        if self._loading:
+            return
+        self._pending_updates[key] = value
+        self._save_timer.start()
 
     def _save_formats(self):
         """Сохранение выбранных форматов"""
+        if self._loading:
+            return
         selected = self.get_selected_formats()
-        settings.set("selected_formats", selected)
-        self.settings_changed.emit()
+        self._pending_updates["selected_formats"] = selected
+        self._save_timer.start()
+
+    def flush_pending_settings(self) -> None:
+        """Принудительное сохранение настроек (например, при закрытии)"""
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+        self._commit_settings()
+
+    def _commit_settings(self):
+        """Фактическая запись накопленных изменений на диск"""
+        if self._pending_updates:
+            if settings.set_many(self._pending_updates):
+                self._pending_updates.clear()
+                self.settings_changed.emit()
 
     def _browse_directory(self):
         """Открытие диалога выбора каталога"""

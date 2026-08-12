@@ -483,5 +483,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """Обработка закрытия приложения"""
+        if hasattr(self, "chapters_widget") and hasattr(self.chapters_widget, "settings_widget"):
+            self.chapters_widget.settings_widget.flush_pending_settings()
         self._save_settings()
         super().closeEvent(event) 
