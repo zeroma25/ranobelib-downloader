@@ -3,6 +3,7 @@
 """
 
 import hashlib
+import io
 import os
 import re
 import secrets
@@ -200,7 +201,10 @@ class ImageHandler:
                 self._save_to_persistent_cache(folder, url, early_match)
             return early_match
 
-        ext = self._get_extension_from_content_type(content_type)
+        ext = self._validate_and_get_extension(content, url)
+        if not ext:
+            return None
+
         temp_name = f"temp_{secrets.token_hex(8)}{ext}"
         temp_path = os.path.join(folder, temp_name)
 
@@ -372,20 +376,35 @@ class ImageHandler:
 
         return self.api._retry_request(fetch)
 
-    def _get_extension_from_content_type(self, content_type: Optional[str]) -> str:
-        """Определение расширения файла на основе MIME-типа."""
-        ext_map = {
-            "image/jpeg": ".jpg",
-            "image/jpg": ".jpg",
-            "image/png": ".png",
-            "image/gif": ".gif",
-            "image/webp": ".webp",
-            "image/bmp": ".bmp",
-            "image/svg+xml": ".svg",
-        }
-        if content_type is None:
-            return ".jpg"
-        return ext_map.get(content_type, ".jpg")
+    def _validate_and_get_extension(self, content: bytes, url: str) -> Optional[str]:
+        """Валидирует скачанные данные и определяет расширение на основе содержимого."""
+        try:
+            with Image.open(io.BytesIO(content)) as img:
+                img.verify()
+                
+                format_map = {
+                    "JPEG": ".jpg",
+                    "PNG": ".png",
+                    "GIF": ".gif",
+                    "WEBP": ".webp",
+                    "BMP": ".bmp",
+                }
+                ext = format_map.get(img.format)
+                if ext is None:
+                    print(f"\n⚠️ Неподдерживаемый формат изображения: {img.format} ({url})")
+                return ext
+        except Exception:
+            try:
+                import xml.etree.ElementTree as ET
+                root = ET.fromstring(content)
+                tag = root.tag.lower()
+                if tag == "svg" or tag == "{http://www.w3.org/2000/svg}svg":
+                    return ".svg"
+            except Exception:
+                pass
+                
+            print(f"\n⚠️ Ошибка: Файл по ссылке {url} не является валидным изображением (возможно капча или 403 ошибка CDN).")
+            return None
 
     def _convert_image(self, filepath: str) -> str:
         """Конвертация webp/bmp в jpg."""
