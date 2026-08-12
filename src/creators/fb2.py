@@ -122,15 +122,15 @@ class Fb2Creator(BookCreator):
         description_xml = self._build_description_xml(novel_info, cover_filename)
 
         title = self.processor.metadata_extractor.extract_title_author_summary(novel_info)[0]
-        fb2_filename = self.processor.file_manager.get_safe_filename(title, self.extension, save_dir)
-
-        with open(fb2_filename, "w", encoding="utf-8") as f:
-            f.write('<?xml version="1.0" encoding="utf-8"?>\n')
-            f.write(f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n')
-            f.write(description_xml + "\n")
-            referenced_images = self._write_body_xml(f, prepared_chapters, novel_info)
-            self._write_binaries(f, image_folder, referenced_images, cover_filename)
-            f.write("</FictionBook>")
+        
+        with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as fb2_filename:
+            with open(fb2_filename, "w", encoding="utf-8") as f:
+                f.write('<?xml version="1.0" encoding="utf-8"?>\n')
+                f.write(f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n')
+                f.write(description_xml + "\n")
+                referenced_images = self._write_body_xml(f, prepared_chapters, novel_info)
+                self._write_binaries(f, image_folder, referenced_images, cover_filename)
+                f.write("</FictionBook>")
 
         return fb2_filename
 

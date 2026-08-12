@@ -52,9 +52,9 @@ class EpubCreator(BookCreator):
         book.add_item(epub.EpubNav())
 
         title = self.parser.decode_html_entities(book.title)
-        epub_filename = self.processor.file_manager.get_safe_filename(title, self.extension, save_dir)
-
-        epub.write_epub(epub_filename, book, {})
+        
+        with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as epub_filename:
+            epub.write_epub(epub_filename, book, {})
 
         return epub_filename
 

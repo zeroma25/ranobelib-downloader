@@ -6,6 +6,7 @@ import html as html_lib
 import os
 import re
 import threading
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 from collections import OrderedDict
 
@@ -21,6 +22,13 @@ from .settings import USER_DATA_DIR, settings, DownloadOptions
 
 class FileManager:
     """Управление файлами и директориями."""
+
+    _WINDOWS_RESERVED = {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+    _MAX_STEM_UTF8_BYTES = 200
 
     def __init__(self, options: DownloadOptions):
         self.options = options
@@ -42,17 +50,48 @@ class FileManager:
             image_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
         return downloads_dir, image_folder
 
+    def _sanitize_stem(self, title: str) -> str:
+        """Очистка имени файла от запрещенных символов и ограничение длины."""
+        stem = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "", title)
+        stem = re.sub(r"\s+", " ", stem).strip(" .")
+        if stem.split(".")[0].upper() in self._WINDOWS_RESERVED:
+            stem = f"_{stem}"
+        encoded = stem.encode("utf-8")
+        if len(encoded) > self._MAX_STEM_UTF8_BYTES:
+            stem = encoded[:self._MAX_STEM_UTF8_BYTES].decode("utf-8", errors="ignore").strip(" .")
+        return stem or "Без названия"
+
     def get_safe_filename(self, title: str, extension: str, save_dir: Optional[str] = None) -> str:
         """Создание безопасного имени файла и обеспечение его уникальности."""
-        safe_title = re.sub(r'[\\/*?:"<>|]', "", title)
         downloads_dir = save_dir if save_dir else settings.get("save_directory")
         os.makedirs(downloads_dir, exist_ok=True)
-        filename = os.path.join(downloads_dir, f"{safe_title}.{extension}")
-        counter = 1
-        while os.path.exists(filename):
-            filename = os.path.join(downloads_dir, f"{safe_title} ({counter}).{extension}")
-            counter += 1
-        return filename
+        
+        stem = self._sanitize_stem(title)
+        
+        for counter in range(0, 1000):
+            suffix = "" if counter == 0 else f" ({counter})"
+            path = os.path.join(downloads_dir, f"{stem}{suffix}.{extension}")
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            return path
+            
+        raise OSError(f"Не удалось подобрать уникальное имя для «{stem}»")
+
+    @contextmanager
+    def safe_filename_context(self, title: str, extension: str, save_dir: Optional[str] = None):
+        """Контекстный менеджер для безопасного создания файла с удалением при ошибке."""
+        path = self.get_safe_filename(title, extension, save_dir)
+        try:
+            yield path
+        except Exception:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
 
 
 class MetadataExtractor:

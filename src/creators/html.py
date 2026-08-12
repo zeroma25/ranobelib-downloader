@@ -39,12 +39,12 @@ class HtmlCreator(BookCreator):
         print(f"📦 Создание {self.format_name}...")
 
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
-        html_filename = self.processor.file_manager.get_safe_filename(title, self.extension, save_dir)
-
-        with open(html_filename, "w", encoding="utf-8") as f:
-            self._write_html_content(
-                f, novel_info, prepared_chapters, cover_filename, image_folder
-            )
+        
+        with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as html_filename:
+            with open(html_filename, "w", encoding="utf-8") as f:
+                self._write_html_content(
+                    f, novel_info, prepared_chapters, cover_filename, image_folder
+                )
 
         return html_filename
 
