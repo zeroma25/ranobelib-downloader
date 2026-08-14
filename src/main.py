@@ -7,7 +7,9 @@ import re
 import shutil
 import signal
 import sys
-from typing import Any, Dict, List, Optional, Union
+from dataclasses import dataclass
+from enum import Enum, auto
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import __version__
 from .api import OperationCancelledError, RanobeLibAPI
@@ -18,11 +20,32 @@ from .branches import (
     get_unique_chapters_count,
 )
 from .cache import ChapterCache
-from .creators import CREATORS
+from .creators import CREATORS, BookCreator
 from .img import ImageHandler
 from .parser import RanobeLibParser
 from .processing import ContentProcessor
 from .settings import settings
+
+
+class OutputMode(Enum):
+    """Режим сохранения книги в CLI."""
+
+    CACHE_ONLY = auto()
+    FORMATS = auto()
+
+
+@dataclass(frozen=True)
+class OutputSelection:
+    """Результат выбора форматов сохранения книги в CLI."""
+
+    mode: OutputMode
+    creators: Tuple[BookCreator, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode == OutputMode.CACHE_ONLY and self.creators:
+            raise ValueError("В режиме CACHE_ONLY кортеж создателей должен быть пустым.")
+        if self.mode == OutputMode.FORMATS and not self.creators:
+            raise ValueError("В режиме FORMATS должен быть выбран хотя бы один формат.")
 
 
 def main(use_gui: bool = False):
@@ -100,7 +123,7 @@ def run_cli():
             if not selected_branch_id:
                 return
 
-            selected_creators = _select_output_formats(creators)
+            selection = _select_output_formats(creators)
 
             temp_images_dir = os.path.join(cache.cache_dir, f"temp_images_{novel_info.get('id')}")
             if os.path.exists(temp_images_dir):
@@ -109,7 +132,7 @@ def run_cli():
                 except Exception:
                     pass
 
-            if selected_creators == "CACHE_ONLY":
+            if selection.mode == OutputMode.CACHE_ONLY:
                 print("─" * 60)
                 print("🔄 Загрузка глав...")
                 try:
@@ -125,12 +148,12 @@ def run_cli():
                     raise
                 except Exception as e:
                     print(f"❌ Ошибка при загрузке глав: {e}")
-            elif selected_creators:
+            elif selection.mode == OutputMode.FORMATS:
                 _generate_books(
                     novel_info,
                     chapters_data,
                     selected_branch_id,
-                    selected_creators,
+                    selection.creators,
                     cache,
                 )
         except OperationCancelledError:
@@ -290,10 +313,10 @@ def _select_branch(branches: Dict, chapters_data: List[Dict[str, Any]]) -> Optio
             print("⚠️ Пожалуйста, введите число")
 
 
-def _select_output_formats(creators: List[Any]) -> Union[List[Any], str]:
+def _select_output_formats(creators: Sequence[BookCreator]) -> OutputSelection:
     """Выбор форматов для сохранения книги."""
     if not creators:
-        return []
+        raise ValueError("Список доступных создателей форматов не может быть пустым.")
 
     options = {f"{i+1}": creator for i, creator in enumerate(creators)}
     has_all_option = len(creators) > 1
@@ -324,7 +347,7 @@ def _select_output_formats(creators: List[Any]) -> Union[List[Any], str]:
             if len(choices) > 1:
                 print("⚠️ Если вы выбираете '0. Только кэш', другие варианты указывать не нужно.")
                 continue
-            return "CACHE_ONLY"
+            return OutputSelection(mode=OutputMode.CACHE_ONLY)
         elif not cache_enabled and "0" in choices:
             print("⚠️ Опция 'Только кэш' недоступна, так как использование локального кэша отключено.")
             continue
@@ -333,7 +356,7 @@ def _select_output_formats(creators: List[Any]) -> Union[List[Any], str]:
             if len(choices) > 1:
                 print(f"⚠️ Если вы выбираете '{all_option_num}. Все форматы', другие варианты указывать не нужно.")
                 continue
-            return creators
+            return OutputSelection(mode=OutputMode.FORMATS, creators=tuple(creators))
 
         selected_creators = set()
         invalid_choices = []
@@ -349,14 +372,15 @@ def _select_output_formats(creators: List[Any]) -> Union[List[Any], str]:
             continue
 
         if selected_creators:
-            return [c for c in creators if c in selected_creators]
+            ordered_creators = tuple(c for c in creators if c in selected_creators)
+            return OutputSelection(mode=OutputMode.FORMATS, creators=ordered_creators)
 
 
 def _generate_books(
     novel_info,
     chapters_data,
     selected_branch_id,
-    creators: List[Any],
+    creators: Sequence[BookCreator],
     cache: ChapterCache,
 ):
     """Запуск процесса создания файлов книг в выбранных форматах."""
