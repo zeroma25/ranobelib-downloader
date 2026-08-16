@@ -253,10 +253,17 @@ class RanobeLibAPI:
         url: str,
         params: Optional[Dict[str, Any]] = None,
         retry: bool = True,
+        raise_on_error: bool = False,
     ) -> Dict[str, Any]:
         """Выполнение запроса к API с контролем частоты, обработкой ошибок и повторными попытками."""
         if self.cancellation_event.is_set():
             raise OperationCancelledError("Операция отменена")
+
+        if raise_on_error:
+            if not retry:
+                return self._perform_request(url, params, raise_on_404=True)
+            res = self._retry_request(self._perform_request, url, params, raise_on_404=True)
+            return res if res is not None else {}
 
         if not retry:
             try:
@@ -276,7 +283,7 @@ class RanobeLibAPI:
             return path_parts[2]
         return None
 
-    def get_novel_info(self, slug: str) -> Dict[str, Any]:
+    def get_novel_info(self, slug: str, raise_on_error: bool = False) -> Dict[str, Any]:
         """Получение информации о новелле."""
         fields = [
             "summary",
@@ -293,7 +300,7 @@ class RanobeLibAPI:
         url_params = "&".join([f"fields[]={field}" for field in fields])
         url = f"{self.api_url}{slug}?{url_params}"
 
-        data = self.make_request(url)
+        data = self.make_request(url, raise_on_error=raise_on_error)
         return data.get("data", {})
 
     def get_novel_covers(self, slug_url: str) -> List[Dict[str, Any]]:
@@ -302,15 +309,20 @@ class RanobeLibAPI:
         data = self.make_request(url)
         return data.get("data", [])
 
-    def get_novel_chapters(self, slug: str) -> List[Dict[str, Any]]:
+    def get_novel_chapters(self, slug: str, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Получение списка глав новеллы."""
         url = f"{self.api_url}{slug}/chapters"
-        data = self.make_request(url)
+        data = self.make_request(url, raise_on_error=raise_on_error)
 
         chapters: List[Dict[str, Any]] = data.get("data", [])
+        if not isinstance(chapters, list):
+            return chapters
 
         filtered_chapters: List[Dict[str, Any]] = []
         for chapter in chapters:
+            if not isinstance(chapter, dict):
+                filtered_chapters.append(chapter)
+                continue
             branches = chapter.get("branches", [])
             is_on_moderation = any(
                 isinstance(branch, dict)
@@ -402,6 +414,7 @@ class RanobeLibAPI:
         url: str,
         params: Optional[Dict[str, Any]] = None,
         auto_refresh: bool = True,
+        raise_on_404: bool = False,
     ) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
         req_id = self.rate_limiter.acquire(self.cancellation_event)
@@ -423,6 +436,8 @@ class RanobeLibAPI:
                     print("⚠️ Не удалось обновить токен.")
 
             if response.status_code == 404:
+                if raise_on_404:
+                    response.raise_for_status()
                 try:
                     return response.json()
                 except requests.exceptions.JSONDecodeError:
