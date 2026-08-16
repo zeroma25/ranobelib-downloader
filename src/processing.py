@@ -163,7 +163,7 @@ class MetadataExtractor:
             if novel_id in self._volumes_count_cache:
                 return self._volumes_count_cache[novel_id]
 
-        if not chapters_data:
+        if chapters_data is None:
             slug = novel_info.get("slug_url") or f"{novel_info.get('id')}--{novel_info.get('slug')}"
             try:
                 chapters_data = self.api.get_novel_chapters(slug)

@@ -94,7 +94,11 @@ class DownloadWorker(QThread):
                 options=download_options,
                 save_dir=self.save_dir,
                 cache_only=False,
-                all_chapters=self.all_chapters or chapters_list,
+                all_chapters=(
+                    self.all_chapters
+                    if self.all_chapters is not None
+                    else chapters_list
+                ),
             )
 
             service = DownloadService(

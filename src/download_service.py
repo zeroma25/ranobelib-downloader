@@ -121,8 +121,11 @@ class DownloadService:
             )
 
             all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
-            if all_chs and novel_id is not None:
-                processor.metadata_extractor.get_total_volume_count(novel_info_copy, list(all_chs))
+            if novel_id is not None and all_chs is not None:
+                processor.metadata_extractor.get_total_volume_count(
+                    novel_info_copy,
+                    list(all_chs),
+                )
 
             source_folder = (
                 os.path.join(temp_dir, f"cache_images_{novel_id}")
