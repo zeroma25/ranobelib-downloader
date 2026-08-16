@@ -2,10 +2,7 @@
 Диалог для отображения процесса загрузки глав и создания книг
 """
 
-import html as html_lib
 import os
-import shutil
-import time
 from typing import Any, Dict, List
 
 from PyQt6.QtCore import QThread, Qt, QUrl, pyqtSignal
@@ -25,14 +22,14 @@ from ..api import OperationCancelledError, RanobeLibAPI
 from ..branches import extract_branch_id
 from ..cache import ChapterCache
 from ..creators import CREATORS
+from ..download_service import DownloadRequest, DownloadService
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
-from ..processing import ContentProcessor
 from ..settings import settings
 
 
 class DownloadWorker(QThread):
-    """Рабочий поток для скачивания глав и создания книг"""
+    """Рабочий поток для скачивания глав и создания книг."""
 
     progress_update = pyqtSignal(str, int)
     chapter_download = pyqtSignal(int, int)
@@ -64,11 +61,8 @@ class DownloadWorker(QThread):
         self.save_dir = save_dir
         self.overrides = options
         self.is_cancelled = False
-        self._temp_dir = ""
-
-        self.start_time = 0
-        self.prepared_chapters = []
-        self.created_files = []
+        self.has_errors = False
+        self.created_files: List[str] = []
 
     def cancel(self):
         """Сигнал потоку на остановку."""
@@ -78,210 +72,97 @@ class DownloadWorker(QThread):
             self.api.cancel_pending_requests()
 
     def run(self):
-        """Запуск процесса скачивания и создания книг"""
-        self.start_time = time.time()
-        self.image_handler.reset()
-        self.api.cancellation_event.clear()
-
-        self.download_options = settings.snapshot(**self.overrides)
-
-        if not self.download_options.cache_chapters and len(self.selected_formats) == 1 and self.selected_formats[0] == "TXT":
-            from dataclasses import replace
-            self.download_options = replace(self.download_options, download_images=False, download_cover=False)
-
-        novel_id = self.novel_info.get("id")
-        temp_dir_base = self.cache.cache_dir
-        temp_images_dir = os.path.join(temp_dir_base, f"temp_images_{novel_id}")
-        
-        if os.path.exists(temp_images_dir):
-            try:
-                shutil.rmtree(temp_images_dir)
-            except Exception:
-                pass
-
-        if self.download_options.cache_chapters:
-            self._temp_dir = os.path.join(temp_dir_base, f"cache_images_{novel_id}")
-        else:
-            self._temp_dir = temp_images_dir
+        """Запуск процесса скачивания и создания книг через DownloadService."""
+        if self.is_cancelled:
+            self.api.close_thread_session()
+            self.download_finished.emit(self.created_files)
+            return
 
         should_emit_finish = True
         try:
-            if self.download_options.cache_chapters:
-                novel_name = self.novel_info.get("rus_name") or self.novel_info.get("name")
-                if novel_name:
-                    self.cache.save_novel_info(str(self.novel_info.get("id")), str(novel_name))
+            chapters_list: List[Dict[str, Any]] = []
+            for ch_data in self.selected_chapters:
+                chapter_info = ch_data["chapter"]
+                branch_ids = ch_data.get("branch_ids", [])
+                branch_id = branch_ids[0] if branch_ids else "0"
+                branch_info = next(
+                    (
+                        b
+                        for b in chapter_info.get("branches", [])
+                        if extract_branch_id(b) == str(branch_id)
+                    ),
+                    {"branch_id": branch_id},
+                )
+                chapters_list.append({"chapter": chapter_info, "branch": branch_info})
 
-            self._download_chapters()
+            download_options = settings.snapshot(**self.overrides)
 
-            if not self.is_cancelled:
-                self._create_books()
+            request = DownloadRequest(
+                novel_info=self.novel_info,
+                chapters=chapters_list,
+                branch_id=None,
+                format_ids=tuple(self.selected_formats),
+                options=download_options,
+                save_dir=self.save_dir,
+                cache_only=False,
+            )
+
+            service = DownloadService(
+                self.api,
+                self.parser,
+                self.image_handler,
+                self.cache,
+                CREATORS,
+            )
+
+            def on_chapter_progress(
+                current: int, total: int, prep: Dict[str, Any], elapsed: float, remaining: float
+            ) -> None:
+                if self.is_cancelled:
+                    return
+                self.chapter_download.emit(current, total)
+                chapter_title = f"Глава {prep.get('number', '?')}"
+                if prep.get("name"):
+                    chapter_title += f" - {prep.get('name')}"
+                pct = int(100 * (current / total)) if total else 0
+                self.progress_update.emit(f"Загрузка {chapter_title}...", pct)
+                self.time_update.emit(elapsed, remaining)
+
+            def on_format_progress(fmt: str, current: int, total: int) -> None:
+                if self.is_cancelled:
+                    return
+                self.format_progress.emit(fmt, current, total)
+                self.progress_update.emit(f"Создан файл {fmt}...", int(100 * (current / total)))
+
+            def on_status(msg: str) -> None:
+                if not self.is_cancelled:
+                    self.progress_update.emit(msg, 0)
+
+            result = service.execute(
+                request,
+                on_status=on_status,
+                on_chapter_progress=on_chapter_progress,
+                on_format_progress=on_format_progress,
+            )
+            self.created_files = list(result.created_files)
+            if result.cancelled:
+                self.is_cancelled = True
+            elif result.format_errors:
+                self.has_errors = True
+                for fmt, err in result.format_errors.items():
+                    self.error.emit(f"Ошибка при создании {fmt}: {err}")
 
         except OperationCancelledError:
-            should_emit_finish = True
             self.is_cancelled = True
         except Exception as e:
             should_emit_finish = False
+            self.has_errors = True
             if not self.is_cancelled:
                 self.error.emit(str(e))
         finally:
-            self._cleanup_temp_files()
             self.api.close_thread_session()
             if should_emit_finish:
                 self.download_finished.emit(self.created_files)
-
-    def _download_chapters(self):
-        """Скачивание выбранных глав"""
-        total_chapters = len(self.selected_chapters)
-        self.progress_update.emit("Подготовка к загрузке глав...", 0)
-
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options, self.cache)
-
-        non_cached_chapters_done = 0
-        total_download_time = 0.0
-
-        for i, chapter_data in enumerate(self.selected_chapters):
-            if self.is_cancelled:
-                return
-
-            chapter_info = chapter_data["chapter"]
-            branch_ids = chapter_data["branch_ids"]
-            branch_id = branch_ids[0] if branch_ids else "0"
-            branch_info = next(
-                (
-                    b
-                    for b in chapter_info.get("branches", [])
-                    if extract_branch_id(b) == str(branch_id)
-                ),
-                {"branch_id": branch_id},
-            )
-
-            self.chapter_download.emit(i + 1, total_chapters)
-            chapter_title = f"Глава {chapter_info.get('number', '?')}"
-            if chapter_info.get("name"):
-                chapter_title += f" - {chapter_info.get('name')}"
-
-            self.progress_update.emit(
-                f"Загрузка {chapter_title}...", int(100 * (i / total_chapters))
-            )
-
-            start_chapter_time = time.time()
-
-            try:
-                prepared_chapter = processor.chapter_loader._process_single_chapter(
-                    {"chapter": chapter_info, "branch": branch_info},
-                    self.novel_info,
-                    self._temp_dir,
-                )
-            except OperationCancelledError:
-                raise
-            except Exception as exc:
-                num = str(chapter_info.get("number", "?"))
-                prepared_chapter = {
-                    "volume": str(chapter_info.get("volume", "0")),
-                    "number": num,
-                    "name": chapter_info.get("name"),
-                    "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
-                    "is_cached": False,
-                }
-            
-            chapter_time = time.time() - start_chapter_time
-
-            self.prepared_chapters.append(prepared_chapter)
-
-            if not prepared_chapter.get("is_cached", False):
-                non_cached_chapters_done += 1
-                total_download_time += chapter_time
-
-            elapsed_time = time.time() - self.start_time
-            chapters_done = i + 1
-            remaining_time = -1.0
-            
-            chapters_remaining = total_chapters - chapters_done
-            
-            if non_cached_chapters_done > 0:
-                avg_time_per_chapter = total_download_time / non_cached_chapters_done
-                remaining_time = avg_time_per_chapter * chapters_remaining
-            elif chapters_done > 0:
-                avg_time_per_chapter = elapsed_time / chapters_done
-                remaining_time = avg_time_per_chapter * chapters_remaining
-
-            self.time_update.emit(elapsed_time, remaining_time)
-
-        self.progress_update.emit("Все главы загружены", 100)
-
-    def _create_books(self):
-        """Создание книг в выбранных форматах"""
-        novel_id = self.novel_info.get("id")
-        temp_dir = self.cache.cache_dir
-
-        if self.download_options.cache_chapters:
-            source_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
-        else:
-            source_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
-
-        processor = ContentProcessor(self.api, self.parser, self.image_handler, self.download_options, self.cache)
-        self.novel_info["cover_filename"] = processor.chapter_loader.download_cover(self.novel_info, source_folder)
-
-        override_folder = None
-
-        if self.download_options.compress_images and (self.download_options.download_images or self.download_options.download_cover) and self.selected_formats:
-            if self.download_options.cache_chapters:
-                self.progress_update.emit("Сжатие изображений...", 0)
-                target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
-                self.image_handler.compress_folder(source_folder, target_folder)
-                override_folder = target_folder
-
-        creators = {name: cls(processor) for name, cls in CREATORS.items()}
-
-        total_formats = len(self.selected_formats)
-        for i, format_name in enumerate(self.selected_formats):
-            if self.is_cancelled:
-                return
-
-            self.format_progress.emit(format_name, i + 1, total_formats)
-            self.progress_update.emit(f"Создание {format_name}...", 0)
-
-            try:
-                creator = creators.get(format_name)
-                if not creator:
-                    continue
-                    
-                if override_folder:
-                    creator.processor.override_image_folder = override_folder
-
-                ContentProcessor.update_global_cache(
-                    self.novel_info.get("id"), None, self.prepared_chapters
-                )
-
-                filename = creator.create(self.novel_info, self.prepared_chapters, None, self.save_dir)
-
-                self.created_files.append(filename)
-                self.progress_update.emit(
-                    f"Создан файл {format_name}: {os.path.basename(filename)}", 100
-                )
-
-            except OperationCancelledError:
-                self.progress_update.emit("Отмена процесса...", 0)
-                self.is_cancelled = True
-                return
-            except Exception as e:
-                self.progress_update.emit(f"Ошибка при создании {format_name}: {e}", 0)
-
-    def _cleanup_temp_files(self):
-        """Очистка кэша в памяти и временных файлов"""
-        novel_id = self.novel_info.get("id")
-        
-        temp_dir = os.path.join(self.cache.cache_dir, f"temp_images_{novel_id}")
-        if os.path.exists(temp_dir):
-            self.progress_update.emit("Очистка временных файлов...", 0)
-            try:
-                shutil.rmtree(temp_dir)
-                self.progress_update.emit("Временные файлы удалены", 100)
-            except Exception as e:
-                self.progress_update.emit(f"Не удалось удалить временные файлы: {e}", 0)
-
-        ContentProcessor.clear_novel_cache(novel_id)
-
 
 
 class DownloadDialog(QDialog):
@@ -330,40 +211,27 @@ class DownloadDialog(QDialog):
         chapters_layout = QVBoxLayout(chapters_group)
 
         self.chapters_progress = QProgressBar()
-        self.chapters_progress.setMinimum(0)
+        self.chapters_progress.setTextVisible(True)
+        self.chapters_progress.setFormat("%v/%m глав (%p%)")
         self.chapters_progress.setMaximum(len(self.selected_chapters))
         self.chapters_progress.setValue(0)
         chapters_layout.addWidget(self.chapters_progress)
 
-        self.chapters_label = QLabel(f"0 из {len(self.selected_chapters)} глав загружено")
-        chapters_layout.addWidget(self.chapters_label)
-
-        time_layout = QHBoxLayout()
-        self.elapsed_time_label = QLabel("Прошло: 00:00")
-        self.remaining_time_label = QLabel("Осталось: вычисление...")
-        time_layout.addWidget(self.elapsed_time_label)
-        time_layout.addStretch()
-        time_layout.addWidget(self.remaining_time_label)
-        chapters_layout.addLayout(time_layout)
+        self.time_label = QLabel("Прошло: 00:00:00 | Осталось: Расчет...")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        chapters_layout.addWidget(self.time_label)
 
         layout.addWidget(chapters_group)
 
-        formats_group = QGroupBox("Прогресс создания книг")
+        formats_group = QGroupBox("Создание файлов")
         formats_layout = QVBoxLayout(formats_group)
 
         self.formats_progress = QProgressBar()
-        self.formats_progress.setMinimum(0)
-        total_formats = len(self.selected_formats)
-        if total_formats == 0:
-            self.formats_progress.setMaximum(1)
-            self.formats_progress.setValue(1)
-        else:
-            self.formats_progress.setMaximum(total_formats)
-            self.formats_progress.setValue(0)
+        self.formats_progress.setTextVisible(True)
+        self.formats_progress.setFormat("%v/%m форматов (%p%)")
+        self.formats_progress.setMaximum(len(self.selected_formats))
+        self.formats_progress.setValue(0)
         formats_layout.addWidget(self.formats_progress)
-
-        self.formats_label = QLabel(f"0 из {total_formats} форматов создано")
-        formats_layout.addWidget(self.formats_label)
 
         layout.addWidget(formats_group)
 
@@ -372,33 +240,32 @@ class DownloadDialog(QDialog):
 
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
-        self.log_text.setMinimumHeight(150)
         log_layout.addWidget(self.log_text)
 
         layout.addWidget(log_group)
 
         buttons_layout = QHBoxLayout()
 
-        self.open_folder_button = QPushButton("Открыть папку")
-        self.open_folder_button.setEnabled(False)
-        self.open_folder_button.clicked.connect(self._open_folder)
-        buttons_layout.addWidget(self.open_folder_button)
+        self.open_folder_btn = QPushButton("Открыть папку с файлами")
+        self.open_folder_btn.clicked.connect(self._open_downloads_folder)
+        self.open_folder_btn.setEnabled(False)
+        buttons_layout.addWidget(self.open_folder_btn)
 
-        self.close_button = QPushButton("Отмена")
-        self.close_button.clicked.connect(self._cancel_download)
-        buttons_layout.addWidget(self.close_button)
+        self.cancel_btn = QPushButton("Отмена")
+        self.cancel_btn.clicked.connect(self._cancel_download)
+        buttons_layout.addWidget(self.cancel_btn)
+
+        self.close_btn = QPushButton("Закрыть")
+        self.close_btn.clicked.connect(self.close)
+        self.close_btn.setEnabled(False)
+        buttons_layout.addWidget(self.close_btn)
 
         layout.addLayout(buttons_layout)
 
     def _start_download(self):
-        """Запуск процесса загрузки"""
-        title = self.novel_info.get("rus_name") or self.novel_info.get("eng_name", "Новелла")
-        safe_title = html_lib.escape(title)
-        self.log_text.append(f"<b>Начало загрузки новеллы: {safe_title}</b>")
-        self.log_text.append(f"Выбрано глав: {len(self.selected_chapters)}")
-        formats_str = ", ".join(self.selected_formats) if self.selected_formats else "Нет (только кэш)"
-        self.log_text.append(f"Выбранные форматы: {formats_str}")
-        self.log_text.append("─" * 50)
+        """Запуск рабочего потока скачивания"""
+        self.image_handler.reset()
+        self.api.cancellation_event.clear()
 
         self.download_worker = DownloadWorker(
             self.novel_info,
@@ -412,118 +279,102 @@ class DownloadDialog(QDialog):
             self.cache,
         )
 
-        self.download_worker.progress_update.connect(self._on_progress_update)
-        self.download_worker.chapter_download.connect(self._on_chapter_download)
-        self.download_worker.time_update.connect(self._on_time_update)
-        self.download_worker.format_progress.connect(self._on_format_progress)
+        self.download_worker.progress_update.connect(self._update_progress)
+        self.download_worker.chapter_download.connect(self._update_chapters_progress)
+        self.download_worker.time_update.connect(self._update_time)
+        self.download_worker.format_progress.connect(self._update_format_progress)
         self.download_worker.download_finished.connect(self._on_download_finished)
-        self.download_worker.error.connect(self._on_download_error)
+        self.download_worker.error.connect(self._on_error)
 
         self.download_worker.start()
 
-    def _cancel_download(self):
-        """Отмена процесса загрузки"""
-        if self.download_worker and self.download_worker.isRunning():
-            self.close_button.setEnabled(False)
-            self.log_text.append("<b>Отмена операции... Ожидание завершения текущей задачи.</b>")
-            self.download_worker.cancel()
-
-    def closeEvent(self, event):
-        """Перехват события закрытия окна: не закрываемся, пока поток жив."""
-        if self.download_worker and self.download_worker.isRunning():
-            self._close_requested = True
-            self._cancel_download()
-            event.ignore()
-        else:
-            event.accept()
-
-    def _format_time(self, seconds: float) -> str:
-        """Форматирует секунды в строку MM:SS"""
-        if seconds < 0:
-            return "вычисление..."
-        seconds = int(seconds)
-        minutes = seconds // 60
-        seconds %= 60
-        return f"{minutes:02d}:{seconds:02d}"
-
-    def _on_progress_update(self, message: str, progress: int):
-        """Обработка обновления прогресса"""
+    def _update_progress(self, message: str, percentage: int):
+        """Обновление лога и общего прогресса"""
         self.log_text.append(message)
 
-    def _on_chapter_download(self, current: int, total: int):
-        """Обработка прогресса загрузки глав"""
+    def _update_chapters_progress(self, current: int, total: int):
+        """Обновление прогресса загрузки глав"""
         self.chapters_progress.setValue(current)
-        self.chapters_label.setText(f"{current} из {total} глав загружено")
 
-    def _on_time_update(self, elapsed: float, remaining: float):
-        """Обработка обновления времени"""
-        self.elapsed_time_label.setText(f"Прошло: {self._format_time(elapsed)}")
-        self.remaining_time_label.setText(f"Осталось: ~{self._format_time(remaining)}")
+    def _update_time(self, elapsed: float, remaining: float):
+        """Обновление информации о времени"""
 
-    def _on_format_progress(self, format_name: str, current: int, total: int):
-        """Обработка прогресса создания форматов"""
+        def format_time(seconds: float) -> str:
+            if seconds < 0:
+                return "Расчет..."
+            hours = int(seconds // 3600)
+            minutes = int((seconds % 3600) // 60)
+            seconds = int(seconds % 60)
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+        self.time_label.setText(
+            f"Прошло: {format_time(elapsed)} | Осталось: {format_time(remaining)}"
+        )
+
+    def _update_format_progress(self, format_name: str, current: int, total: int):
+        """Обновление прогресса создания форматов"""
         self.formats_progress.setValue(current)
-        self.formats_label.setText(f"{current} из {total} форматов создано")
-        self.log_text.append(f"<b>Создание формата {format_name}...</b>")
-
-        if self.download_worker:
-            elapsed = time.time() - self.download_worker.start_time
-            self.elapsed_time_label.setText(f"Прошло: {self._format_time(elapsed)}")
-            self.remaining_time_label.setText("Осталось: создание книг...")
 
     def _on_download_finished(self, created_files: List[str]):
-        """Обработка завершения загрузки"""
+        """Обработка успешного завершения загрузки"""
         self.created_files = created_files
+        self.cancel_btn.setEnabled(False)
+        self.close_btn.setEnabled(True)
+        is_cancelled = self.download_worker.is_cancelled if self.download_worker else False
+        has_errors = self.download_worker.has_errors if self.download_worker else False
 
-        self.log_text.append("─" * 50)
-        if self.download_worker and self.download_worker.is_cancelled:
-            self.log_text.append("<b>Загрузка отменена</b>")
+        if is_cancelled:
+            if created_files:
+                self.open_folder_btn.setEnabled(True)
+                self.log_text.append("\n⚠️ Процесс отменен. Созданные файлы:")
+                for file_path in created_files:
+                    self.log_text.append(f"📁 {file_path}")
+            else:
+                self.log_text.append("\n⛔️ Процесс отменен пользователем.")
+        elif has_errors:
+            if created_files:
+                self.open_folder_btn.setEnabled(True)
+                self.log_text.append("\n⚠️ Загрузка завершена с ошибками для некоторых форматов:")
+                for file_path in created_files:
+                    self.log_text.append(f"📁 Создан файл: {file_path}")
+            else:
+                self.log_text.append("\n❌ Ни одного файла не было создано из-за ошибок.")
         else:
-            self.log_text.append("<b>Загрузка завершена</b>")
-
-        if self.download_worker:
-            elapsed = time.time() - self.download_worker.start_time
-            self.elapsed_time_label.setText(f"Прошло: {self._format_time(elapsed)}")
-            self.remaining_time_label.setText("Осталось: 00:00")
-
-        if created_files:
-            self.log_text.append("<b>Созданные файлы:</b>")
-            for filename in created_files:
-                self.log_text.append(f"- {os.path.basename(filename)}")
-            self.open_folder_button.setEnabled(True)
-
-        self.close_button.setText("Закрыть")
-        self.close_button.setEnabled(True)
-        try:
-            self.close_button.clicked.disconnect(self._cancel_download)
-        except TypeError:
-            pass
-        self.close_button.clicked.connect(self.accept)
+            if created_files:
+                self.open_folder_btn.setEnabled(True)
+                self.log_text.append("\n✅ Все операции успешно завершены!")
+                for file_path in created_files:
+                    self.log_text.append(f"📁 Создан файл: {file_path}")
+            else:
+                self.log_text.append("\n❌ Ни одного файла не было создано")
 
         if self._close_requested:
             self.accept()
 
-    def _open_folder(self):
-        """Открывает каталог с загруженными файлами."""
-        if os.path.isdir(self.save_dir):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(self.save_dir)))
+    def _on_error(self, error_message: str):
+        """Обработка ошибки"""
+        self.log_text.append(f"\n❌ Ошибка: {error_message}")
+        self.cancel_btn.setEnabled(False)
+        self.close_btn.setEnabled(True)
 
-    def _on_download_error(self, error_message: str):
-        """Обработка ошибки при загрузке"""
-        self.log_text.append(f"<span style='color: red;'><b>Ошибка:</b> {error_message}</span>")
+    def _open_downloads_folder(self):
+        """Открытие папки с созданными файлами"""
+        if os.path.exists(self.save_dir):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.save_dir))
 
-        if self.download_worker:
-            elapsed = time.time() - self.download_worker.start_time
-            self.elapsed_time_label.setText(f"Прошло: {self._format_time(elapsed)}")
-            self.remaining_time_label.setText("Осталось: --:--")
+    def _cancel_download(self):
+        """Отмена процесса скачивания"""
+        if self.download_worker and self.download_worker.isRunning():
+            self.cancel_btn.setEnabled(False)
+            self.download_worker.cancel()
 
-        self.close_button.setText("Закрыть")
-        self.close_button.setEnabled(True)
-        try:
-            self.close_button.clicked.disconnect(self._cancel_download)
-        except TypeError:
-            pass
-        self.close_button.clicked.connect(self.accept)
-
-        if self._close_requested:
-            self.accept() 
+    def closeEvent(self, event):
+        """Обработка закрытия диалога."""
+        if self.download_worker and self.download_worker.isRunning():
+            self.log_text.append("\n⏳ Ожидание завершения фоновых задач...")
+            self._close_requested = True
+            self.cancel_btn.setEnabled(False)
+            self.download_worker.cancel()
+            event.ignore()
+        else:
+            super().closeEvent(event)

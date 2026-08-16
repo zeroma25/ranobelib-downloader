@@ -6,8 +6,9 @@ import html as html_lib
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from collections import OrderedDict
 
 from bs4 import BeautifulSoup, Tag
@@ -356,12 +357,23 @@ class ChapterLoader:
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str],
         image_folder: str,
+        on_chapter_progress: Optional[Callable[[int, int, Dict[str, Any], float, float], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Получение списка подготовленных глав."""
         cache_key = (novel_info.get("id"), selected_branch_id)
+        cached_list: Optional[List[Dict[str, Any]]] = None
         with self._cache_lock:
             if cache_key in self._global_cache:
-                return self._global_cache[cache_key]
+                cached_list = list(self._global_cache[cache_key])
+
+        if cached_list is not None:
+            if on_chapter_progress:
+                for i, prep in enumerate(cached_list):
+                    try:
+                        on_chapter_progress(i + 1, len(cached_list), prep, 0.0, 0.0)
+                    except Exception:
+                        pass
+            return cached_list
 
         print("🔄 Обработка глав...")
         filtered = self._filter_chapters(chapters_data, selected_branch_id)
@@ -370,24 +382,53 @@ class ChapterLoader:
 
         prepared: List[Dict[str, Any]] = []
         failed: List[str] = []
+        start_time = time.time()
+        non_cached_done = 0
+        total_dl_time = 0.0
+        total_chapters = len(filtered)
+
         for i, ch_data in enumerate(tqdm(filtered, desc="⏱️ Загрузка глав", unit="ch", miniters=1, smoothing=0.1)):
+            ch_start = time.time()
             try:
-                prepared.append(
-                    self._process_single_chapter(ch_data, novel_info, image_folder)
-                )
+                prep = self._process_single_chapter(ch_data, novel_info, image_folder)
             except OperationCancelledError:
                 raise
             except Exception as exc:
                 num = str(ch_data.get("chapter", {}).get("number", "?"))
                 failed.append(num)
                 print(f"\n⚠️ Глава {num} не обработана: {exc}")
-                prepared.append({
+                prep = {
                     "volume": str(ch_data.get("chapter", {}).get("volume", "0")),
                     "number": num,
                     "name": ch_data.get("chapter", {}).get("name"),
                     "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
                     "is_cached": False,
-                })
+                }
+
+            ch_time = time.time() - ch_start
+            prepared.append(prep)
+
+            if not prep.get("is_cached", False):
+                non_cached_done += 1
+                total_dl_time += ch_time
+
+            elapsed_time = time.time() - start_time
+            chapters_done = i + 1
+            chapters_remaining = total_chapters - chapters_done
+            rem_time = -1.0
+
+            if non_cached_done > 0:
+                avg_time = total_dl_time / non_cached_done
+                rem_time = avg_time * chapters_remaining
+            elif chapters_done > 0:
+                avg_time = elapsed_time / chapters_done
+                rem_time = avg_time * chapters_remaining
+
+            if on_chapter_progress:
+                try:
+                    on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
+                except Exception:
+                    pass
 
         if failed:
             print(f"\n⚠️ Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}")
@@ -418,11 +459,13 @@ class ChapterLoader:
                     if branch_id_str == selected_branch_id:
                         filtered.append({"chapter": chapter, "branch": branch})
         else:
-            filtered = [
-                {"chapter": chapter, "branch": branch}
-                for chapter in chapters_data
-                for branch in chapter.get("branches", [])
-            ]
+            filtered = []
+            for item in chapters_data:
+                if isinstance(item, dict) and "chapter" in item and "branch" in item:
+                    filtered.append(item)
+                elif isinstance(item, dict):
+                    for branch in item.get("branches", []):
+                        filtered.append({"chapter": item, "branch": branch})
 
         filtered.sort(
             key=lambda x: (
@@ -578,8 +621,3 @@ class ContentProcessor:
         """Полная очистка кэшей для указанной новеллы."""
         ChapterLoader.clear_cache(novel_id)
         MetadataExtractor.clear_cache(novel_id)
-
-    @classmethod
-    def update_global_cache(cls, novel_id: Any, branch_id: Optional[str], prepared_chapters: List[Dict[str, Any]]) -> None:
-        """Безопасное обновление глобального кэша для указанной новеллы и ветки."""
-        ChapterLoader.update_global_cache(novel_id, branch_id, prepared_chapters)
