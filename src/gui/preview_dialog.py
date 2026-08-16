@@ -60,108 +60,48 @@ class ContentLoader(QThread):
             novel_id = str(self.novel_info.get("id"))
             options = settings.snapshot()
 
+            image_folder = None
             if options.cache_chapters:
                 image_folder = os.path.join(self.cache.cache_dir, f"cache_images_{novel_id}")
                 os.makedirs(image_folder, exist_ok=True)
 
-                processor = ContentProcessor(self.api, self.parser, self.image_handler, options, self.cache)
+            processor = ContentProcessor(self.api, self.parser, self.image_handler, options, self.cache)
 
-                branch_id_str = self.branch_id if self.branch_id and self.branch_id != "0" else "0"
-                volume = str(self.chapter_info.get("volume", "1"))
-                number = str(self.chapter_info.get("number", "1"))
+            branch_id_str = self.branch_id if self.branch_id and self.branch_id != "0" else "0"
+            volume = str(self.chapter_info.get("volume", "1"))
+            number = str(self.chapter_info.get("number", "1"))
 
-                branch_info = find_branch(self.chapter_info, branch_id_str)
-                if branch_info is None and branch_id_str != "0":
-                    branch_info = {"branch_id": branch_id_str}
+            branch_info = find_branch(self.chapter_info, branch_id_str)
+            if branch_info is None and branch_id_str != "0":
+                branch_info = {"branch_id": branch_id_str}
 
-                ch_data = {
-                    "chapter": self.chapter_info,
-                    "branch": branch_info
-                }
+            ch_data = {
+                "chapter": self.chapter_info,
+                "branch": branch_info,
+            }
 
-                is_from_cache = False
+            processed_chapter = processor.prepare_single_chapter(ch_data, self.novel_info, image_folder)
+            html_content = processed_chapter.get("html", "")
 
-                cached = self.cache.get_chapter(novel_id, branch_id_str, volume, number)
-                if cached and cached.get("html"):
-                    is_from_cache = True
+            fetched_name = processed_chapter.get("name")
+            if fetched_name:
+                self.title_loaded.emit(fetched_name)
 
-                processed_chapter = processor.chapter_loader._process_single_chapter(ch_data, self.novel_info, image_folder)
-                html_content = processed_chapter.get("html", "")
+            if html_content:
+                import re
+                body_match = re.search(r'<body[^>]*>(.*?)</body>', html_content, re.IGNORECASE | re.DOTALL)
+                if body_match:
+                    html_content = body_match.group(1).strip()
 
-                fetched_name = processed_chapter.get("name")
-                if fetched_name:
-                    self.title_loaded.emit(fetched_name)
+            if not html_content:
+                raise ValueError("Содержимое главы пустое")
 
-                if html_content:
-                    import re
-                    body_match = re.search(r'<body[^>]*>(.*?)</body>', html_content, re.IGNORECASE | re.DOTALL)
-                    if body_match:
-                        html_content = body_match.group(1).strip()
+            if options.cache_chapters and not processed_chapter.get("is_cached", False):
+                self.chapter_cached.emit(novel_id, branch_id_str, volume, number)
 
-                if not html_content:
-                    raise ValueError("Содержимое главы пустое")
-
-                if not is_from_cache:
-                    self.chapter_cached.emit(novel_id, branch_id_str, volume, number)
-
-                html_content = self._process_images_in_content(html_content)
-                self._result_emitted = True
-                self.content_loaded.emit(html_content, list(self._temp_files_to_delete))
-            else:
-                novel_slug = self.novel_info.get("slug_url") or f"{novel_id}--{self.novel_info.get('slug')}"
-                if not novel_slug:
-                    raise ValueError("Slug новеллы не найден")
-
-                volume = str(self.chapter_info.get("volume", "1"))
-                number = str(self.chapter_info.get("number", "1"))
-                branch_id = self.branch_id if self.branch_id and self.branch_id != "0" else None
-
-                chapter_data = self.api.get_chapter_content(novel_slug, volume, number, branch_id)
-                if not chapter_data:
-                    raise ValueError("Данные главы не получены")
-
-                html_content = ""
-                if chapter_data.get("content"):
-                    chapter_name = chapter_data.get("name")
-                    if chapter_name:
-                        self.title_loaded.emit(chapter_name)
-                    content = chapter_data["content"]
-                    if isinstance(content, dict) and content.get("type") == "doc" and content.get("content"):
-                        html_content = self.parser.json_to_html(
-                            content["content"], chapter_data.get("attachments", [])
-                        )
-                    else:
-                        html_content = str(content)
-
-                if html_content:
-                    from bs4 import BeautifulSoup, Tag
-                    from ..processing import HtmlProcessor
-                    from ..settings import settings
-
-                    html_processor = HtmlProcessor(None, None, settings.snapshot())
-
-                    soup = BeautifulSoup(html_content, "lxml")
-                    for img in soup.find_all("img"):
-                        if isinstance(img, Tag):
-                            img.insert_before(soup.new_tag("br"))
-                            img.insert_after(soup.new_tag("br"))
-
-                    html_processor.cleanup_html_text(soup)
-                    html_content = html_processor.convert_br_to_paragraphs(soup)
-
-                    soup = BeautifulSoup(html_content, "lxml")
-                    html_content = str(soup)
-
-                    import re
-                    body_match = re.search(r'<body[^>]*>(.*?)</body>', html_content, re.IGNORECASE | re.DOTALL)
-                    if body_match:
-                        html_content = body_match.group(1).strip()
-
-                if not html_content:
-                    raise ValueError("Содержимое главы пустое")
-                html_content = self._process_images_in_content(html_content)
-                self._result_emitted = True
-                self.content_loaded.emit(html_content, list(self._temp_files_to_delete))
+            html_content = self._process_images_in_content(html_content)
+            self._result_emitted = True
+            self.content_loaded.emit(html_content, list(self._temp_files_to_delete))
 
         except OperationCancelledError:
             return

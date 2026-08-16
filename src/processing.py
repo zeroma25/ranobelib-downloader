@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from collections import OrderedDict
 
 from bs4 import BeautifulSoup, Tag
@@ -193,8 +193,15 @@ class HtmlProcessor:
         self.parser = parser
         self.options = options
 
-    def process_html_images(self, soup: BeautifulSoup, image_folder: str, branch_id: str) -> None:
+    def process_html_images(self, soup: BeautifulSoup, image_folder: Optional[str], branch_id: str) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
+        if not image_folder:
+            for img in soup.find_all("img"):
+                if isinstance(img, Tag):
+                    img.insert_before(soup.new_tag("br"))
+                    img.insert_after(soup.new_tag("br"))
+            return
+
         for img in soup.find_all("img"):
             if not isinstance(img, Tag):
                 continue
@@ -388,7 +395,7 @@ class ChapterLoader:
         for i, ch_data in enumerate(tqdm(filtered, desc="⏱️ Загрузка глав", unit="ch", miniters=1, smoothing=0.1)):
             ch_start = time.time()
             try:
-                prep = self._process_single_chapter(ch_data, novel_info, image_folder)
+                prep = self.prepare_single_chapter(ch_data, novel_info, image_folder)
             except OperationCancelledError:
                 raise
             except Exception as exc:
@@ -503,7 +510,7 @@ class ChapterLoader:
                 html = str(content)
         return html, chapter_name
 
-    def _prepare_chapter_content(self, html: str, image_folder: str, branch_id: str) -> str:
+    def _prepare_chapter_content(self, html: str, image_folder: Optional[str], branch_id: str) -> str:
         """Скачивание изображений, замена путей и перевод <br> в параграфы."""
         if not html:
             return ""
@@ -512,15 +519,15 @@ class ChapterLoader:
         self.html_processor.cleanup_html_text(soup)
         return self.html_processor.convert_br_to_paragraphs(soup)
 
-    def _process_single_chapter(
+    def prepare_single_chapter(
         self,
-        ch_data: Dict[str, Any],
-        novel_info: Dict[str, Any],
-        image_folder: str,
+        ch_data: Mapping[str, Any],
+        novel_info: Mapping[str, Any],
+        image_folder: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Загрузка и обработка одной главы."""
-        ch_info = ch_data["chapter"]
-        branch = ch_data["branch"]
+        """Загрузка, кэширование и подготовка содержимого одной главы."""
+        ch_info = ch_data.get("chapter", {}) if isinstance(ch_data, Mapping) else {}
+        branch = ch_data.get("branch") if isinstance(ch_data, Mapping) else None
 
         volume = str(ch_info.get("volume", "0"))
         number = str(ch_info.get("number", "0"))
@@ -575,7 +582,7 @@ class ChapterLoader:
             )
             processed_html = translator_html + processed_html
 
-        result = {
+        return {
             "volume": volume,
             "number": number,
             "name": chapter_name,
@@ -583,7 +590,14 @@ class ChapterLoader:
             "is_cached": is_cached,
         }
 
-        return result
+    def _process_single_chapter(
+        self,
+        ch_data: Dict[str, Any],
+        novel_info: Dict[str, Any],
+        image_folder: str,
+    ) -> Dict[str, Any]:
+        """Обратно-совместимый адаптер для prepare_single_chapter."""
+        return self.prepare_single_chapter(ch_data, novel_info, image_folder)
 
 
 class ContentProcessor:
@@ -612,6 +626,15 @@ class ContentProcessor:
     def override_image_folder(self, value):
         self.file_manager.override_image_folder = value
         
+    def prepare_single_chapter(
+        self,
+        ch_data: Mapping[str, Any],
+        novel_info: Mapping[str, Any],
+        image_folder: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Публичный фасадный метод загрузки и подготовки одной главы."""
+        return self.chapter_loader.prepare_single_chapter(ch_data, novel_info, image_folder)
+
     @classmethod
     def clear_novel_cache(cls, novel_id: Any) -> None:
         """Полная очистка кэшей для указанной новеллы."""
