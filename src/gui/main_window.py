@@ -502,6 +502,7 @@ class MainWindow(QMainWindow):
             save_dir,
             options,
             self.cache,
+            all_chapters=self.chapters_data,
             parent=self,
         )
         download_dialog.exec()

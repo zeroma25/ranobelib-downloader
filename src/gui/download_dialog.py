@@ -3,7 +3,7 @@
 """
 
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
 from PyQt6.QtCore import QThread, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -49,6 +49,7 @@ class DownloadWorker(QThread):
         save_dir: str,
         options: Dict[str, bool],
         cache: ChapterCache,
+        all_chapters: Optional[List[Dict[str, Any]]] = None,
     ):
         super().__init__()
         self.cache = cache
@@ -60,6 +61,7 @@ class DownloadWorker(QThread):
         self.image_handler = image_handler
         self.save_dir = save_dir
         self.overrides = options
+        self.all_chapters = all_chapters
         self.is_cancelled = False
         self.has_errors = False
         self.created_files: List[str] = []
@@ -92,6 +94,7 @@ class DownloadWorker(QThread):
                 options=download_options,
                 save_dir=self.save_dir,
                 cache_only=False,
+                all_chapters=self.all_chapters or chapters_list,
             )
 
             service = DownloadService(
@@ -166,6 +169,7 @@ class DownloadDialog(QDialog):
         save_dir: str,
         options: Dict[str, bool],
         cache: ChapterCache,
+        all_chapters: Optional[List[Dict[str, Any]]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -178,6 +182,7 @@ class DownloadDialog(QDialog):
         self.image_handler = image_handler
         self.save_dir = save_dir
         self.options = options
+        self.all_chapters = all_chapters
 
         self.download_worker = None
         self.created_files = []
@@ -264,6 +269,7 @@ class DownloadDialog(QDialog):
             self.save_dir,
             self.options,
             self.cache,
+            all_chapters=self.all_chapters,
         )
 
         self.download_worker.progress_update.connect(self._update_progress)

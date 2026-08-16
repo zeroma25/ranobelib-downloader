@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from collections import OrderedDict
 
 from bs4 import BeautifulSoup, Tag
@@ -155,7 +155,7 @@ class MetadataExtractor:
     def get_total_volume_count(
         self,
         novel_info: Dict[str, Any],
-        chapters_data: Optional[List[Dict[str, Any]]] = None,
+        chapters_data: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> int:
         """Возвращает количество уникальных томов во всей новелле."""
         novel_id = novel_info.get("id")
@@ -170,9 +170,13 @@ class MetadataExtractor:
             except Exception:
                 chapters_data = []
 
-        volumes_set = {str(chapter.get("volume", "0")) for chapter in (chapters_data or [])}
-        total_volumes = len(volumes_set)
+        volumes_set = set()
+        for item in chapters_data or []:
+            if isinstance(item, Mapping):
+                ch = item.get("chapter", item) if isinstance(item.get("chapter"), Mapping) else item
+                volumes_set.add(str(ch.get("volume", "0")))
 
+        total_volumes = len(volumes_set)
         if total_volumes == 0:
             total_volumes = 1
 

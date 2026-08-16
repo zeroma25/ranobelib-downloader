@@ -37,6 +37,7 @@ class DownloadRequest:
     options: Optional[DownloadOptions] = None
     save_dir: Optional[str] = None
     cache_only: bool = False
+    all_chapters: Optional[Sequence[Mapping[str, Any]]] = None
 
     def __post_init__(self) -> None:
         if self.cache_only and self.format_ids:
@@ -118,6 +119,10 @@ class DownloadService:
                 opts,
                 self.cache,
             )
+
+            all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
+            if all_chs and novel_id is not None:
+                processor.metadata_extractor.get_total_volume_count(novel_info_copy, list(all_chs))
 
             source_folder = (
                 os.path.join(temp_dir, f"cache_images_{novel_id}")

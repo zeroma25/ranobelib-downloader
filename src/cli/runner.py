@@ -170,6 +170,7 @@ def run_cli() -> None:
                 format_ids=format_ids,
                 options=settings.snapshot(),
                 cache_only=(selection.mode == OutputMode.CACHE_ONLY),
+                all_chapters=chapters_data,
             )
 
             result = service.execute(request, on_status=print)
