@@ -590,15 +590,6 @@ class ChapterLoader:
             "is_cached": is_cached,
         }
 
-    def _process_single_chapter(
-        self,
-        ch_data: Dict[str, Any],
-        novel_info: Dict[str, Any],
-        image_folder: str,
-    ) -> Dict[str, Any]:
-        """Обратно-совместимый адаптер для prepare_single_chapter."""
-        return self.prepare_single_chapter(ch_data, novel_info, image_folder)
-
 
 class ContentProcessor:
     """Фасад для доступа к компонентам обработки контента."""
