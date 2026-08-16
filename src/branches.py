@@ -3,7 +3,7 @@
 """
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 
 def extract_branch_id(branch: Any) -> str:
@@ -14,6 +14,69 @@ def extract_branch_id(branch: Any) -> str:
     if branch is not None:
         return str(branch)
     return "0"
+
+
+def find_branch(
+    chapter: Optional[Mapping[str, Any]], branch_id: Optional[Any]
+) -> Optional[Mapping[str, Any]]:
+    """Поиск объекта ветки по ID внутри списка branches главы."""
+    if not isinstance(chapter, (dict, Mapping)):
+        return None
+    if branch_id is None or branch_id == "default":
+        target_id = "0"
+    else:
+        target_id = extract_branch_id(branch_id)
+
+    for branch in chapter.get("branches", []) or []:
+        if isinstance(branch, (dict, Mapping)) and extract_branch_id(branch) == target_id:
+            return branch
+        elif not isinstance(branch, (dict, Mapping)) and str(branch) == target_id:
+            return {"branch_id": target_id}
+    return None
+
+
+def normalize_chapter_selections(
+    selections: Sequence[Mapping[str, Any]],
+    default_branch_id: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Приведение элементов выборки к каноническому виду [{'chapter': ..., 'branch': ...}]."""
+    normalized: List[Dict[str, Any]] = []
+    for item in selections:
+        if not isinstance(item, (dict, Mapping)):
+            continue
+
+        if "chapter" in item and "branch" in item:
+            ch = item["chapter"]
+            if not isinstance(ch, (dict, Mapping)):
+                continue
+            br = item["branch"]
+            if br is not None and not isinstance(br, (dict, Mapping)):
+                br = {"branch_id": extract_branch_id(br)}
+            normalized.append({"chapter": ch, "branch": br})
+            continue
+
+        chapter_info = item.get("chapter", item)
+        if not isinstance(chapter_info, (dict, Mapping)):
+            continue
+
+        branch_ids = item.get("branch_ids")
+        if isinstance(branch_ids, str):
+            branch_id = branch_ids
+        elif isinstance(branch_ids, (list, tuple, Sequence)) and len(branch_ids) > 0:
+            branch_id = branch_ids[0]
+        else:
+            branch_id = default_branch_id
+
+        branch_info = find_branch(chapter_info, branch_id)
+        if branch_info is None:
+            if branch_id is not None and branch_id != "default":
+                branch_id_str = extract_branch_id(branch_id)
+                branch_info = {"branch_id": branch_id_str} if branch_id_str != "0" else None
+            else:
+                branch_info = None
+
+        normalized.append({"chapter": chapter_info, "branch": branch_info})
+    return normalized
 
 
 def branch_sort_key(branch_id: str) -> Tuple[int, int, str]:

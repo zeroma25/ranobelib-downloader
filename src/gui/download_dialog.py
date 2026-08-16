@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..api import OperationCancelledError, RanobeLibAPI
-from ..branches import extract_branch_id
+from ..branches import normalize_chapter_selections
 from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..download_service import DownloadRequest, DownloadService
@@ -80,20 +80,7 @@ class DownloadWorker(QThread):
 
         should_emit_finish = True
         try:
-            chapters_list: List[Dict[str, Any]] = []
-            for ch_data in self.selected_chapters:
-                chapter_info = ch_data["chapter"]
-                branch_ids = ch_data.get("branch_ids", [])
-                branch_id = branch_ids[0] if branch_ids else "0"
-                branch_info = next(
-                    (
-                        b
-                        for b in chapter_info.get("branches", [])
-                        if extract_branch_id(b) == str(branch_id)
-                    ),
-                    {"branch_id": branch_id},
-                )
-                chapters_list.append({"chapter": chapter_info, "branch": branch_info})
+            chapters_list = normalize_chapter_selections(self.selected_chapters)
 
             download_options = settings.snapshot(**self.overrides)
 

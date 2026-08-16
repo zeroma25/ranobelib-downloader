@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
 
 from ..api import OperationCancelledError, RanobeLibAPI
-from ..branches import extract_branch_id
+from ..branches import find_branch
 from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
@@ -70,14 +70,9 @@ class ContentLoader(QThread):
                 volume = str(self.chapter_info.get("volume", "1"))
                 number = str(self.chapter_info.get("number", "1"))
 
-                branch_info = next(
-                    (
-                        b
-                        for b in self.chapter_info.get("branches", [])
-                        if extract_branch_id(b) == str(branch_id_str)
-                    ),
-                    {"branch_id": branch_id_str} if branch_id_str != "0" else None
-                )
+                branch_info = find_branch(self.chapter_info, branch_id_str)
+                if branch_info is None and branch_id_str != "0":
+                    branch_info = {"branch_id": branch_id_str}
 
                 ch_data = {
                     "chapter": self.chapter_info,
@@ -479,11 +474,7 @@ class PreviewDialog(QDialog):
         if chapter_name:
             chapter_title += f" - {chapter_name}"
 
-        branch_info = None
-        for branch in self.chapter_info.get("branches", []):
-            if extract_branch_id(branch) == str(self.branch_id):
-                branch_info = branch
-                break
+        branch_info = find_branch(self.chapter_info, self.branch_id)
 
         team_name = "Неизвестный переводчик"
         if branch_info and isinstance(branch_info, dict):

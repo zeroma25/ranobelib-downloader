@@ -14,9 +14,10 @@ from collections import OrderedDict
 from bs4 import BeautifulSoup, Tag
 
 from .api import RanobeLibAPI, OperationCancelledError
-from .branches import extract_branch_id, parse_chapter_number, parse_volume_number
+from .branches import extract_branch_id, find_branch, parse_chapter_number, parse_volume_number
 from .cache import ChapterCache
 from .img import ImageHandler
+from .novel_service import format_novel_title
 from .parser import RanobeLibParser
 from .settings import settings, DownloadOptions
 
@@ -114,13 +115,10 @@ class MetadataExtractor:
 
     def extract_title_author_summary(self, novel_info: Dict[str, Any]) -> Tuple[str, str, str, List[str]]:
         """Получение метаданных из информации о новелле."""
-        title_raw = (
-            novel_info.get("rus_name")
-            or novel_info.get("eng_name")
-            or novel_info.get("name", "Без названия")
+        title = format_novel_title(
+            novel_info,
+            combine_rus_eng=False,
         )
-        title_raw = self.parser.decode_html_entities(title_raw)
-        title = re.sub(r"\s*\((?:Новелла|Novel)\)\s*$", "", title_raw, flags=re.IGNORECASE).strip()
 
         author = ""
         if novel_info.get("authors"):
@@ -453,11 +451,9 @@ class ChapterLoader:
         if selected_branch_id:
             filtered = []
             for chapter in chapters_data:
-                for branch in chapter.get("branches", []):
-                    branch_id_str = extract_branch_id(branch)
-
-                    if branch_id_str == selected_branch_id:
-                        filtered.append({"chapter": chapter, "branch": branch})
+                branch = find_branch(chapter, selected_branch_id)
+                if branch is not None:
+                    filtered.append({"chapter": chapter, "branch": branch})
         else:
             filtered = []
             for item in chapters_data:

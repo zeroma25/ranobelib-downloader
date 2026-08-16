@@ -32,6 +32,7 @@ from ..auth import RanobeLibAuth
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..cache import ChapterCache
+from ..novel_service import format_novel_title
 from .auth_manager import AuthManager
 from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
@@ -330,20 +331,10 @@ class MainWindow(QMainWindow):
         self.novel_info = novel_info
         self.chapters_data = chapters_data
 
-        def clean_title(t_raw: Optional[str]) -> str:
-            """Очищает название от HTML-сущностей и суффикса (Новелла)/(Novel)"""
-            if not t_raw:
-                return ""
-            t_decoded = self.parser.decode_html_entities(t_raw)
-            return re.sub(r"\s*\((?:Новелла|Novel)\)\s*$", "", t_decoded, flags=re.IGNORECASE).strip()
-
-        rus_title = clean_title(self.novel_info.get("rus_name"))
-        eng_title = clean_title(self.novel_info.get("eng_name"))
-
-        if rus_title and eng_title and rus_title.strip().lower() != eng_title.strip().lower():
-            title = f"{rus_title} / {eng_title}"
-        else:
-            title = rus_title or eng_title or "Без названия"
+        title = format_novel_title(
+            self.novel_info,
+            combine_rus_eng=True,
+        )
 
         details_html = ""
 

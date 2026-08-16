@@ -3,7 +3,6 @@
 """
 
 import os
-import re
 import signal
 from typing import Any
 
@@ -15,6 +14,7 @@ from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..download_service import DownloadRequest, DownloadService
 from ..img import ImageHandler
+from ..novel_service import format_novel_title
 from ..parser import RanobeLibParser
 from ..settings import settings
 from . import ui
@@ -119,8 +119,10 @@ def run_cli() -> None:
             )
             return
 
-        title_raw = novel_info.get("rus_name") or novel_info.get("eng_name") or "Без названия"
-        title = re.sub(r"\s*\((?:Новелла|Novel)\)\s*$", "", title_raw, flags=re.IGNORECASE).strip()
+        title = format_novel_title(
+            novel_info,
+            combine_rus_eng=False,
+        )
         print(f"📖 Название: {title}")
 
         try:
