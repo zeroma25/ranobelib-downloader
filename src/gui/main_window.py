@@ -27,12 +27,19 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import __version__
-from ..api import RanobeLibAPI
+from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import RanobeLibAuth
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..cache import ChapterCache
-from ..novel_service import format_novel_title
+from ..novel_service import (
+    LicensedContentError,
+    NoChaptersError,
+    NovelLoadError,
+    NovelNotFoundError,
+    NovelService,
+    format_novel_title,
+)
 from .auth_manager import AuthManager
 from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
@@ -44,33 +51,46 @@ class NovelInfoWorker(QThread):
 
     info_loaded = pyqtSignal(dict, list, object)
     error = pyqtSignal(str)
+    cancelled = pyqtSignal()
 
-    def __init__(self, api, parser, slug, is_authenticated: bool, thumb_cache: dict):
+    def __init__(
+        self,
+        api: RanobeLibAPI,
+        parser: RanobeLibParser,
+        slug: str,
+        is_authenticated: bool,
+        thumb_cache: dict,
+        novel_service: Optional[NovelService] = None,
+    ):
         super().__init__()
         self.api = api
         self.parser = parser
         self.slug = slug
         self.is_authenticated = is_authenticated
         self.thumb_cache = thumb_cache
+        self.novel_service = novel_service if novel_service is not None else NovelService(api)
 
     def run(self):
         try:
-            novel_info = self.api.get_novel_info(self.slug)
-            if not novel_info.get("id"):
-                error_message = "Ошибка загрузки. Возможно, ссылка некорректна."
+            try:
+                load_result = self.novel_service.load(self.slug)
+            except NovelNotFoundError:
                 if not self.is_authenticated:
-                    error_message = (
+                    raise ValueError(
                         "Ошибка загрузки. Возможно, ссылка некорректна или требуется авторизация."
                     )
-                raise ValueError(error_message)
-
-            chapters_data = self.api.get_novel_chapters(self.slug)
-            if not chapters_data:
-                if novel_info.get("is_licensed"):
-                    raise ValueError(
-                        "Доступ ограничен по требованию Правообладателя или РКН"
-                    )
+                raise ValueError("Ошибка загрузки. Возможно, ссылка некорректна.")
+            except LicensedContentError:
+                raise ValueError(
+                    "Доступ ограничен по требованию Правообладателя или РКН"
+                )
+            except NoChaptersError:
                 raise ValueError("Не удалось загрузить список глав")
+            except NovelLoadError as e:
+                raise ValueError(f"Ошибка загрузки данных новеллы: {e}")
+
+            novel_info = dict(load_result.novel_info)
+            chapters_data = list(load_result.chapters)
 
             thumb_b64 = None
             cover_url = (novel_info.get("cover", {}) or {}).get("thumbnail")
@@ -78,7 +98,6 @@ class NovelInfoWorker(QThread):
                 thumb_b64 = self.thumb_cache.get(cover_url)
                 if thumb_b64 is None:
                     try:
-                        import base64
                         response = self.api.session.get(cover_url, timeout=10)
                         response.raise_for_status()
                         thumb_b64 = base64.b64encode(response.content).decode("ascii")
@@ -86,6 +105,8 @@ class NovelInfoWorker(QThread):
                         print(f"⚠️ Не удалось загрузить миниатюру обложки: {e}")
 
             self.info_loaded.emit(novel_info, chapters_data, thumb_b64)
+        except OperationCancelledError:
+            self.cancelled.emit()
         except Exception as e:
             self.error.emit(str(e))
         finally:
@@ -320,14 +341,26 @@ class MainWindow(QMainWindow):
             return
 
         is_authenticated = self.auth_manager.is_authenticated()
-        self.novel_info_worker = NovelInfoWorker(self.api, self.parser, slug, is_authenticated, self._cover_thumb_cache)
+        self.novel_info_worker = NovelInfoWorker(
+            self.api, self.parser, slug, is_authenticated, self._cover_thumb_cache
+        )
         self.novel_info_worker.info_loaded.connect(self._on_novel_info_loaded)
         self.novel_info_worker.error.connect(self._on_novel_info_error)
+        self.novel_info_worker.cancelled.connect(self._on_novel_info_cancelled)
+        self.novel_info_worker.finished.connect(self._on_novel_info_worker_finished)
         self.novel_info_worker.start()
+
+    def _on_novel_info_cancelled(self):
+        """Обработчик отмены загрузки информации о новелле."""
+        self.statusbar.showMessage("Загрузка отменена", 3000)
+
+    def _on_novel_info_worker_finished(self):
+        """Очистка состояния и сброс курсора после завершения потока загрузки новеллы."""
+        QApplication.restoreOverrideCursor()
+        self.novel_info_worker = None
 
     def _on_novel_info_loaded(self, novel_info, chapters_data, thumb_b64):
         """Обработчик успешной загрузки информации о новелле"""
-        QApplication.restoreOverrideCursor()
         self.novel_info = novel_info
         self.chapters_data = chapters_data
 
@@ -422,7 +455,6 @@ class MainWindow(QMainWindow):
 
     def _on_novel_info_error(self, error_message):
         """Обработчик ошибки при загрузке информации о новелле"""
-        QApplication.restoreOverrideCursor()
         self.statusbar.showMessage("Ошибка загрузки информации о новелле", 5000)
         if self.novel_title_label:
             self.novel_title_label.setText(error_message)

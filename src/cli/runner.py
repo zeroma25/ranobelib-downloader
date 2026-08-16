@@ -14,7 +14,14 @@ from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..download_service import DownloadRequest, DownloadService
 from ..img import ImageHandler
-from ..novel_service import format_novel_title
+from ..novel_service import (
+    LicensedContentError,
+    NoChaptersError,
+    NovelLoadError,
+    NovelNotFoundError,
+    NovelService,
+    format_novel_title,
+)
 from ..parser import RanobeLibParser
 from ..settings import settings
 from . import ui
@@ -107,12 +114,29 @@ def run_cli() -> None:
         slug = ui.prompt_novel_slug(api.extract_slug_from_url)
 
         print("🔄 Получение информации о новелле...")
-        novel_info = api.get_novel_info(slug)
-        if not novel_info.get("id"):
+        novel_service = NovelService(api)
+        try:
+            load_result = novel_service.load(slug)
+        except NovelNotFoundError:
             print(
                 "❌ Не удалось загрузить информацию о новелле. Возможно, ссылка некорректна или требуется авторизация."
             )
             return
+        except LicensedContentError:
+            print("❌ Доступ ограничен по требованию Правообладателя или РКН")
+            return
+        except NoChaptersError:
+            print("❌ Не удалось загрузить список глав.")
+            return
+        except NovelLoadError as e:
+            print(f"❌ {e}")
+            return
+        except OperationCancelledError:
+            print("\n⛔️ Прервано пользователем.")
+            return
+
+        novel_info = load_result.novel_info
+        chapters_data = load_result.chapters
 
         title = format_novel_title(
             novel_info,
@@ -121,15 +145,6 @@ def run_cli() -> None:
         print(f"📖 Название: {title}")
 
         try:
-            print("🔄 Получение списка глав...")
-            chapters_data = api.get_novel_chapters(slug)
-            if not chapters_data:
-                if novel_info.get("is_licensed"):
-                    print("❌ Доступ ограничен по требованию Правообладателя или РКН")
-                else:
-                    print("❌ Не удалось загрузить список глав.")
-                return
-
             branches = get_formatted_branches_with_teams(novel_info, chapters_data)
             selected_branch_id = ui.prompt_select_branch(branches, chapters_data)
             if not selected_branch_id:
