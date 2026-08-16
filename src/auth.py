@@ -3,11 +3,13 @@
 """
 
 import base64
+from dataclasses import dataclass
+from enum import Enum
 import hashlib
 import json
 import os
 import secrets
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 from urllib.parse import parse_qs, urlparse
 
 from cryptography.fernet import Fernet
@@ -15,8 +17,41 @@ import keyring
 import keyring.errors
 import requests
 
-from .api import RanobeLibAPI
+from .api import OperationCancelledError, RanobeLibAPI
 from .settings import USER_DATA_DIR
+
+
+class TokenRefreshStatus(str, Enum):
+    """Статус попытки обновления токена."""
+
+    SUCCESS = "success"
+    INVALID_CREDENTIALS = "invalid_credentials"
+    TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
+    AUTH_STATE_CHANGED = "auth_state_changed"
+
+
+class AuthRestoreStatus(str, Enum):
+    """Статус результата восстановления сессии."""
+
+    AUTHENTICATED = "authenticated"
+    NO_SAVED_SESSION = "no_saved_session"
+    INVALID_CREDENTIALS = "invalid_credentials"
+    TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
+    AUTH_STATE_CHANGED = "auth_state_changed"
+
+
+@dataclass(frozen=True)
+class AuthRestoreResult:
+    """Результат восстановления сохранённой сессии."""
+
+    status: AuthRestoreStatus
+    user_info: Optional[Mapping[str, Any]] = None
+    refreshed: bool = False
+    error_message: Optional[str] = None
+
+    @property
+    def authenticated(self) -> bool:
+        return self.status == AuthRestoreStatus.AUTHENTICATED
 
 
 class RanobeLibAuth:
@@ -285,10 +320,17 @@ class RanobeLibAuth:
         """Обновление access-токена с помощью refresh-токена."""
         if expected_epoch is None:
             expected_epoch = self.api.get_auth_epoch()
-            
+
+        return self._refresh_token_detailed(expected_epoch) == TokenRefreshStatus.SUCCESS
+
+    def _refresh_token_detailed(self, expected_epoch: Optional[int] = None) -> TokenRefreshStatus:
+        """Детальное обновление access токена с возвратом статуса."""
+        if expected_epoch is None:
+            expected_epoch = self.api.get_auth_epoch()
+
         token_data = self.load_token()
         if not token_data or "refresh_token" not in token_data:
-            return False
+            return TokenRefreshStatus.INVALID_CREDENTIALS
 
         refresh_token_str = token_data["refresh_token"]
 
@@ -310,9 +352,12 @@ class RanobeLibAuth:
             finally:
                 session.auth = old_auth
 
-            if response.status_code == 400:
+            if response.status_code in (400, 401, 403):
                 print("⚠️ Refresh-токен недействителен. Требуется повторная авторизация.")
-                return False
+                return TokenRefreshStatus.INVALID_CREDENTIALS
+
+            if response.status_code in (408, 429) or response.status_code >= 500:
+                return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
 
             response.raise_for_status()
             new_token_data = response.json()
@@ -321,15 +366,25 @@ class RanobeLibAuth:
                 print("✅ Токен успешно обновлён")
                 if not self.api.set_token(new_token_data["access_token"], expected_epoch=expected_epoch):
                     print("⚠️ Токен отклонен: состояние авторизации изменилось (вероятно выход из аккаунта).")
-                    return False
+                    return TokenRefreshStatus.AUTH_STATE_CHANGED
                 self.save_token(new_token_data)
-                return True
+                return TokenRefreshStatus.SUCCESS
             else:
                 print("⚠️ Ответ при обновлении токена не содержит access_token")
-                return False
+                return TokenRefreshStatus.INVALID_CREDENTIALS
+        except OperationCancelledError:
+            raise
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else 0
+            if status in (400, 401, 403):
+                return TokenRefreshStatus.INVALID_CREDENTIALS
+            return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
         except requests.exceptions.RequestException as e:
             print(f"⚠️ Не удалось обновить токен: {e}")
-            return False
+            return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
+        except Exception as e:
+            print(f"⚠️ Ошибка при обновлении токена: {e}")
+            return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
 
     def validate_token(self) -> Optional[Dict[str, Any]]:
         """Проверка действительности токена. Возвращает данные пользователя в случае успеха."""
@@ -338,6 +393,92 @@ class RanobeLibAuth:
         if isinstance(user_data, dict) and "id" in user_data:
             return user_data
         return None
+
+    def restore_saved_session(self) -> AuthRestoreResult:
+        """Восстановление сохранённой сессии пользователя."""
+        token_data = self.load_token()
+        if not token_data or not isinstance(token_data, dict) or "access_token" not in token_data:
+            return AuthRestoreResult(status=AuthRestoreStatus.NO_SAVED_SESSION)
+
+        self.api.set_token(token_data["access_token"])
+
+        need_refresh = False
+        try:
+            user_info = self.api.get_current_user(raise_on_error=True, auto_refresh=False)
+            if isinstance(user_info, dict) and "id" in user_info:
+                return AuthRestoreResult(
+                    status=AuthRestoreStatus.AUTHENTICATED,
+                    user_info=user_info,
+                    refreshed=False,
+                )
+            need_refresh = True
+        except OperationCancelledError:
+            raise
+        except requests.exceptions.HTTPError as e:
+            status_code = e.response.status_code if e.response is not None else 0
+            if status_code in (401, 403):
+                need_refresh = True
+            else:
+                return AuthRestoreResult(
+                    status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
+                    error_message=str(e),
+                )
+        except requests.exceptions.RequestException as e:
+            return AuthRestoreResult(
+                status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
+                error_message=str(e),
+            )
+        except Exception as e:
+            return AuthRestoreResult(
+                status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
+                error_message=str(e),
+            )
+
+        if need_refresh:
+            if "refresh_token" in token_data:
+                refresh_status = self._refresh_token_detailed()
+                if refresh_status == TokenRefreshStatus.SUCCESS:
+                    try:
+                        user_info = self.api.get_current_user(raise_on_error=True, auto_refresh=False)
+                        if isinstance(user_info, dict) and "id" in user_info:
+                            return AuthRestoreResult(
+                                status=AuthRestoreStatus.AUTHENTICATED,
+                                user_info=user_info,
+                                refreshed=True,
+                            )
+                        self.api.clear_token()
+                        return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                    except OperationCancelledError:
+                        raise
+                    except requests.exceptions.HTTPError as e:
+                        status_code = e.response.status_code if e.response is not None else 0
+                        if status_code in (401, 403):
+                            self.api.clear_token()
+                            return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                        return AuthRestoreResult(
+                            status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
+                            error_message=str(e),
+                        )
+                    except requests.exceptions.RequestException as e:
+                        return AuthRestoreResult(
+                            status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
+                            error_message=str(e),
+                        )
+                    except Exception as e:
+                        return AuthRestoreResult(
+                            status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
+                            error_message=str(e),
+                        )
+                elif refresh_status == TokenRefreshStatus.TEMPORARILY_UNAVAILABLE:
+                    return AuthRestoreResult(status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE)
+                elif refresh_status == TokenRefreshStatus.AUTH_STATE_CHANGED:
+                    return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
+
+            self.api.clear_token()
+            return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+
+        self.api.clear_token()
+        return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
 
     def _generate_random_string(self, length: int) -> str:
         """Генерация случайной строки из буквенно-цифрового алфавита."""

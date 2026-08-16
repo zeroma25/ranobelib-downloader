@@ -351,9 +351,12 @@ class RanobeLibAPI:
         data = self.make_request(url, params=params)
         return data.get("data", {})
 
-    def get_current_user(self) -> Dict[str, Any]:
+    def get_current_user(self, raise_on_error: bool = False, auto_refresh: bool = True) -> Dict[str, Any]:
         """Получение информации о текущем пользователе."""
         url = "https://api.cdnlibs.org/api/auth/me"
+        if raise_on_error:
+            data = self._perform_request(url, auto_refresh=auto_refresh)
+            return data.get("data", {})
         data = self.make_request(url, retry=False)
         return data.get("data", {})
 
@@ -394,7 +397,12 @@ class RanobeLibAPI:
 
         return None
 
-    def _perform_request(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _perform_request(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        auto_refresh: bool = True,
+    ) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
         req_id = self.rate_limiter.acquire(self.cancellation_event)
         try:
@@ -403,7 +411,7 @@ class RanobeLibAPI:
             response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
             self.rate_limiter.observe(response, req_id)
 
-            if response.status_code == 401 and self.token_refresh_callback:
+            if response.status_code == 401 and self.token_refresh_callback and auto_refresh:
                 print("\n🔑 Токен недействителен. Попытка обновления...")
                 if self._refresh_token_once(request_generation):
                     print("✅ Токен обновлен. Повторяем запрос...")

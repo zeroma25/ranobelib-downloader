@@ -17,8 +17,8 @@ except ImportError:
     QWebEngineView = None
     QWebEnginePage = None
 
-from ..api import RanobeLibAPI
-from ..auth import RanobeLibAuth
+from ..api import OperationCancelledError, RanobeLibAPI
+from ..auth import AuthRestoreStatus, RanobeLibAuth
 
 
 class TokenValidateWorker(QThread):
@@ -32,11 +32,29 @@ class TokenValidateWorker(QThread):
 
     def run(self):
         try:
-            user_data = self.auth.validate_token()
-            if user_data:
-                self.token_validated.emit(True, user_data, "Авторизация загружена из сохраненных данных")
+            result = self.auth.restore_saved_session()
+            if result.authenticated and result.user_info:
+                msg = (
+                    "Токен обновлен и авторизация восстановлена"
+                    if result.refreshed
+                    else "Авторизация загружена из сохраненных данных"
+                )
+                self.token_validated.emit(True, dict(result.user_info), msg)
+            elif result.status == AuthRestoreStatus.NO_SAVED_SESSION:
+                self.token_validated.emit(False, {}, "")
+            elif result.status == AuthRestoreStatus.AUTH_STATE_CHANGED:
+                self.token_validated.emit(
+                    False, {}, "Состояние авторизации изменилось во время проверки"
+                )
+            elif result.status == AuthRestoreStatus.TEMPORARILY_UNAVAILABLE:
+                msg = f"Сервер авторизации временно недоступен ({result.error_message or 'ошибка сети'})"
+                self.token_validated.emit(False, {}, msg)
             else:
-                self.token_validated.emit(False, {}, "Сохраненный токен недействителен, требуется повторная авторизация")
+                self.token_validated.emit(
+                    False, {}, "Сохраненный токен недействителен, требуется повторная авторизация"
+                )
+        except OperationCancelledError:
+            pass
         except Exception as e:
             self.token_validated.emit(False, {}, f"Ошибка при проверке токена: {str(e)}")
 
@@ -225,22 +243,25 @@ class AuthManager(QObject):
 
     def _load_saved_token(self):
         """Загрузка сохраненного токена авторизации."""
-        token_data = self.auth.load_token()
-        if token_data and "access_token" in token_data:
-            self.api.set_token(token_data["access_token"])
-            self.token_validate_worker = TokenValidateWorker(self.auth)
-            self.token_validate_worker.token_validated.connect(self._on_token_validated)
-            self.token_validate_worker.start()
+        self.token_validate_worker = TokenValidateWorker(self.auth)
+        self.token_validate_worker.token_validated.connect(self._on_token_validated)
+        self.token_validate_worker.finished.connect(self._on_token_worker_finished)
+        self.token_validate_worker.start()
+
+    def _on_token_worker_finished(self):
+        """Очистка ссылки на завершённый worker."""
+        self.token_validate_worker = None
 
     def _on_token_validated(self, success: bool, user_data: dict, message: str):
         """Обработка результатов проверки токена."""
         if success:
             self.user_data = user_data
-            self.status_message.emit(message, 3000)
+            if message:
+                self.status_message.emit(message, 3000)
             self.auth_changed.emit()
         else:
-            self.status_message.emit(message, 5000)
-        self.token_validate_worker = None
+            if message:
+                self.status_message.emit(message, 5000)
 
     def show_auth_menu(self, button: QPushButton):
         """Показывает всплывающее меню в зависимости от состояния авторизации."""

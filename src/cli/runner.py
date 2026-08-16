@@ -8,7 +8,7 @@ from typing import Any
 
 from .. import __version__
 from ..api import OperationCancelledError, RanobeLibAPI
-from ..auth import RanobeLibAuth
+from ..auth import AuthRestoreStatus, RanobeLibAuth
 from ..branches import get_formatted_branches_with_teams
 from ..cache import ChapterCache
 from ..creators import CREATORS
@@ -23,28 +23,23 @@ from .models import OutputMode, SettingsChanges
 
 def handle_authentication(auth: RanobeLibAuth) -> None:
     """Обработка процесса аутентификации в консольном интерфейсе."""
-    token_data = auth.load_token()
-    user_info = None
+    result = auth.restore_saved_session()
+    if result.authenticated and result.user_info:
+        ui.print_auth_success(result.user_info.get("username", "Пользователь"))
+        return
 
-    if token_data and "access_token" in token_data:
-        auth.api.set_token(token_data["access_token"])
-        user_info = auth.validate_token()
-        if user_info:
-            ui.print_auth_success(user_info.get("username", "Пользователь"))
-            return
-
+    if result.status == AuthRestoreStatus.INVALID_CREDENTIALS:
         ui.print_auth_invalid()
-        if "refresh_token" in token_data and auth.refresh_token():
-            user_info = auth.validate_token()
-            if user_info:
-                ui.print_auth_success(user_info.get("username", "Пользователь"))
-                return
+    elif result.status == AuthRestoreStatus.TEMPORARILY_UNAVAILABLE:
+        print("⚠️ Сервер авторизации временно недоступен.")
 
     if ui.prompt_auth_choice():
         if auth.authorize_with_cli():
             user_info = auth.validate_token()
             if user_info:
                 ui.print_auth_success(user_info.get("username", "Пользователь"))
+        else:
+            ui.print_auth_failed()
     else:
         ui.print_auth_declined()
 
