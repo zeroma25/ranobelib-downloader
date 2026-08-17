@@ -164,6 +164,8 @@ class ChaptersWidget(QWidget):
         """Обновление списка глав на основе данных новеллы"""
         self.novel_info = novel_info
         self.chapters_data = chapters_data
+        self.chapters_state.clear()
+        self.chapters_tree.clear_chapters_data()
         
         novel_id = str(novel_info.get("id", ""))
         novel_name = novel_info.get("rus_name") or novel_info.get("eng_name") or novel_info.get("name") or f"Новелла {novel_id}"

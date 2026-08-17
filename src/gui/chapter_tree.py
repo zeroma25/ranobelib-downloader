@@ -45,8 +45,9 @@ class ChapterTree(QTreeWidget):
         self.chapters_data = chapters_data
 
     def clear_chapters_data(self):
-        """Сбрасывает сохраненный список данных о главах."""
+        """Сбрасывает сохраненный список данных о главах и состояние чекбоксов."""
         self.chapters_data = None
+        self.chapters_state.clear()
 
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
@@ -86,10 +87,13 @@ class ChapterTree(QTreeWidget):
         self.delegate.set_team_colors(colors)
 
     def update_chapters_tree(
-        self, volumes_data: Dict[str, List[tuple]], chapters_state: Dict[tuple, Qt.CheckState]
+        self,
+        volumes_data: Dict[str, List[tuple]],
+        chapters_state: Optional[Dict[tuple, Qt.CheckState]] = None,
     ):
         """Обновление дерева глав на основе данных о томах и главах"""
-        self.chapters_state = chapters_state.copy() if chapters_state else {}
+        if chapters_state:
+            self.chapters_state.update(chapters_state)
         self.clear()
         
         cached_chapters = set()
@@ -193,9 +197,7 @@ class ChapterTree(QTreeWidget):
         self._update_stats()
 
     def save_chapters_state(self):
-        """Сохраняет текущее состояние (выбрано/не выбрано) всех глав-переводов."""
-        self.chapters_state.clear()
-
+        """Сохраняет текущее состояние (выбрано/не выбрано) всех видимых глав-переводов."""
         iterator = QTreeWidgetItemIterator(self)
         while iterator.value():
             item = iterator.value()
