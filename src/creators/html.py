@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup, Tag
 
+from ..events import ImageWarningEvent, StatusEvent
 from .base import BookCreator
 
 
@@ -27,16 +28,26 @@ class HtmlCreator(BookCreator):
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
+        *,
+        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Создание HTML файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
-        prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-            novel_info, chapters_data, selected_branch_id, image_folder
-        )
+        if prepared_chapters is None:
+            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
+                novel_info, chapters_data, selected_branch_id, image_folder
+            )
         cover_filename = novel_info.get("cover_filename")
 
-        print(f"📦 Создание {self.format_name}...")
+        self.event_sink.emit(
+            StatusEvent(
+                operation_id=self.operation_id,
+                code="format.creating",
+                message=f"📦 Создание {self.format_name}...",
+                context={"format": self.format_name},
+            )
+        )
 
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         
@@ -368,7 +379,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
             return f"data:{mime_type};base64,{encoded_string}"
         else:
-            print(f"⚠️ Изображение не найдено для встраивания: {image_path}")
+            self.event_sink.emit(
+                ImageWarningEvent(
+                    operation_id=self.operation_id,
+                    reason=f"Изображение не найдено для встраивания: {image_path}",
+                    filename=filename,
+                )
+            )
             return src
 
     def _embed_images_in_html(self, html_content: str, image_folder: str) -> str:

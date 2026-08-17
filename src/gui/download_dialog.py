@@ -26,15 +26,17 @@ from ..download_service import DownloadRequest, DownloadService
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..settings import settings
+from .event_sink import QtEventSink
 
 
 class DownloadWorker(QThread):
     """Рабочий поток для скачивания глав и создания книг."""
 
-    progress_update = pyqtSignal(str, int)
+    progress_update = pyqtSignal(str)
     chapter_download = pyqtSignal(int, int)
     time_update = pyqtSignal(float, float)  # elapsed, remaining
     format_progress = pyqtSignal(str, int, int)
+    warning_message = pyqtSignal(str)
     download_finished = pyqtSignal(list)
     error = pyqtSignal(str)
 
@@ -66,11 +68,12 @@ class DownloadWorker(QThread):
         self.has_errors = False
         self.is_cache_only = False
         self.created_files: List[str] = []
+        self.format_errors: Dict[str, str] = {}
 
     def cancel(self):
         """Сигнал потоку на остановку."""
         if not self.is_cancelled:
-            self.progress_update.emit("Отмена процесса...", 0)
+            self.progress_update.emit("Отмена процесса...")
             self.is_cancelled = True
             self.api.cancel_pending_requests()
 
@@ -120,42 +123,17 @@ class DownloadWorker(QThread):
                 CREATORS,
             )
 
-            def on_chapter_progress(
-                current: int, total: int, prep: Dict[str, Any], elapsed: float, remaining: float
-            ) -> None:
-                if self.is_cancelled:
-                    return
-                self.chapter_download.emit(current, total)
-                chapter_title = f"Глава {prep.get('number', '?')}"
-                if prep.get("name"):
-                    chapter_title += f" - {prep.get('name')}"
-                pct = int(100 * (current / total)) if total else 0
-                self.progress_update.emit(f"Загрузка {chapter_title}...", pct)
-                self.time_update.emit(elapsed, remaining)
-
-            def on_format_progress(fmt: str, current: int, total: int) -> None:
-                if self.is_cancelled:
-                    return
-                self.format_progress.emit(fmt, current, total)
-                self.progress_update.emit(f"Создан файл {fmt}...", int(100 * (current / total)))
-
-            def on_status(msg: str) -> None:
-                if not self.is_cancelled:
-                    self.progress_update.emit(msg, 0)
-
+            sink = QtEventSink(self)
             result = service.execute(
                 request,
-                on_status=on_status,
-                on_chapter_progress=on_chapter_progress,
-                on_format_progress=on_format_progress,
+                event_sink=sink,
             )
             self.created_files = list(result.created_files)
+            self.format_errors = dict(result.format_errors)
             if result.cancelled:
                 self.is_cancelled = True
             elif result.format_errors:
                 self.has_errors = True
-                for fmt, err in result.format_errors.items():
-                    self.error.emit(f"Ошибка при создании {fmt}: {err}")
 
         except OperationCancelledError:
             self.is_cancelled = True
@@ -294,12 +272,17 @@ class DownloadDialog(QDialog):
         self.download_worker.chapter_download.connect(self._update_chapters_progress)
         self.download_worker.time_update.connect(self._update_time)
         self.download_worker.format_progress.connect(self._update_format_progress)
+        self.download_worker.warning_message.connect(self._on_warning)
         self.download_worker.download_finished.connect(self._on_download_finished)
         self.download_worker.error.connect(self._on_error)
 
         self.download_worker.start()
 
-    def _update_progress(self, message: str, percentage: int):
+    def _on_warning(self, message: str):
+        """Обработка нефатального предупреждения / лога"""
+        self.log_text.append(message)
+
+    def _update_progress(self, message: str):
         """Обновление лога и общего прогресса"""
         self.log_text.append(message)
 
@@ -332,33 +315,34 @@ class DownloadDialog(QDialog):
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
         is_cancelled = self.download_worker.is_cancelled if self.download_worker else False
-        has_errors = self.download_worker.has_errors if self.download_worker else False
+        format_errors = self.download_worker.format_errors if self.download_worker else {}
+        is_cache_only = self.download_worker.is_cache_only if self.download_worker else False
 
         if is_cancelled:
             if created_files:
                 self.open_folder_btn.setEnabled(True)
                 self.log_text.append("\n⚠️ Процесс отменен. Созданные файлы:")
-                for file_path in created_files:
-                    self.log_text.append(f"📁 {file_path}")
+                for i, file_path in enumerate(created_files, 1):
+                    self.log_text.append(f"{i}. {file_path}")
             else:
                 self.log_text.append("\n⛔️ Процесс отменен пользователем.")
-        elif has_errors:
-            if created_files:
-                self.open_folder_btn.setEnabled(True)
-                self.log_text.append("\n⚠️ Загрузка завершена с ошибками для некоторых форматов:")
-                for file_path in created_files:
-                    self.log_text.append(f"📁 Создан файл: {file_path}")
-            else:
-                self.log_text.append("\n❌ Ни одного файла не было создано из-за ошибок.")
-        elif self.download_worker and self.download_worker.is_cache_only:
-            self.log_text.append("\n✅ Главы успешно сохранены в кэш!")
+        elif is_cache_only:
+            pass
         else:
             if created_files:
                 self.open_folder_btn.setEnabled(True)
-                self.log_text.append("\n✅ Все операции успешно завершены!")
-                for file_path in created_files:
-                    self.log_text.append(f"📁 Создан файл: {file_path}")
-            else:
+                if format_errors:
+                    self.log_text.append("\n📁 Успешно созданы файлы:")
+                else:
+                    self.log_text.append("\n📁 Созданы файлы:")
+                for i, file_path in enumerate(created_files, 1):
+                    self.log_text.append(f"{i}. {file_path}")
+
+            if format_errors:
+                self.log_text.append("\n❌ Не удалось создать форматы:")
+                for fmt, err in format_errors.items():
+                    self.log_text.append(f"• {fmt}: {err}")
+            elif not created_files:
                 self.log_text.append("\n❌ Ни одного файла не было создано")
 
         if self._close_requested:

@@ -1,0 +1,79 @@
+"""
+CLI EventSink для вывода событий pipeline в консоль и управления tqdm.
+"""
+
+from typing import Optional
+from tqdm import tqdm
+
+from ..events import (
+    ChapterProgressEvent,
+    ChapterSkippedEvent,
+    FormatFailedEvent,
+    ImageWarningEvent,
+    MessageEvent,
+    NetworkRetryEvent,
+    PipelineEvent,
+    StatusEvent,
+)
+
+
+class CLIEventSink:
+    """Адаптер EventSink для интерфейса командной строки (CLI)."""
+
+    def __init__(self) -> None:
+        self._chapter_pbar: Optional[tqdm] = None
+
+    def emit(self, event: PipelineEvent) -> None:
+        """Обработка события pipeline."""
+        if isinstance(event, ChapterProgressEvent):
+            self._handle_chapter_progress(event)
+        elif isinstance(event, ChapterSkippedEvent):
+            self._write_line(f"\n⚠️ Глава {event.number} не обработана: {event.reason}")
+        elif isinstance(event, ImageWarningEvent):
+            self._write_line(f"\n⚠️ {event.reason}")
+        elif isinstance(event, StatusEvent):
+            if event.message:
+                self._write_line(event.message)
+        elif isinstance(event, FormatFailedEvent):
+            self._write_line(f"\n❌ {event.format_name} не создан")
+        elif isinstance(event, NetworkRetryEvent):
+            self._write_line(f"\n⚠️ Ошибка сети ({event.status_code or 'соединение'}): {event.error}. Попытка {event.attempt}/{event.max_attempts}...")
+        elif isinstance(event, MessageEvent):
+            self._write_line(event.message)
+
+    def _handle_chapter_progress(self, event: ChapterProgressEvent) -> None:
+        if self._chapter_pbar is None:
+            self._chapter_pbar = tqdm(
+                total=event.total,
+                desc="⏱️ Загрузка глав",
+                unit="ch",
+                miniters=1,
+                smoothing=0.1,
+            )
+        
+        self._chapter_pbar.n = event.current
+        self._chapter_pbar.refresh()
+
+        if event.current >= event.total:
+            self._close_chapter_pbar()
+
+    def _write_line(self, message: str) -> None:
+        if self._chapter_pbar is not None:
+            tqdm.write(message)
+        else:
+            print(message)
+
+    def _close_chapter_pbar(self) -> None:
+        if self._chapter_pbar is not None:
+            self._chapter_pbar.close()
+            self._chapter_pbar = None
+
+    def close(self) -> None:
+        """Очистка и закрытие всех активных ресурсов (tqdm)."""
+        self._close_chapter_pbar()
+
+    def __enter__(self) -> "CLIEventSink":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()

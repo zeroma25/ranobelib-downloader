@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
+from ..events import ImageWarningEvent, StatusEvent
 from .base import BookCreator
 
 
@@ -26,6 +27,8 @@ class EpubCreator(BookCreator):
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
+        *,
+        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Создание EPUB файла с главами новеллы."""
         book = epub.EpubBook()
@@ -39,7 +42,12 @@ class EpubCreator(BookCreator):
             spine.append(cover_item)
 
         chapter_spine, chapter_toc, referenced_images = self._add_chapters_and_toc(
-            book, novel_info, chapters_data, selected_branch_id, image_folder
+            book,
+            novel_info,
+            chapters_data,
+            selected_branch_id,
+            image_folder,
+            prepared_chapters=prepared_chapters,
         )
         spine.extend(chapter_spine)
         toc.extend(chapter_toc)
@@ -99,6 +107,8 @@ class EpubCreator(BookCreator):
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str],
         image_folder: str,
+        *,
+        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[List[Any], List[Any], List[str]]:
         """Добавление глав в книгу и формирование оглавления (TOC)."""
         toc: List[Any] = []
@@ -106,13 +116,21 @@ class EpubCreator(BookCreator):
         referenced_images: dict[str, None] = {}
         volume_chapters: Dict[str, List[Any]] = {}
 
-        prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-            novel_info, chapters_data, selected_branch_id, image_folder
-        )
+        if prepared_chapters is None:
+            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
+                novel_info, chapters_data, selected_branch_id, image_folder
+            )
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
-        print("📦 Создание EPUB...")
+        self.event_sink.emit(
+            StatusEvent(
+                operation_id=self.operation_id,
+                code="format.creating",
+                message="📦 Создание EPUB...",
+                context={"format": "EPUB"},
+            )
+        )
         for i, prep in enumerate(prepared_chapters):
             vol_num = str(prep["volume"])
             chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
@@ -168,7 +186,13 @@ class EpubCreator(BookCreator):
 
             image_path = os.path.join(image_folder, filename)
             if not os.path.exists(image_path):
-                print(f"⚠️ Изображение {filename} не найдено, пропуск.")
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Изображение {filename} не найдено, пропуск.",
+                        filename=filename,
+                    )
+                )
                 continue
             with open(image_path, "rb") as img_file:
                 image_item = epub.EpubItem(

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
+from ..events import ImageWarningEvent, StatusEvent
 from .base import BookCreator
 
 
@@ -110,13 +111,16 @@ class Fb2Creator(BookCreator):
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
+        *,
+        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Создание FB2-файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
-        prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-            novel_info, chapters_data, selected_branch_id, image_folder
-        )
+        if prepared_chapters is None:
+            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
+                novel_info, chapters_data, selected_branch_id, image_folder
+            )
         cover_filename = novel_info.get("cover_filename")
 
         description_xml = self._build_description_xml(novel_info, cover_filename)
@@ -354,7 +358,14 @@ class Fb2Creator(BookCreator):
 
         total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
-        print("📦 Создание FB2...")
+        self.event_sink.emit(
+            StatusEvent(
+                operation_id=self.operation_id,
+                code="format.creating",
+                message="📦 Создание FB2...",
+                context={"format": "FB2"},
+            )
+        )
         
         for i, prep in enumerate(prepared_chapters, 1):
             vol_num = str(prep["volume"])
@@ -400,7 +411,13 @@ class Fb2Creator(BookCreator):
         for filename in sorted(all_images):
             image_path = os.path.join(image_folder, filename)
             if not os.path.exists(image_path):
-                print(f"⚠️ Изображение {filename} не найдено, пропуск.")
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Изображение {filename} не найдено, пропуск.",
+                        filename=filename,
+                    )
+                )
                 continue
             mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
             try:
@@ -410,4 +427,10 @@ class Fb2Creator(BookCreator):
                         f.write(base64.b64encode(chunk).decode("ascii"))
                 f.write("</binary>\n")
             except OSError as e:
-                print(f"⚠️ Не удалось добавить изображение {filename} в FB2: {e}")
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Не удалось добавить изображение {filename} в FB2: {e}",
+                        filename=filename,
+                    )
+                )

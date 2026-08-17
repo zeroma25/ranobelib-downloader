@@ -2,6 +2,7 @@
 Модуль для работы с API RanobeLIB
 """
 
+import logging
 import random
 import threading
 import time
@@ -11,6 +12,8 @@ from urllib.parse import urlparse
 
 import requests
 from requests.auth import AuthBase
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_REQUESTS_LIMIT = 100
 REQUESTS_PERIOD = 60
@@ -254,15 +257,28 @@ class RanobeLibAPI:
         params: Optional[Dict[str, Any]] = None,
         retry: bool = True,
         raise_on_error: bool = False,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Выполнение запроса к API с контролем частоты, обработкой ошибок и повторными попытками."""
         if self.cancellation_event.is_set():
             raise OperationCancelledError("Операция отменена")
 
+        if event_sink is not None:
+            from .events import ensure_operation_id
+            operation_id = ensure_operation_id(operation_id)
+
         if raise_on_error:
             if not retry:
                 return self._perform_request(url, params, raise_on_404=True)
-            res = self._retry_request(self._perform_request, url, params, raise_on_404=True)
+            res = self._retry_request(
+                self._perform_request,
+                url,
+                params,
+                event_sink=event_sink,
+                operation_id=operation_id,
+                raise_on_404=True,
+            )
             return res if res is not None else {}
 
         if not retry:
@@ -271,7 +287,13 @@ class RanobeLibAPI:
             except requests.exceptions.RequestException:
                 return {}
 
-        res = self._retry_request(self._perform_request, url, params)
+        res = self._retry_request(
+            self._perform_request,
+            url,
+            params,
+            event_sink=event_sink,
+            operation_id=operation_id,
+        )
         return res if res is not None else {}
 
     def extract_slug_from_url(self, url: str) -> Optional[str]:
@@ -283,8 +305,18 @@ class RanobeLibAPI:
             return path_parts[2]
         return None
 
-    def get_novel_info(self, slug: str, raise_on_error: bool = False) -> Dict[str, Any]:
+    def get_novel_info(
+        self,
+        slug: str,
+        raise_on_error: bool = False,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Получение информации о новелле."""
+        if event_sink is not None:
+            from .events import ensure_operation_id
+            operation_id = ensure_operation_id(operation_id)
+
         fields = [
             "summary",
             "genres",
@@ -300,19 +332,48 @@ class RanobeLibAPI:
         url_params = "&".join([f"fields[]={field}" for field in fields])
         url = f"{self.api_url}{slug}?{url_params}"
 
-        data = self.make_request(url, raise_on_error=raise_on_error)
+        data = self.make_request(
+            url,
+            raise_on_error=raise_on_error,
+            event_sink=event_sink,
+            operation_id=operation_id,
+        )
         return data.get("data", {})
 
-    def get_novel_covers(self, slug_url: str) -> List[Dict[str, Any]]:
+    def get_novel_covers(
+        self,
+        slug_url: str,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """Получение списка обложек новеллы."""
+        if event_sink is not None:
+            from .events import ensure_operation_id
+            operation_id = ensure_operation_id(operation_id)
+
         url = f"{self.api_url}{slug_url}/covers"
-        data = self.make_request(url)
+        data = self.make_request(url, event_sink=event_sink, operation_id=operation_id)
         return data.get("data", [])
 
-    def get_novel_chapters(self, slug: str, raise_on_error: bool = False) -> List[Dict[str, Any]]:
+    def get_novel_chapters(
+        self,
+        slug: str,
+        raise_on_error: bool = False,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """Получение списка глав новеллы."""
+        if event_sink is not None:
+            from .events import ensure_operation_id
+            operation_id = ensure_operation_id(operation_id)
+
         url = f"{self.api_url}{slug}/chapters"
-        data = self.make_request(url, raise_on_error=raise_on_error)
+        data = self.make_request(
+            url,
+            raise_on_error=raise_on_error,
+            event_sink=event_sink,
+            operation_id=operation_id,
+        )
 
         chapters: List[Dict[str, Any]] = data.get("data", [])
         if not isinstance(chapters, list):
@@ -353,14 +414,25 @@ class RanobeLibAPI:
         volume: str,
         number: str,
         branch_id: Optional[str] = None,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Получение содержимого главы."""
+        if event_sink is not None:
+            from .events import ensure_operation_id
+            operation_id = ensure_operation_id(operation_id)
+
         url = f"{self.api_url}{slug}/chapter"
         params = {"volume": volume, "number": number}
         if branch_id:
             params["branch_id"] = branch_id
 
-        data = self.make_request(url, params=params)
+        data = self.make_request(
+            url,
+            params=params,
+            event_sink=event_sink,
+            operation_id=operation_id,
+        )
         return data.get("data", {})
 
     def get_current_user(self, raise_on_error: bool = False, auto_refresh: bool = True) -> Dict[str, Any]:
@@ -382,8 +454,19 @@ class RanobeLibAPI:
             if self.cancellation_event.wait(timeout=0.1):
                 raise OperationCancelledError("Операция отменена")
 
-    def _retry_request(self, func: Callable, *args, **kwargs) -> Any:
+    def _retry_request(
+        self,
+        func: Callable,
+        *args,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
+        **kwargs,
+    ) -> Any:
         """Выполнение функции с экспоненциальным backoff и джиттером."""
+        if event_sink is not None:
+            from .events import ensure_operation_id
+            operation_id = ensure_operation_id(operation_id)
+
         MAX_ATTEMPTS = 5
         BASE_DELAY = 2.0
         
@@ -397,14 +480,51 @@ class RanobeLibAPI:
                 if attempt == MAX_ATTEMPTS - 1:
                     raise
                 delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
-                print(f"\n⚠️ Ошибка HTTP {status}: {e}. Попытка {attempt + 2}/{MAX_ATTEMPTS} через {delay:.1f} сек...")
+                logger.warning(
+                    "Ошибка HTTP %s: %s. Попытка %s/%s через %.1f сек...",
+                    status,
+                    e,
+                    attempt + 2,
+                    MAX_ATTEMPTS,
+                    delay,
+                )
+                if event_sink:
+                    from .events import NetworkRetryEvent
+                    event_sink.emit(
+                        NetworkRetryEvent(
+                            operation_id=operation_id,
+                            attempt=attempt + 2,
+                            max_attempts=MAX_ATTEMPTS,
+                            delay=delay,
+                            status_code=status,
+                            error=str(e),
+                        )
+                    )
                 self._interruptible_sleep(delay)
             except requests.exceptions.RequestException as e:
                 if attempt == MAX_ATTEMPTS - 1:
-                    print(f"❌ Соединение не установлено: {e}. Проверьте подключение к сети или попробуйте позже.")
+                    logger.error("Соединение не установлено: %s. Проверьте подключение к сети или попробуйте позже.", e)
                     raise
                 delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
-                print(f"\n⚠️ Ошибка соединения: {e}. Попытка {attempt + 2}/{MAX_ATTEMPTS} через {delay:.1f} сек...")
+                logger.warning(
+                    "Ошибка соединения: %s. Попытка %s/%s через %.1f сек...",
+                    e,
+                    attempt + 2,
+                    MAX_ATTEMPTS,
+                    delay,
+                )
+                if event_sink:
+                    from .events import NetworkRetryEvent
+                    event_sink.emit(
+                        NetworkRetryEvent(
+                            operation_id=operation_id,
+                            attempt=attempt + 2,
+                            max_attempts=MAX_ATTEMPTS,
+                            delay=delay,
+                            status_code=None,
+                            error=str(e),
+                        )
+                    )
                 self._interruptible_sleep(delay)
 
         return None
@@ -425,15 +545,15 @@ class RanobeLibAPI:
             self.rate_limiter.observe(response, req_id)
 
             if response.status_code == 401 and self.token_refresh_callback and auto_refresh:
-                print("\n🔑 Токен недействителен. Попытка обновления...")
+                logger.info("Токен недействителен. Попытка обновления...")
                 if self._refresh_token_once(request_generation):
-                    print("✅ Токен обновлен. Повторяем запрос...")
+                    logger.info("Токен обновлен. Повторяем запрос...")
                     req_id = self.rate_limiter.acquire(self.cancellation_event)
                     session, _ = self._get_session_and_generation()
                     response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
                     self.rate_limiter.observe(response, req_id)
                 else:
-                    print("⚠️ Не удалось обновить токен.")
+                    logger.warning("Не удалось обновить токен.")
 
             if response.status_code == 404:
                 if raise_on_404:
@@ -446,5 +566,5 @@ class RanobeLibAPI:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.JSONDecodeError:
-            print(f"⚠️ Ошибка декодирования JSON ответа для URL: {url}")
+            logger.warning("Ошибка декодирования JSON ответа для URL: %s", url)
             raise 

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
+from ..events import StatusEvent
 from .base import BookCreator
 
 
@@ -23,15 +24,25 @@ class TxtCreator(BookCreator):
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
+        *,
+        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Создание TXT файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
-        prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-            novel_info, chapters_data, selected_branch_id, image_folder
-        )
+        if prepared_chapters is None:
+            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
+                novel_info, chapters_data, selected_branch_id, image_folder
+            )
 
-        print(f"📦 Создание {self.format_name}...")
+        self.event_sink.emit(
+            StatusEvent(
+                operation_id=self.operation_id,
+                code="format.creating",
+                message=f"📦 Создание {self.format_name}...",
+                context={"format": self.format_name},
+            )
+        )
 
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         

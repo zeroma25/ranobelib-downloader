@@ -12,7 +12,7 @@ from ..auth import RanobeLibAuth
 from ..branches import get_formatted_branches_with_teams
 from ..cache import ChapterCache
 from ..creators import CREATORS
-from ..download_service import DownloadRequest, DownloadService
+from ..download_service import DownloadRequest, DownloadResult, DownloadService
 from ..img import ImageHandler
 from ..novel_service import (
     LicensedContentError,
@@ -26,6 +26,7 @@ from ..parser import RanobeLibParser
 from ..settings import settings
 from . import ui
 from .auth_flow import handle_authentication
+from .event_sink import CLIEventSink
 from .models import OutputMode, SettingsChanges
 
 
@@ -54,6 +55,28 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
                 ui.print_error(f"Не удалось создать каталог: {e}")
 
     ui.print_status("✅ Настройки сохранены")
+
+
+def _print_download_summary(result: DownloadResult) -> None:
+    """Печать итогового отчета о созданных файлах и ошибках форматов в CLI."""
+    if result.cancelled:
+        print("\n⛔️ Прервано пользователем.")
+        return
+
+    if result.created_files:
+        if result.format_errors:
+            print("\n📁 Успешно созданы файлы:")
+        else:
+            print("\n📁 Созданы файлы:")
+        for i, file_path in enumerate(result.created_files, 1):
+            print(f"{i}. {file_path}")
+
+    if result.format_errors:
+        print("\n❌ Не удалось создать форматы:")
+        for fmt, err in result.format_errors.items():
+            print(f"• {fmt}: {err}")
+    elif not result.created_files:
+        print("\n❌ Ни одного файла не было создано")
 
 
 def run_cli() -> None:
@@ -160,9 +183,10 @@ def run_cli() -> None:
                     all_chapters=chapters_data,
                 )
 
-            result = service.execute(request, on_status=print)
-            if result.cancelled:
-                print("\n⛔️ Прервано пользователем.")
+            with CLIEventSink() as sink:
+                result = service.execute(request, event_sink=sink)
+            if selection.mode != OutputMode.CACHE_ONLY:
+                _print_download_summary(result)
 
         except OperationCancelledError:
             print("\n⛔️ Прервано пользователем.")

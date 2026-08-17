@@ -5,12 +5,24 @@
 import copy
 import os
 import shutil
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Type
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .cache import ChapterCache
 from .creators import CREATORS, BookCreator
+from .events import (
+    CallbackEventSink,
+    CompositeEventSink,
+    EventSink,
+    FormatFailedEvent,
+    FormatProgressEvent,
+    NULL_EVENT_SINK,
+    OverallProgressEvent,
+    SafeEventSink,
+    StatusEvent,
+)
 from .img import ImageHandler
 from .parser import RanobeLibParser
 from .processing import ContentProcessor
@@ -156,11 +168,33 @@ class DownloadService:
         on_progress: Optional[Callable[[str, int], None]] = None,
         on_chapter_progress: Optional[Callable[[int, int, Dict[str, Any], float, float], None]] = None,
         on_format_progress: Optional[Callable[[str, int, int], None]] = None,
+        event_sink: Optional[EventSink] = None,
     ) -> DownloadResult:
         """Выполнение сценария загрузки глав и создания книг."""
         novel_info_copy: Dict[str, Any] = copy.deepcopy(dict(request.novel_info))
         novel_id = novel_info_copy.get("id")
         temp_dir = self.cache.cache_dir
+        operation_id = f"op_{novel_id or '0'}_{uuid.uuid4().hex[:8]}"
+
+        sinks: List[EventSink] = []
+        if event_sink is not None:
+            sinks.append(event_sink)
+        if any((on_status, on_progress, on_chapter_progress, on_format_progress)):
+            sinks.append(
+                CallbackEventSink(
+                    on_status=on_status,
+                    on_progress=on_progress,
+                    on_chapter_progress=on_chapter_progress,
+                    on_format_progress=on_format_progress,
+                )
+            )
+
+        if not sinks:
+            sink: EventSink = NULL_EVENT_SINK
+        elif len(sinks) == 1:
+            sink = SafeEventSink(sinks[0])
+        else:
+            sink = SafeEventSink(CompositeEventSink(sinks))
 
         created_files: List[str] = []
         format_errors: Dict[str, str] = {}
@@ -180,6 +214,8 @@ class DownloadService:
                 self.image_handler,
                 opts,
                 self.cache,
+                event_sink=sink,
+                operation_id=operation_id,
             )
 
             all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
@@ -203,24 +239,24 @@ class DownloadService:
             _, image_folder = processor.file_manager.prepare_dirs(novel_id)
 
             if request.cache_only:
-                _safe_call(on_status, "🔄 Загрузка глав в кэш...")
+                sink.emit(StatusEvent(operation_id=operation_id, code="cache.preparing", message="🔄 Загрузка глав в кэш..."))
             else:
-                _safe_call(on_status, "🔄 Подготовка глав...")
+                sink.emit(StatusEvent(operation_id=operation_id, code="chapters.preparing", message="🔄 Подготовка глав..."))
 
-            _safe_call(on_progress, "Подготовка глав...", 0)
+            sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=0))
 
             chapters_list = [dict(ch) for ch in request.chapters]
-            processor.chapter_loader.prepare_chapters(
+            prepared_chapters = processor.chapter_loader.prepare_chapters(
                 novel_info_copy,
                 chapters_list,
                 request.branch_id,
                 image_folder,
-                on_chapter_progress=on_chapter_progress,
+                event_sink=sink,
             )
 
             if request.cache_only:
-                _safe_call(on_status, "✅ Главы успешно загружены в кэш")
-                _safe_call(on_progress, "Главы успешно загружены в кэш", 100)
+                sink.emit(StatusEvent(operation_id=operation_id, code="cache.completed", message="✅ Главы успешно сохранены в кэш"))
+                sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=100))
                 return DownloadResult(created_files=(), format_errors={}, cancelled=False)
 
             cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
@@ -230,10 +266,10 @@ class DownloadService:
             override_folder = None
             if opts.compress_images and (opts.download_images or opts.download_cover):
                 if opts.cache_chapters and novel_id is not None:
-                    _safe_call(on_status, "Сжатие изображений...")
-                    _safe_call(on_progress, "Сжатие изображений...", 50)
+                    sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
+                    sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
                     target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
-                    self.image_handler.compress_folder(source_folder, target_folder)
+                    self.image_handler.compress_folder(source_folder, target_folder, event_sink=sink, operation_id=operation_id)
                     override_folder = target_folder
 
             if override_folder:
@@ -245,8 +281,8 @@ class DownloadService:
                 if not creator_cls:
                     error_msg = f"Неизвестный формат: {fmt_id}"
                     format_errors[fmt_id] = error_msg
-                    _safe_call(on_status, f"❌ {error_msg}")
-                    _safe_call(on_format_progress, fmt_id, idx + 1, total_formats)
+                    sink.emit(FormatFailedEvent(operation_id=operation_id, format_name=fmt_id, error=error_msg))
+                    sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=fmt_id, current=idx + 1, total=total_formats))
                     continue
 
                 try:
@@ -256,19 +292,25 @@ class DownloadService:
                         chapters_list,
                         request.branch_id,
                         save_dir=request.save_dir,
+                        prepared_chapters=prepared_chapters,
                     )
                     created_files.append(filename)
-                    _safe_call(on_status, f"✅ {creator.format_name} успешно создан: {filename}")
-                    _safe_call(on_format_progress, fmt_id, idx + 1, total_formats)
+                    created_format_name = getattr(creator, "format_name", None)
+                    if not isinstance(created_format_name, str):
+                        created_format_name = str(fmt_id)
+                    sink.emit(StatusEvent(operation_id=operation_id, code="format.created", message=f"✅ {created_format_name} успешно создан", context={"filename": filename, "format": created_format_name}))
+                    sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=str(fmt_id), current=idx + 1, total=total_formats))
                 except OperationCancelledError:
                     raise
                 except Exception as exc:
                     format_errors[fmt_id] = str(exc)
-                    fmt_name = getattr(creator_cls, "format_name", fmt_id)
-                    _safe_call(on_status, f"❌ Ошибка при создании {fmt_name}: {exc}")
-                    _safe_call(on_format_progress, fmt_id, idx + 1, total_formats)
+                    fmt_name = getattr(creator_cls, "format_name", None)
+                    if not isinstance(fmt_name, str):
+                        fmt_name = str(fmt_id)
+                    sink.emit(FormatFailedEvent(operation_id=operation_id, format_name=fmt_name, error=str(exc)))
+                    sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=str(fmt_id), current=idx + 1, total=total_formats))
 
-            _safe_call(on_progress, "Операция завершена", 100)
+            sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=100))
 
             return DownloadResult(
                 created_files=tuple(created_files),
@@ -285,3 +327,4 @@ class DownloadService:
         finally:
             if novel_id is not None:
                 self.cleanup_temp_folder(novel_id, temp_dir)
+

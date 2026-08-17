@@ -18,9 +18,22 @@ from urllib.parse import urlparse
 
 from .api import RanobeLibAPI, OperationCancelledError
 from .cache import ChapterCache
+from .events import EventSink, ImageWarningEvent, NULL_EVENT_SINK, ensure_operation_id
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions
+
+
+def _sanitize_url(url: str) -> str:
+    """Удаление query-параметров и чувствительных фрагментов из URL для логов."""
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url)
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    except Exception:
+        return url[:80]
+
 
 Image.MAX_IMAGE_PIXELS = 50_000_000
 
@@ -148,8 +161,13 @@ class ImageHandler:
         filename: Optional[str] = None,
         deduplicate: bool = False,
         filename_prefix: str = "img",
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
     ) -> Optional[str]:
         """Скачивание, обработка и сохранение изображения."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         cache_key = (folder, url)
 
         if deduplicate:
@@ -190,9 +208,18 @@ class ImageHandler:
                 url,
                 partial_hash_cache=self.partial_hash_to_filename if deduplicate else None,
                 folder=folder,
+                event_sink=event_sink,
+                operation_id=operation_id,
             )
         except (requests.exceptions.RequestException, ValueError) as e:
-            print(f"\n⚠️ Ошибка при скачивании изображения {url}: {e}")
+            if event_sink:
+                event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=operation_id,
+                        reason=f"Ошибка при скачивании изображения {_sanitize_url(url)}: {e}",
+                        url_sanitized=_sanitize_url(url),
+                    )
+                )
             return None
 
         if early_match:
@@ -201,7 +228,7 @@ class ImageHandler:
                 self._save_to_persistent_cache(folder, url, early_match)
             return early_match
 
-        ext = self._validate_and_get_extension(content, url)
+        ext = self._validate_and_get_extension(content, url, event_sink=event_sink, operation_id=operation_id)
         if not ext:
             return None
 
@@ -211,10 +238,10 @@ class ImageHandler:
         with open(temp_path, "wb") as f:
             f.write(content)
 
-        processed_path = self._convert_image(temp_path)
+        processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
 
         if self.options and self.options.compress_images and not self.options.cache_chapters:
-            self._compress_image(processed_path, processed_path)
+            self._compress_image(processed_path, processed_path, event_sink=event_sink, operation_id=operation_id)
 
         if deduplicate:
             try:
@@ -227,11 +254,13 @@ class ImageHandler:
                     if existing_filename not in self.hash_to_filename.values():
                         existing_path = os.path.join(folder, existing_filename)
                         if os.path.exists(existing_path):
-                            ex_hash = self._get_file_hash(existing_path)
+                            ex_hash = self._get_file_hash(existing_path, event_sink=event_sink, operation_id=operation_id)
                             if ex_hash and ex_hash not in self.hash_to_filename:
                                 self.hash_to_filename[ex_hash] = existing_filename
 
-            file_hash, processed_partial_hash = self._get_full_and_partial_hash(processed_path)
+            file_hash, processed_partial_hash = self._get_full_and_partial_hash(
+                processed_path, event_sink=event_sink, operation_id=operation_id
+            )
             if file_hash and file_hash in self.hash_to_filename:
                 target_filename = self.hash_to_filename[file_hash]
                 target_path = os.path.join(folder, target_filename)
@@ -260,7 +289,14 @@ class ImageHandler:
             try:
                 os.replace(processed_path, final_path)
             except OSError as e:
-                print(f"\n⚠️ Не удалось заменить изображение {processed_path} -> {final_path}: {e}")
+                if event_sink:
+                    event_sink.emit(
+                        ImageWarningEvent(
+                            operation_id=operation_id,
+                            reason=f"Не удалось заменить изображение {processed_path} -> {final_path}: {e}",
+                            filename=final_name,
+                        )
+                    )
                 if os.path.exists(processed_path):
                     try:
                         os.remove(processed_path)
@@ -296,8 +332,13 @@ class ImageHandler:
         url: str,
         partial_hash_cache: Optional[dict[tuple[int, str], str]] = None,
         folder: Optional[str] = None,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
     ) -> Tuple[bytes, Optional[str], Optional[str]]:
         """Скачивание содержимого изображения и его Content-Type с повторными попытками."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         def fetch():
             full_url = self.api.site_url.rstrip("/") + url if url.startswith("/") else url
 
@@ -374,10 +415,21 @@ class ImageHandler:
             finally:
                 response.close()
 
+        if event_sink is not None or operation_id is not None:
+            return self.api._retry_request(fetch, event_sink=event_sink, operation_id=operation_id)
         return self.api._retry_request(fetch)
 
-    def _validate_and_get_extension(self, content: bytes, url: str) -> Optional[str]:
+    def _validate_and_get_extension(
+        self,
+        content: bytes,
+        url: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> Optional[str]:
         """Валидирует скачанные данные и определяет расширение на основе содержимого."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         try:
             with Image.open(io.BytesIO(content)) as img:
                 img.verify()
@@ -391,7 +443,14 @@ class ImageHandler:
                 }
                 ext = format_map.get(img.format)
                 if ext is None:
-                    print(f"\n⚠️ Неподдерживаемый формат изображения: {img.format} ({url})")
+                    if event_sink:
+                        event_sink.emit(
+                            ImageWarningEvent(
+                                operation_id=operation_id,
+                                reason=f"Неподдерживаемый формат изображения: {img.format} ({_sanitize_url(url)})",
+                                url_sanitized=_sanitize_url(url),
+                            )
+                        )
                 return ext
         except Exception:
             try:
@@ -403,11 +462,26 @@ class ImageHandler:
             except Exception:
                 pass
                 
-            print(f"\n⚠️ Ошибка: Файл по ссылке {url} не является валидным изображением (возможно капча или 403 ошибка CDN).")
+            if event_sink:
+                event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=operation_id,
+                        reason=f"Файл по ссылке {_sanitize_url(url)} не является валидным изображением",
+                        url_sanitized=_sanitize_url(url),
+                    )
+                )
             return None
 
-    def _convert_image(self, filepath: str) -> str:
+    def _convert_image(
+        self,
+        filepath: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> str:
         """Конвертация webp/bmp в jpg."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         filename, ext = os.path.splitext(os.path.basename(filepath))
         if ext.lower() in [".webp", ".bmp"]:
             try:
@@ -419,12 +493,28 @@ class ImageHandler:
                     os.remove(filepath)
                 filepath = new_filepath
             except Exception as e:
-                print(f"\n⚠️ Не удалось конвертировать {filepath} в JPG: {e}")
+                if event_sink:
+                    event_sink.emit(
+                        ImageWarningEvent(
+                            operation_id=operation_id,
+                            reason=f"Не удалось конвертировать {filepath} в JPG: {e}",
+                            filename=os.path.basename(filepath),
+                        )
+                    )
 
         return filepath
 
-    def _compress_image(self, src_path: str, dst_path: str) -> None:
+    def _compress_image(
+        self,
+        src_path: str,
+        dst_path: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> None:
         """Универсальная функция сжатия одного изображения."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         in_place = os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(dst_path))
         tmp_path = f"{dst_path}.{uuid.uuid4().hex[:8]}.tmp"
         needs_replace = False
@@ -455,7 +545,14 @@ class ImageHandler:
                         shutil.copy2(src_path, dst_path)
 
         except Exception as e:
-            print(f"\n⚠️ Не удалось изменить размер изображения {src_path}: {e}")
+            if event_sink:
+                event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=operation_id,
+                        reason=f"Не удалось изменить размер изображения {src_path}: {e}",
+                        filename=os.path.basename(src_path),
+                    )
+                )
             if os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
@@ -469,15 +566,31 @@ class ImageHandler:
             try:
                 os.replace(tmp_path, dst_path)
             except OSError as e:
-                print(f"\n⚠️ Ошибка при замене файла {dst_path}: {e}")
+                if event_sink:
+                    event_sink.emit(
+                        ImageWarningEvent(
+                            operation_id=operation_id,
+                            reason=f"Ошибка при замене файла {dst_path}: {e}",
+                            filename=os.path.basename(dst_path),
+                        )
+                    )
                 if os.path.exists(tmp_path):
                     try:
                         os.remove(tmp_path)
                     except OSError:
                         pass
 
-    def compress_folder(self, source_folder: str, target_folder: str) -> None:
+    def compress_folder(
+        self,
+        source_folder: str,
+        target_folder: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> None:
         """Сжатие всех изображений из исходной папки в целевую."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         os.makedirs(target_folder, exist_ok=True)
         if not os.path.exists(source_folder):
             return
@@ -487,10 +600,18 @@ class ImageHandler:
             dst_path = os.path.join(target_folder, filename)
             if not os.path.isfile(src_path):
                 continue
-            self._compress_image(src_path, dst_path)
+            self._compress_image(src_path, dst_path, event_sink=event_sink, operation_id=operation_id)
 
-    def _get_file_hash(self, filepath: str) -> Optional[str]:
+    def _get_file_hash(
+        self,
+        filepath: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> Optional[str]:
         """Вычисление BLAKE2b-хэша содержимого файла."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         try:
             hash_obj = hashlib.blake2b(digest_size=16)
             with open(filepath, "rb") as f:
@@ -498,24 +619,54 @@ class ImageHandler:
                     hash_obj.update(chunk)
             return hash_obj.hexdigest()
         except OSError as e:
-            print(f"\n⚠️ Не удалось вычислить хэш изображения {filepath}: {e}")
+            if event_sink:
+                event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=operation_id,
+                        reason=f"Не удалось вычислить хэш изображения {filepath}: {e}",
+                        filename=os.path.basename(filepath),
+                    )
+                )
             return None
 
-    def _get_partial_hash(self, filepath: str, max_bytes: int = PARTIAL_HASH_BYTES) -> Optional[str]:
+    def _get_partial_hash(
+        self,
+        filepath: str,
+        max_bytes: int = PARTIAL_HASH_BYTES,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> Optional[str]:
         """Вычисление BLAKE2b-хэша первых max_bytes байт файла (для быстрого раннего сравнения)."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         try:
             hash_obj = hashlib.blake2b(digest_size=16)
             with open(filepath, "rb") as f:
                 hash_obj.update(f.read(max_bytes))
             return hash_obj.hexdigest()
         except OSError as e:
-            print(f"\n⚠️ Не удалось вычислить частичный хэш изображения {filepath}: {e}")
+            if event_sink:
+                event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=operation_id,
+                        reason=f"Не удалось вычислить частичный хэш изображения {filepath}: {e}",
+                        filename=os.path.basename(filepath),
+                    )
+                )
             return None
 
     def _get_full_and_partial_hash(
-        self, filepath: str, max_bytes: int = PARTIAL_HASH_BYTES
+        self,
+        filepath: str,
+        max_bytes: int = PARTIAL_HASH_BYTES,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str]]:
         """Считает полный хэш и хэш первых max_bytes байт за один проход по файлу."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         try:
             full_hash = hashlib.blake2b(digest_size=16)
             partial_hash = hashlib.blake2b(digest_size=16)
@@ -530,5 +681,12 @@ class ImageHandler:
                 return None, None
             return full_hash.hexdigest(), partial_hash.hexdigest()
         except OSError as e:
-            print(f"\n⚠️ Не удалось вычислить хэши изображения {filepath}: {e}")
+            if event_sink:
+                event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=operation_id,
+                        reason=f"Не удалось вычислить хэши изображения {filepath}: {e}",
+                        filename=os.path.basename(filepath),
+                    )
+                )
             return None, None

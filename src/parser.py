@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from .api import RanobeLibAPI
+from .events import EventSink, ImageWarningEvent, ensure_operation_id
 
 _SAFE_URL_SCHEMES: frozenset[str] = frozenset({"http", "https", "mailto", ""})
 
@@ -16,32 +17,43 @@ _SAFE_URL_SCHEMES: frozenset[str] = frozenset({"http", "https", "mailto", ""})
 class RanobeLibParser:
     """Класс для парсинга контента с RanobeLIB"""
 
+    _SIMPLE_TAG_MAP = {
+        "paragraph": "p",
+        "orderedList": "ol",
+        "listItem": "li",
+        "blockquote": "blockquote",
+        "italic": "i",
+        "bold": "b",
+        "underline": "u",
+        "heading": "h2",
+    }
+
     def __init__(self, api: RanobeLibAPI):
         self.api = api
 
-        self._element_handlers: Dict[str, Callable[[Dict[str, Any], List[Dict[str, Any]]], str]] = {
+        self._element_handlers: Dict[str, Callable[..., str]] = {
             "hardBreak": self._handle_hard_break,
             "horizontalRule": self._handle_horizontal_rule,
             "image": self._handle_image,
-            "paragraph": lambda element, attachments: self._handle_simple_tag(
-                element, attachments, "p"
+            "paragraph": lambda element, attachments, **kw: self._handle_simple_tag(
+                element, attachments, "p", **kw
             ),
-            "orderedList": lambda element, attachments: self._handle_simple_tag(
-                element, attachments, "ol"
+            "orderedList": lambda element, attachments, **kw: self._handle_simple_tag(
+                element, attachments, "ol", **kw
             ),
-            "listItem": lambda element, attachments: self._handle_simple_tag(
-                element, attachments, "li"
+            "listItem": lambda element, attachments, **kw: self._handle_simple_tag(
+                element, attachments, "li", **kw
             ),
-            "blockquote": lambda element, attachments: self._handle_simple_tag(
-                element, attachments, "blockquote"
+            "blockquote": lambda element, attachments, **kw: self._handle_simple_tag(
+                element, attachments, "blockquote", **kw
             ),
-            "italic": lambda element, attachments: self._handle_simple_tag(element, attachments, "i"),
-            "bold": lambda element, attachments: self._handle_simple_tag(element, attachments, "b"),
-            "underline": lambda element, attachments: self._handle_simple_tag(
-                element, attachments, "u"
+            "italic": lambda element, attachments, **kw: self._handle_simple_tag(element, attachments, "i", **kw),
+            "bold": lambda element, attachments, **kw: self._handle_simple_tag(element, attachments, "b", **kw),
+            "underline": lambda element, attachments, **kw: self._handle_simple_tag(
+                element, attachments, "u", **kw
             ),
-            "heading": lambda element, attachments: self._handle_simple_tag(
-                element, attachments, "h2"
+            "heading": lambda element, attachments, **kw: self._handle_simple_tag(
+                element, attachments, "h2", **kw
             ),
             "text": self._handle_text,
         }
@@ -74,19 +86,36 @@ class RanobeLibParser:
         return candidate
 
     def json_to_html(
-        self, json_content: List[Dict[str, Any]], attachments: List[Dict[str, Any]]
+        self,
+        json_content: List[Dict[str, Any]],
+        attachments: List[Dict[str, Any]],
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
     ) -> str:
         """Преобразование JSON-содержимого в HTML."""
         if not json_content:
             return ""
 
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         html_parts = []
         for element in json_content:
             element_type = element.get("type")
-            handler = self._handle_default
-            if isinstance(element_type, str):
-                handler = self._element_handlers.get(element_type, self._handle_default)
-            html_parts.append(handler(element, attachments))
+            if element_type == "image":
+                html_parts.append(
+                    self._handle_image(element, attachments, event_sink=event_sink, operation_id=operation_id)
+                )
+            elif element_type in self._SIMPLE_TAG_MAP:
+                tag = self._SIMPLE_TAG_MAP[element_type]
+                html_parts.append(
+                    self._handle_simple_tag(
+                        element, attachments, tag, event_sink=event_sink, operation_id=operation_id
+                    )
+                )
+            else:
+                handler = self._element_handlers.get(element_type, self._handle_default) if isinstance(element_type, str) else self._handle_default
+                html_parts.append(handler(element, attachments))
 
         return "".join(html_parts)
 
@@ -104,11 +133,24 @@ class RanobeLibParser:
         return previous
 
     def _handle_simple_tag(
-        self, element: Dict[str, Any], attachments: List[Dict[str, Any]], tag: str
+        self,
+        element: Dict[str, Any],
+        attachments: List[Dict[str, Any]],
+        tag: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
     ) -> str:
         """Обработка простого тега с вложенным контентом."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         content = (
-            self.json_to_html(element.get("content", []), attachments)
+            self.json_to_html(
+                element.get("content", []),
+                attachments,
+                event_sink=event_sink,
+                operation_id=operation_id,
+            )
             if element.get("content")
             else "<br>"
         )
@@ -124,8 +166,17 @@ class RanobeLibParser:
         """Обработка тега <hr>."""
         return "<hr>"
 
-    def _handle_image(self, element: Dict[str, Any], attachments: List[Dict[str, Any]]) -> str:
+    def _handle_image(
+        self,
+        element: Dict[str, Any],
+        attachments: List[Dict[str, Any]],
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> str:
         """Обработка тега <img> (+ подпись/примечание)."""
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+
         html = ""
         attrs = element.get("attrs", {})
         if attrs.get("images"):
@@ -144,7 +195,14 @@ class RanobeLibParser:
                     if safe_url:
                         html += f'<img src="{html_lib.escape(safe_url, quote=True)}">'
                     else:
-                        print(f"⚠️ Вложение {image_id} содержит недопустимый или пустой url — пропущено")
+                        if event_sink:
+                            event_sink.emit(
+                                ImageWarningEvent(
+                                    operation_id=operation_id,
+                                    code="parser.invalid_attachment_url",
+                                    reason=f"Вложение {image_id} содержит недопустимый или пустой url — пропущено",
+                                )
+                            )
         elif attrs:
             safe_attrs = []
             allowed_attrs = {"alt", "width", "height", "title"}
@@ -153,7 +211,14 @@ class RanobeLibParser:
             if safe_src:
                 safe_attrs.append(f'src="{html_lib.escape(safe_src, quote=True)}"')
             elif raw_src:
-                print(f"⚠️ Недопустимая схема src у <img>: {str(raw_src)[:80]!r} — атрибут удалён")
+                if event_sink:
+                    event_sink.emit(
+                        ImageWarningEvent(
+                            operation_id=operation_id,
+                            code="parser.disallowed_image_scheme",
+                            reason=f"Недопустимая схема src у <img>: {str(raw_src)[:80]!r} — атрибут удалён",
+                        )
+                    )
             for key, value in attrs.items():
                 if key in allowed_attrs and value:
                     safe_val = html_lib.escape(str(value), quote=True)

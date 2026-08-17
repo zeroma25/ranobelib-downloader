@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from ..branches import parse_volume_number
+from ..events import EventSink, NULL_EVENT_SINK, ensure_operation_id
 
 if TYPE_CHECKING:
     from ..settings import DownloadOptions
@@ -31,6 +32,9 @@ class BookCreator(ABC):
             )
         self.processor = processor
         self.parser = processor.parser
+        self.event_sink: EventSink = getattr(processor, "event_sink", NULL_EVENT_SINK)
+        self.operation_id: str = ensure_operation_id(getattr(processor, "operation_id", None))
+
 
     @abstractmethod
     def create(
@@ -39,6 +43,8 @@ class BookCreator(ABC):
         chapters_data: List[Dict[str, Any]],
         selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
+        *,
+        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Создать файл книги и вернуть путь к нему."""
 

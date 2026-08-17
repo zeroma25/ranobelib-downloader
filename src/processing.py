@@ -16,6 +16,15 @@ from bs4 import BeautifulSoup, Tag
 from .api import RanobeLibAPI, OperationCancelledError
 from .branches import extract_branch_id, find_branch, parse_chapter_number, parse_volume_number
 from .cache import ChapterCache
+from .events import (
+    ChapterProgressEvent,
+    ChapterSkippedEvent,
+    EventLevel,
+    EventSink,
+    MessageEvent,
+    NULL_EVENT_SINK,
+    ensure_operation_id,
+)
 from .img import ImageHandler
 from .novel_service import format_novel_title
 from .parser import RanobeLibParser
@@ -192,10 +201,19 @@ class MetadataExtractor:
 class HtmlProcessor:
     """Обработка HTML контента."""
     
-    def __init__(self, image_handler: ImageHandler, parser: RanobeLibParser, options: DownloadOptions):
+    def __init__(
+        self,
+        image_handler: ImageHandler,
+        parser: RanobeLibParser,
+        options: DownloadOptions,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ):
         self.image_handler = image_handler
         self.parser = parser
         self.options = options
+        self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
+        self.operation_id: str = ensure_operation_id(operation_id)
 
     def process_html_images(self, soup: BeautifulSoup, image_folder: Optional[str], branch_id: str) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
@@ -220,7 +238,12 @@ class HtmlProcessor:
                 continue
 
             final_filename = self.image_handler.download_image(
-                url=img_src, folder=image_folder, deduplicate=True, filename_prefix=f"img_b{branch_id}"
+                url=img_src,
+                folder=image_folder,
+                deduplicate=True,
+                filename_prefix=f"img_b{branch_id}",
+                event_sink=self.event_sink,
+                operation_id=self.operation_id,
             )
 
             if final_filename:
@@ -305,13 +328,25 @@ class ChapterLoader:
     _global_cache: "OrderedDict[Tuple[Any, Optional[str]], List[Dict[str, Any]]]" = OrderedDict()
     _MAX_CACHED_NOVELS = 2
 
-    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, html_processor: HtmlProcessor, options: DownloadOptions, cache: ChapterCache):
+    def __init__(
+        self,
+        api: RanobeLibAPI,
+        parser: RanobeLibParser,
+        image_handler: ImageHandler,
+        html_processor: HtmlProcessor,
+        options: DownloadOptions,
+        cache: ChapterCache,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
         self.html_processor = html_processor
         self.options = options
         self.cache = cache
+        self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
+        self.operation_id: str = ensure_operation_id(operation_id)
 
     @classmethod
     def clear_cache(cls, novel_id: Any) -> None:
@@ -356,7 +391,12 @@ class ChapterLoader:
 
             if cover_url:
                 cover_filename = self.image_handler.download_image(
-                    url=cover_url, folder=image_folder, filename="cover", deduplicate=True
+                    url=cover_url,
+                    folder=image_folder,
+                    filename="cover",
+                    deduplicate=True,
+                    event_sink=self.event_sink,
+                    operation_id=self.operation_id,
                 )
         return cover_filename
 
@@ -367,6 +407,7 @@ class ChapterLoader:
         selected_branch_id: Optional[str],
         image_folder: str,
         on_chapter_progress: Optional[Callable[[int, int, Dict[str, Any], float, float], None]] = None,
+        event_sink: Optional[EventSink] = None,
     ) -> List[Dict[str, Any]]:
         """Получение списка подготовленных глав."""
         cache_key = (novel_info.get("id"), selected_branch_id)
@@ -375,19 +416,13 @@ class ChapterLoader:
             if cache_key in self._global_cache:
                 cached_list = list(self._global_cache[cache_key])
 
+        sink = event_sink if event_sink is not None else self.event_sink
+        op_id = self.operation_id
+
         if cached_list is not None:
-            if on_chapter_progress:
-                for i, prep in enumerate(cached_list):
-                    try:
-                        on_chapter_progress(i + 1, len(cached_list), prep, 0.0, 0.0)
-                    except Exception:
-                        pass
             return cached_list
 
-        print("🔄 Обработка глав...")
         filtered = self._filter_chapters(chapters_data, selected_branch_id)
-
-        from tqdm import tqdm
 
         prepared: List[Dict[str, Any]] = []
         failed: List[str] = []
@@ -396,7 +431,7 @@ class ChapterLoader:
         total_dl_time = 0.0
         total_chapters = len(filtered)
 
-        for i, ch_data in enumerate(tqdm(filtered, desc="⏱️ Загрузка глав", unit="ch", miniters=1, smoothing=0.1)):
+        for i, ch_data in enumerate(filtered):
             ch_start = time.time()
             try:
                 prep = self.prepare_single_chapter(ch_data, novel_info, image_folder)
@@ -404,10 +439,19 @@ class ChapterLoader:
                 raise
             except Exception as exc:
                 num = str(ch_data.get("chapter", {}).get("number", "?"))
+                vol = str(ch_data.get("chapter", {}).get("volume", "0"))
                 failed.append(num)
-                print(f"\n⚠️ Глава {num} не обработана: {exc}")
+                sink.emit(
+                    ChapterSkippedEvent(
+                        operation_id=op_id,
+                        volume=vol,
+                        number=num,
+                        name=ch_data.get("chapter", {}).get("name"),
+                        reason=str(exc),
+                    )
+                )
                 prep = {
-                    "volume": str(ch_data.get("chapter", {}).get("volume", "0")),
+                    "volume": vol,
                     "number": num,
                     "name": ch_data.get("chapter", {}).get("name"),
                     "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
@@ -433,6 +477,20 @@ class ChapterLoader:
                 avg_time = elapsed_time / chapters_done
                 rem_time = avg_time * chapters_remaining
 
+            sink.emit(
+                ChapterProgressEvent(
+                    operation_id=op_id,
+                    current=chapters_done,
+                    total=total_chapters,
+                    volume=str(prep.get("volume", "0")),
+                    number=str(prep.get("number", "0")),
+                    name=prep.get("name"),
+                    elapsed=elapsed_time,
+                    remaining=rem_time,
+                    is_cached=prep.get("is_cached", False),
+                )
+            )
+
             if on_chapter_progress:
                 try:
                     on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
@@ -440,12 +498,19 @@ class ChapterLoader:
                     pass
 
         if failed:
-            print(f"\n⚠️ Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}")
+            sink.emit(
+                MessageEvent(
+                    operation_id=op_id,
+                    code="chapters.failed_summary",
+                    level=EventLevel.WARNING,
+                    message=f"⚠️ Не удалось загрузить {len(failed)} глав",
+                    context={"failed_count": len(failed), "failed_numbers": failed[:10]},
+                )
+            )
 
         self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
 
         return prepared
-
 
     def _filter_chapters(
         self,
@@ -491,11 +556,17 @@ class ChapterLoader:
         branch_id: str,
     ) -> Tuple[str, Optional[str]]:
         """Получение HTML-контента главы (без обработки изображений)."""
+        extra_kwargs = {}
+        if self.event_sink is not None and self.event_sink != NULL_EVENT_SINK:
+            extra_kwargs["event_sink"] = self.event_sink
+            extra_kwargs["operation_id"] = self.operation_id
+
         chapter_data = self.api.get_chapter_content(
             novel_info.get("slug_url") or f"{novel_info.get('id')}--{novel_info.get('slug')}",
             volume,
             number,
             branch_id if branch_id != "0" else None,
+            **extra_kwargs,
         )
 
         html = ""
@@ -508,7 +579,10 @@ class ChapterLoader:
                 and content.get("content")
             ):
                 html = self.parser.json_to_html(
-                    content["content"], chapter_data.get("attachments", [])
+                    content["content"],
+                    chapter_data.get("attachments", []),
+                    event_sink=self.event_sink,
+                    operation_id=self.operation_id,
                 )
             else:
                 html = str(content)
@@ -598,18 +672,34 @@ class ChapterLoader:
 class ContentProcessor:
     """Фасад для доступа к компонентам обработки контента."""
     
-    def __init__(self, api: RanobeLibAPI, parser: RanobeLibParser, image_handler: ImageHandler, options: DownloadOptions, cache: ChapterCache):
+    def __init__(
+        self,
+        api: RanobeLibAPI,
+        parser: RanobeLibParser,
+        image_handler: ImageHandler,
+        options: DownloadOptions,
+        cache: ChapterCache,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
         self.options = options
+        self.cache = cache
+        self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
+        self.operation_id: str = ensure_operation_id(operation_id)
         
         self.image_handler.options = options
         
         self.file_manager = FileManager(options, cache.cache_dir)
         self.metadata_extractor = MetadataExtractor(parser, api)
-        self.html_processor = HtmlProcessor(image_handler, parser, options)
-        self.chapter_loader = ChapterLoader(api, parser, image_handler, self.html_processor, options, cache)
+        self.html_processor = HtmlProcessor(
+            image_handler, parser, options, event_sink=self.event_sink, operation_id=self.operation_id
+        )
+        self.chapter_loader = ChapterLoader(
+            api, parser, image_handler, self.html_processor, options, cache, event_sink=self.event_sink, operation_id=self.operation_id
+        )
         self.chapter_formatter = ChapterFormatter(options)
         
 
