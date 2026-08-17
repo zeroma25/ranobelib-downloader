@@ -213,6 +213,7 @@ class SettingsWidget(QWidget):
         """Сохранение отдельной настройки"""
         if self._loading:
             return
+        settings.update(key, value)
         self._pending_updates[key] = value
         self._save_timer.start()
 
@@ -221,6 +222,7 @@ class SettingsWidget(QWidget):
         if self._loading:
             return
         selected = self.get_selected_formats()
+        settings.update("selected_formats", selected)
         self._pending_updates["selected_formats"] = selected
         self._save_timer.start()
 
@@ -233,7 +235,7 @@ class SettingsWidget(QWidget):
     def _commit_settings(self):
         """Фактическая запись накопленных изменений на диск"""
         if self._pending_updates:
-            if settings.set_many(self._pending_updates):
+            if settings.save():
                 self._pending_updates.clear()
                 self.settings_changed.emit()
 

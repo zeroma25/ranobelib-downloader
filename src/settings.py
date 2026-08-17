@@ -93,6 +93,11 @@ class Settings:
 
     def set(self, key: str, value: Any) -> bool:
         """Установка значения настройки"""
+        self.update(key, value)
+        return self.save()
+
+    def update(self, key: str, value: Any) -> None:
+        """Обновление настройки в памяти без записи на диск."""
         if key == "save_directory" and value:
             norm_value = os.path.normpath(value)
             try:
@@ -105,23 +110,16 @@ class Settings:
                 value = norm_value
 
         self._settings[key] = value
-        return self.save()
 
     def set_many(self, values: Dict[str, Any]) -> bool:
         """Пакетное обновление настроек — одна запись на диск."""
-        for key, value in values.items():
-            if key == "save_directory" and value:
-                norm_value = os.path.normpath(value)
-                try:
-                    rel_path = os.path.relpath(norm_value, APP_ROOT)
-                    if not rel_path.startswith("..") and not os.path.splitdrive(rel_path)[0]:
-                        value = rel_path
-                    else:
-                        value = norm_value
-                except ValueError:
-                    value = norm_value
-            self._settings[key] = value
+        self.update_many(values)
         return self.save()
+
+    def update_many(self, values: Dict[str, Any]) -> None:
+        """Пакетное обновление настроек в памяти без записи на диск."""
+        for key, value in values.items():
+            self.update(key, value)
 
     def get_all(self) -> Dict[str, Any]:
         """Получение всех настроек в виде словаря с разрешенными путями"""
