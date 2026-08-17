@@ -145,6 +145,7 @@ class ChaptersWidget(QWidget):
         self.chapters_state = {}
         self.branch_priority = {}
         self.chapters_tree.clear()
+        self.chapters_tree.clear_chapters_data()
         self.filter_widget.clear()
         self._update_stats_label(0, 0)
 
@@ -218,6 +219,7 @@ class ChaptersWidget(QWidget):
                 self.novel_info
             )
 
+        self.chapters_tree.set_chapters_data(self.chapters_data)
         self._update_chapters_tree()
         self.chapters_tree.select_default_chapters()
         self._apply_tab_order()

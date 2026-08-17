@@ -2,7 +2,8 @@
 Виджет дерева глав для отображения и выбора глав новеллы
 """
 
-from typing import Any, Dict, List, Optional
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PyQt6.QtCore import QTimer, Qt, QVariant, pyqtSignal, QSignalBlocker
 from PyQt6.QtGui import QIcon, QPixmap
@@ -10,7 +11,7 @@ from PyQt6.QtWidgets import QMenu, QTreeWidgetItem, QTreeWidgetItemIterator, QTr
 import base64
 
 from ..api import RanobeLibAPI
-from ..branches import parse_volume_number
+from ..branches import extract_branch_id, get_default_branch_chapters, parse_volume_number
 from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
@@ -27,6 +28,7 @@ class ChapterTree(QTreeWidget):
         super().__init__(parent)
         self.cache = cache
         self.chapters_state = {}
+        self.chapters_data: Optional[List[Dict[str, Any]]] = None
         self._stats_update_timer = QTimer(self)
         self._stats_update_timer.setSingleShot(True)
         self._stats_update_timer.timeout.connect(self._update_stats)
@@ -37,6 +39,14 @@ class ChapterTree(QTreeWidget):
         self.novel_info: Optional[Dict[str, Any]] = None
         
         self._setup_ui()
+
+    def set_chapters_data(self, chapters_data: Optional[List[Dict[str, Any]]]):
+        """Сохраняет полный список данных о главах новеллы."""
+        self.chapters_data = chapters_data
+
+    def clear_chapters_data(self):
+        """Сбрасывает сохраненный список данных о главах."""
+        self.chapters_data = None
 
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
@@ -258,63 +268,62 @@ class ChapterTree(QTreeWidget):
 
     def select_default_chapters(self):
         """Выбирает по одному переводу для каждой главы по умолчанию."""
+        allowed_branch_ids: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
+        leaf_items: List[Tuple[Tuple[str, str, str], QTreeWidgetItem]] = []
+        fallback_chapters_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        iterator = QTreeWidgetItemIterator(self)
+        while iterator.value():
+            item = iterator.value()
+            if item:
+                chapter_data = item.data(0, Qt.ItemDataRole.UserRole)
+                branch_id = item.data(1, Qt.ItemDataRole.UserRole)
+
+                if chapter_data is not None and branch_id is not None:
+                    vol = str(chapter_data.get("volume", "0"))
+                    num = str(chapter_data.get("number", "0"))
+                    bid = str(branch_id)
+                    ch_key = (vol, num)
+                    item_key = (vol, num, bid)
+
+                    allowed_branch_ids[ch_key].add(bid)
+                    leaf_items.append((item_key, item))
+                    if ch_key not in fallback_chapters_map:
+                        fallback_chapters_map[ch_key] = chapter_data
+            iterator += 1
+
+        if not leaf_items:
+            self._update_stats()
+            return
+
+        source_chapters = (
+            self.chapters_data
+            if self.chapters_data is not None
+            else list(fallback_chapters_map.values())
+        )
+
+        default_chapters = get_default_branch_chapters(
+            source_chapters, allowed_branch_ids=allowed_branch_ids
+        )
+
+        canonical_selected_keys = set()
+        for item in default_chapters:
+            if isinstance(item, dict) and "chapter" in item and "branch" in item:
+                ch = item["chapter"]
+                br = item["branch"]
+                vol = str(ch.get("volume", "0"))
+                num = str(ch.get("number", "0"))
+                bid = extract_branch_id(br)
+                canonical_selected_keys.add((vol, num, bid))
+
         with QSignalBlocker(self):
-            iterator = QTreeWidgetItemIterator(self)
-            while iterator.value():
-                item = iterator.value()
-                if item:
-                    item.setCheckState(0, Qt.CheckState.Unchecked)
-                iterator += 1
-
-            selected_chapter_keys = set()
-
-            while True:
-                first_unselected_item = None
-
-                iterator = QTreeWidgetItemIterator(self)
-                while iterator.value():
-                    item = iterator.value()
-                    if item:
-                        chapter_data = item.data(0, Qt.ItemDataRole.UserRole)
-                        branch_id = item.data(1, Qt.ItemDataRole.UserRole)
-
-                        if chapter_data and branch_id is not None:
-                            key = (
-                                str(chapter_data.get("volume", "0")),
-                                str(chapter_data.get("number", "0")),
-                            )
-                            if key not in selected_chapter_keys:
-                                first_unselected_item = item
-                                break
-                    iterator += 1
-
-                if not first_unselected_item:
-                    break
-
-                first_unselected_item.setCheckState(0, Qt.CheckState.Checked)
-                chapter_data = first_unselected_item.data(0, Qt.ItemDataRole.UserRole)
-                selected_branch_id = first_unselected_item.data(1, Qt.ItemDataRole.UserRole)
-
-                if chapter_data:
-                    key = (str(chapter_data.get("volume", "0")), str(chapter_data.get("number", "0")))
-                    selected_chapter_keys.add(key)
-
-                while iterator.value():
-                    item = iterator.value()
-                    if item:
-                        chapter_data_next = item.data(0, Qt.ItemDataRole.UserRole)
-                        branch_id_next = item.data(1, Qt.ItemDataRole.UserRole)
-
-                        if chapter_data_next and branch_id_next is not None:
-                            key_next = (
-                                str(chapter_data_next.get("volume", "0")),
-                                str(chapter_data_next.get("number", "0")),
-                            )
-
-                            if key_next not in selected_chapter_keys and branch_id_next == selected_branch_id:
-                                item.setCheckState(0, Qt.CheckState.Checked)
-                                selected_chapter_keys.add(key_next)
-                    iterator += 1
+            for item_key, item in leaf_items:
+                state = (
+                    Qt.CheckState.Checked
+                    if item_key in canonical_selected_keys
+                    else Qt.CheckState.Unchecked
+                )
+                item.setCheckState(0, state)
 
         self._update_stats()
 

@@ -140,7 +140,8 @@ def get_unique_chapters_count(chapters_data: List[Dict[str, Any]]) -> int:
 
 
 def get_default_branch_chapters(
-    chapters_data: List[Dict[str, Any]],
+    chapters_data: Sequence[Mapping[str, Any]],
+    allowed_branch_ids: Optional[Mapping[Tuple[str, str], Set[str]]] = None,
 ) -> List[Dict[str, Any]]:
     """Выбирает набор глав по умолчанию, по одному переводу на главу."""
     sorted_chapters_list = sorted(
@@ -162,8 +163,13 @@ def get_default_branch_chapters(
             unique_chapter_keys.append(key)
             seen_keys.add(key)
 
-        for branch in chapter.get("branches", []):
+        for branch in chapter.get("branches", []) or []:
             branch_id_str = extract_branch_id(branch)
+
+            if allowed_branch_ids is not None:
+                allowed_for_chapter = allowed_branch_ids.get(key)
+                if allowed_for_chapter is None or branch_id_str not in allowed_for_chapter:
+                    continue
 
             if branch_id_str not in chapter_branch_map[key]:
                 chapter_branch_map[key][branch_id_str] = {
