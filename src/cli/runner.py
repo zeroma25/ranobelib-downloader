@@ -163,15 +163,24 @@ def run_cli() -> None:
             )
 
             ui.print_divider()
-            request = DownloadRequest(
-                novel_info=novel_info,
-                chapters=chapters_data,
-                branch_id=selected_branch_id,
-                format_ids=format_ids,
-                options=settings.snapshot(),
-                cache_only=(selection.mode == OutputMode.CACHE_ONLY),
-                all_chapters=chapters_data,
-            )
+            download_options = settings.snapshot()
+            if selection.mode == OutputMode.CACHE_ONLY:
+                request = DownloadRequest.for_cache(
+                    novel_info=novel_info,
+                    chapters=chapters_data,
+                    options=download_options,
+                    branch_id=selected_branch_id,
+                    all_chapters=chapters_data,
+                )
+            else:
+                request = DownloadRequest.for_formats(
+                    novel_info=novel_info,
+                    chapters=chapters_data,
+                    format_ids=format_ids,
+                    options=download_options,
+                    branch_id=selected_branch_id,
+                    all_chapters=chapters_data,
+                )
 
             result = service.execute(request, on_status=print)
             if result.cancelled:

@@ -49,6 +49,68 @@ class DownloadRequest:
         if unique_formats != self.format_ids:
             object.__setattr__(self, "format_ids", unique_formats)
 
+    @classmethod
+    def for_formats(
+        cls,
+        *,
+        novel_info: Mapping[str, Any],
+        chapters: Sequence[Mapping[str, Any]],
+        format_ids: Sequence[str],
+        options: DownloadOptions,
+        branch_id: Optional[str] = None,
+        save_dir: Optional[str] = None,
+        all_chapters: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> "DownloadRequest":
+        """Создание запроса на генерацию файлов в указанных форматах."""
+        if isinstance(format_ids, (str, bytes)):
+            raise TypeError(
+                f"Параметр format_ids должен быть последовательностью строк, а не отдельной строкой ({type(format_ids).__name__})"
+            )
+        if not isinstance(options, DownloadOptions):
+            raise TypeError(
+                f"Параметр options должен быть экземпляром DownloadOptions, получен {type(options).__name__}"
+            )
+        return cls(
+            novel_info=novel_info,
+            chapters=chapters,
+            branch_id=str(branch_id) if branch_id is not None else None,
+            format_ids=tuple(format_ids),
+            options=options,
+            save_dir=save_dir,
+            cache_only=False,
+            all_chapters=all_chapters,
+        )
+
+    @classmethod
+    def for_cache(
+        cls,
+        *,
+        novel_info: Mapping[str, Any],
+        chapters: Sequence[Mapping[str, Any]],
+        options: DownloadOptions,
+        branch_id: Optional[str] = None,
+        save_dir: Optional[str] = None,
+        all_chapters: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> "DownloadRequest":
+        """Создание запроса исключительно для сохранения глав в кэш."""
+        if not isinstance(options, DownloadOptions):
+            raise TypeError(
+                f"Параметр options должен быть экземпляром DownloadOptions, получен {type(options).__name__}"
+            )
+        if not options.cache_chapters:
+            raise ValueError("В режиме только кэша опция cache_chapters должна быть включена (cache_chapters=True).")
+        return cls(
+            novel_info=novel_info,
+            chapters=chapters,
+            branch_id=str(branch_id) if branch_id is not None else None,
+            format_ids=(),
+            options=options,
+            save_dir=save_dir,
+            cache_only=True,
+            all_chapters=all_chapters,
+        )
+
+
 
 @dataclass(frozen=True)
 class DownloadResult:

@@ -64,6 +64,7 @@ class DownloadWorker(QThread):
         self.all_chapters = all_chapters
         self.is_cancelled = False
         self.has_errors = False
+        self.is_cache_only = False
         self.created_files: List[str] = []
 
     def cancel(self):
@@ -85,21 +86,31 @@ class DownloadWorker(QThread):
             chapters_list = normalize_chapter_selections(self.selected_chapters)
 
             download_options = settings.snapshot(**self.overrides)
-
-            request = DownloadRequest(
-                novel_info=self.novel_info,
-                chapters=chapters_list,
-                branch_id=None,
-                format_ids=tuple(self.selected_formats),
-                options=download_options,
-                save_dir=self.save_dir,
-                cache_only=False,
-                all_chapters=(
-                    self.all_chapters
-                    if self.all_chapters is not None
-                    else chapters_list
-                ),
+            all_chs = (
+                self.all_chapters
+                if self.all_chapters is not None
+                else chapters_list
             )
+
+            if self.selected_formats:
+                request = DownloadRequest.for_formats(
+                    novel_info=self.novel_info,
+                    chapters=chapters_list,
+                    format_ids=self.selected_formats,
+                    options=download_options,
+                    save_dir=self.save_dir,
+                    all_chapters=all_chs,
+                )
+            else:
+                request = DownloadRequest.for_cache(
+                    novel_info=self.novel_info,
+                    chapters=chapters_list,
+                    options=download_options,
+                    save_dir=self.save_dir,
+                    all_chapters=all_chs,
+                )
+
+            self.is_cache_only = request.cache_only
 
             service = DownloadService(
                 self.api,
@@ -219,8 +230,8 @@ class DownloadDialog(QDialog):
 
         layout.addWidget(chapters_group)
 
-        formats_group = QGroupBox("Создание файлов")
-        formats_layout = QVBoxLayout(formats_group)
+        self.formats_group = QGroupBox("Создание файлов")
+        formats_layout = QVBoxLayout(self.formats_group)
 
         self.formats_progress = QProgressBar()
         self.formats_progress.setTextVisible(True)
@@ -229,7 +240,10 @@ class DownloadDialog(QDialog):
         self.formats_progress.setValue(0)
         formats_layout.addWidget(self.formats_progress)
 
-        layout.addWidget(formats_group)
+        if not self.selected_formats:
+            self.formats_group.setVisible(False)
+
+        layout.addWidget(self.formats_group)
 
         log_group = QGroupBox("Лог операций")
         log_layout = QVBoxLayout(log_group)
@@ -336,6 +350,8 @@ class DownloadDialog(QDialog):
                     self.log_text.append(f"📁 Создан файл: {file_path}")
             else:
                 self.log_text.append("\n❌ Ни одного файла не было создано из-за ошибок.")
+        elif self.download_worker and self.download_worker.is_cache_only:
+            self.log_text.append("\n✅ Главы успешно сохранены в кэш!")
         else:
             if created_files:
                 self.open_folder_btn.setEnabled(True)
