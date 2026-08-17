@@ -54,15 +54,57 @@ def print_auth_invalid() -> None:
     print("⚠️ Сохранённый токен недействителен")
 
 
+def print_auth_server_unavailable() -> None:
+    """Печать сообщения о недоступности сервера авторизации."""
+    print("⚠️ Сервер авторизации временно недоступен.")
+
+
 def print_auth_declined() -> None:
     """Печать сообщения об отказе от авторизации."""
     print("ℹ️ Продолжаем без авторизации (часть контента может быть недоступна)")
+
+
+def print_auth_cancelled() -> None:
+    """Печать сообщения об отмене авторизации."""
+    print("ℹ️ Авторизация отменена.")
+
+
+def print_auth_failed(message: Optional[str] = None) -> None:
+    """Печать сообщения об ошибке авторизации."""
+    if message:
+        print(f"❌ Ошибка авторизации: {message}")
+    else:
+        print("❌ Ошибка авторизации")
 
 
 def prompt_auth_choice() -> bool:
     """Запрос у пользователя желания авторизоваться на сайте."""
     choice = input("🔑 Пройти авторизацию на сайте? (y/n): ").strip().lower()
     return choice in AFFIRMATIVE_ANSWERS
+
+
+def show_auth_instructions(challenge_url: str) -> None:
+    """Отображение инструкций для авторизации через консоль."""
+    print("\n" + "═" * 60)
+    print("🔐 АВТОРИЗАЦИЯ")
+    print("\nСпособ 1 (Токен напрямую - Рекомендуется):")
+    print("1. Зайдите на сайт https://ranobelib.me и авторизуйтесь.")
+    print("2. Откройте Инструменты разработчика (F12) -> вкладка Network (Сеть).")
+    print("3. Включите фильтр 'Fetch/XHR' и обновите страницу (F5).")
+    print("4. Кликните на любой успешный GET запрос (например, 'me' или 'count').")
+    print("5. В разделе Request Headers (Заголовки запроса) найдите 'Authorization: Bearer <ваш-токен>'.")
+    print("6. Скопируйте этот длинный токен (всё что идет после слова Bearer) и вставьте ниже.")
+    print("\nСпособ 2 (Перехват ссылки с кодом):")
+    print("1. Откройте Инструменты разработчика (F12) -> вкладка Network (Сеть).")
+    print("2. Включите 'Preserve log / Persist Logs' (Сохранять журнал / Непрерывные логи).")
+    print(f"3. Откройте ссылку:\n   {challenge_url}")
+    print("4. После авторизации найдите в списке запрос 'callback?code=' и скопируйте его URL.")
+    print("═" * 60 + "\n")
+
+
+def prompt_auth_credentials() -> str:
+    """Запрос у пользователя токена или ссылки с кодом."""
+    return input("🔗 Вставьте токен ИЛИ ссылку с кодом: ").strip()
 
 
 def show_settings(current_settings: Mapping[str, Any]) -> None:

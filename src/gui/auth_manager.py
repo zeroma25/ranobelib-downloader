@@ -3,8 +3,10 @@
 """
 
 import base64
-from typing import Any, Callable, Dict, Optional
-from urllib.parse import parse_qs, urlparse
+import logging
+import secrets
+from typing import Any, Callable, Dict, Mapping, Optional
+from urllib.parse import urlparse
 
 from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, QUrl
 from PyQt6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
@@ -18,7 +20,9 @@ except ImportError:
     QWebEnginePage = None
 
 from ..api import OperationCancelledError, RanobeLibAPI
-from ..auth import AuthRestoreStatus, RanobeLibAuth
+from ..auth import AuthRestoreStatus, OAuthCallback, RanobeLibAuth, normalize_direct_token, parse_oauth_callback
+
+logger = logging.getLogger(__name__)
 
 
 class TokenValidateWorker(QThread):
@@ -64,18 +68,44 @@ class AuthWorker(QThread):
 
     auth_finished = pyqtSignal(bool, str)
 
-    def __init__(self, auth: RanobeLibAuth, auth_data: Dict[str, str], parent=None):
+    def __init__(
+        self,
+        auth: RanobeLibAuth,
+        *,
+        direct_token: Optional[str] = None,
+        auth_details: Optional[Mapping[str, str]] = None,
+        callback: Optional[OAuthCallback] = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.auth = auth
-        self.auth_data = auth_data
+        self.direct_token = direct_token
+        self.auth_details = auth_details
+        self.callback = callback
+
+    @classmethod
+    def for_direct_token(cls, auth: RanobeLibAuth, token: str, parent=None) -> "AuthWorker":
+        return cls(auth=auth, direct_token=token, parent=parent)
+
+    @classmethod
+    def for_oauth_callback(
+        cls,
+        auth: RanobeLibAuth,
+        auth_details: Mapping[str, str],
+        callback: OAuthCallback,
+        parent=None,
+    ) -> "AuthWorker":
+        return cls(auth=auth, auth_details=auth_details, callback=callback, parent=parent)
 
     def run(self):
         """Запуск процесса авторизации"""
         try:
-            if "direct_token" in self.auth_data:
-                token = self.auth.login_with_direct_token(self.auth_data["direct_token"])
+            if self.direct_token is not None:
+                token = self.auth.login_with_direct_token(self.direct_token)
+            elif self.callback is not None and self.auth_details is not None:
+                token = self.auth.complete_oauth_callback(self.auth_details, self.callback)
             else:
-                token = self.auth.finish_authorization(self.auth_data)
+                token = None
 
             if token:
                 self.auth_finished.emit(True, "Авторизация успешна")
@@ -119,39 +149,66 @@ class SilentWebEnginePage(QWebEnginePage if QWebEnginePage else object):
 
 class WebAuthDialog(QDialog):
     """Диалог авторизации через встроенный браузер."""
-    
-    code_received = pyqtSignal(str)
-    
-    def __init__(self, challenge_url: str, redirect_uri: str, parent=None):
+
+    callback_received = pyqtSignal(object)
+
+    def __init__(
+        self,
+        challenge_url: str,
+        redirect_uri: str,
+        expected_state: Optional[str] = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Авторизация RanobeLIB")
         self.resize(650, 750)
         self.redirect_uri = redirect_uri
-        
+        self.expected_state = expected_state
+        expected = urlparse(redirect_uri)
+        self._expected_origin = (expected.scheme, expected.netloc.lower(), expected.path.rstrip("/"))
+
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(0, 0, 0, 0)
-        
+
         if QWebEngineView is not None:
             self.web_view = QWebEngineView(self)
             self.page = SilentWebEnginePage(self.web_view)
             self.web_view.setPage(self.page)
             self.layout.addWidget(self.web_view)
-            
+
             self.web_view.urlChanged.connect(self._on_url_changed)
             self.web_view.load(QUrl(challenge_url))
         else:
             self.layout.addWidget(QLabel("Библиотека PyQt6-WebEngine не установлена."))
-        
+
     def _on_url_changed(self, url: QUrl):
         """Отслеживает изменение URL для перехвата редиректа с кодом."""
         current_url = url.toString()
-        if current_url.startswith(self.redirect_uri):
-            parsed_url = urlparse(current_url)
-            query_params = parse_qs(parsed_url.query)
-            code = query_params.get("code", [None])[0]
-            if code:
-                self.code_received.emit(code)
-                self.accept()
+        parsed = urlparse(current_url)
+        if (parsed.scheme, parsed.netloc.lower(), parsed.path.rstrip("/")) != self._expected_origin:
+            return
+        callback = parse_oauth_callback(current_url)
+        if callback.error:
+            self.callback_received.emit(callback)
+            self.reject()
+            return
+
+        if callback.code:
+            if self.expected_state and (
+                not callback.state or not secrets.compare_digest(callback.state, self.expected_state)
+            ):
+                mismatch_callback = OAuthCallback(
+                    code=callback.code,
+                    state=callback.state,
+                    error="state_mismatch",
+                    error_description="Несовпадение OAuth state: возможна попытка подмены запроса",
+                )
+                self.callback_received.emit(mismatch_callback)
+                self.reject()
+                return
+
+            self.callback_received.emit(callback)
+            self.accept()
 
 
 class TokenInputDialog(QDialog):
@@ -204,10 +261,8 @@ class TokenInputDialog(QDialog):
 
     def _on_accept(self):
         """Обработка нажатия кнопки Войти."""
-        token = self.token_input.text().strip()
+        token = normalize_direct_token(self.token_input.text())
         if token:
-            if token.lower().startswith("bearer "):
-                token = token[7:].strip()
             self.token_received.emit(token)
             self.accept()
         else:
@@ -369,27 +424,43 @@ class AuthManager(QObject):
         self.status_message.emit("Открывается окно авторизации...", 0)
 
         auth_details = self.auth.generate_auth_details()
+        received_callback: Optional[OAuthCallback] = None
 
         try:
             if QWebEngineView is None:
                 raise ImportError("PyQt6-WebEngine is missing")
-                
-            dialog = WebAuthDialog(auth_details["url"], auth_details["redirect_uri"], self.parent_widget)
-            
-            def on_code_received(code: str):
-                auth_details["code"] = code
+
+            dialog = WebAuthDialog(
+                auth_details["url"],
+                auth_details["redirect_uri"],
+                expected_state=auth_details.get("state"),
+                parent=self.parent_widget,
+            )
+
+            def on_callback_received(callback: OAuthCallback):
+                nonlocal received_callback
+                received_callback = callback
+                if callback.error:
+                    self.status_message.emit(f"Ошибка авторизации: {callback.error}", 5000)
+                    QMessageBox.critical(
+                        self.parent_widget,
+                        "Ошибка авторизации",
+                        callback.error_description or callback.error,
+                    )
+                    return
+
                 self.status_message.emit("Код авторизации получен, обмен на токен...", 0)
-                self.auth_worker = AuthWorker(self.auth, auth_details)
+                self.auth_worker = AuthWorker.for_oauth_callback(self.auth, auth_details, callback)
                 self.auth_worker.auth_finished.connect(self._on_auth_finished)
                 self.auth_worker.start()
 
-            dialog.code_received.connect(on_code_received)
-            
-            if dialog.exec() != QDialog.DialogCode.Accepted and "code" not in auth_details:
+            dialog.callback_received.connect(on_callback_received)
+
+            if dialog.exec() != QDialog.DialogCode.Accepted and received_callback is None:
                 self.status_message.emit("Авторизация отменена пользователем", 3000)
         except ImportError as e:
             self.status_message.emit("Ошибка инициализации окна авторизации. Убедитесь, что установлен PyQt6-WebEngine.", 5000)
-            print(f"Ошибка импорта WebAuthDialog: {e}")
+            logger.error("Ошибка импорта WebAuthDialog: %s", e)
 
     def start_token_input_process(self):
         """Запуск процесса авторизации через прямой ввод токена."""
@@ -401,7 +472,7 @@ class AuthManager(QObject):
 
         def on_token_received(token: str):
             self.status_message.emit("Проверка токена...", 0)
-            self.auth_worker = AuthWorker(self.auth, {"direct_token": token})
+            self.auth_worker = AuthWorker.for_direct_token(self.auth, token)
             self.auth_worker.auth_finished.connect(self._on_auth_finished)
             self.auth_worker.start()
 
@@ -513,7 +584,7 @@ class AuthManager(QObject):
 
         def on_avatar_error(error_message: str):
             """Обработка ошибки загрузки аватара."""
-            print(f"Ошибка загрузки аватара: {error_message}")
+            logger.error("Ошибка загрузки аватара: %s", error_message)
             if isinstance(target_widget, QPushButton):
                 target_widget.setEnabled(True)
 

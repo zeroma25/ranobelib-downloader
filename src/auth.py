@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 import hashlib
 import json
+import logging
 import os
 import secrets
 from typing import Any, Dict, Mapping, Optional
@@ -19,6 +20,27 @@ import requests
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .settings import USER_DATA_DIR
+
+logger = logging.getLogger(__name__)
+
+
+class AuthError(Exception):
+    """Базовое исключение для ошибок аутентификации."""
+    pass
+
+
+class OAuthError(AuthError):
+    """Ошибка OAuth провайдера."""
+
+    def __init__(self, error: str, description: Optional[str] = None):
+        self.error = error
+        self.description = description
+        super().__init__(f"{error}: {description}" if description else error)
+
+
+class OAuthStateMismatchError(AuthError):
+    """Несовпадение параметра OAuth state (возможная CSRF атака)."""
+    pass
 
 
 class TokenRefreshStatus(str, Enum):
@@ -54,6 +76,68 @@ class AuthRestoreResult:
         return self.status == AuthRestoreStatus.AUTHENTICATED
 
 
+@dataclass(frozen=True)
+class OAuthCallback:
+    """Результат разбора OAuth callback."""
+
+    code: Optional[str] = None
+    state: Optional[str] = None
+    error: Optional[str] = None
+    error_description: Optional[str] = None
+
+
+def normalize_direct_token(token: str) -> str:
+    """Удаление префикса Bearer и лишних пробелов из токена."""
+    if not isinstance(token, str):
+        raise TypeError(f"Токен должен быть строкой, получено: {type(token).__name__}")
+    cleaned = token.strip()
+    if not cleaned:
+        return ""
+    if cleaned.lower().startswith("bearer"):
+        remainder = cleaned[6:]
+        if not remainder or remainder[0].isspace():
+            return remainder.lstrip()
+    return cleaned
+
+
+def parse_oauth_callback(value: str) -> OAuthCallback:
+    """Разбор OAuth callback из URL, query-строки или сырого кода."""
+    if not isinstance(value, str):
+        return OAuthCallback()
+    raw = value.strip()
+    if not raw:
+        return OAuthCallback()
+
+    if "?" in raw or "&" in raw or "=" in raw or "://" in raw or raw.startswith("/"):
+        try:
+            parsed_url = urlparse(raw)
+            query = parsed_url.query
+            if not query and ("=" in raw or "&" in raw):
+                query = raw.lstrip("?")
+            params = parse_qs(query)
+            code = params.get("code", [None])[0]
+            state = params.get("state", [None])[0]
+            error = params.get("error", [None])[0]
+            error_desc = params.get("error_description", [None])[0]
+            return OAuthCallback(
+                code=code,
+                state=state,
+                error=error,
+                error_description=error_desc,
+            )
+        except Exception:
+            return OAuthCallback()
+
+    if " " in raw or "/" in raw:
+        return OAuthCallback()
+    return OAuthCallback(code=raw)
+
+
+def extract_oauth_code(value: str) -> Optional[str]:
+    """Извлечение кода авторизации (convenience-обёртка над parse_oauth_callback)."""
+    return parse_oauth_callback(value).code
+
+
 class RanobeLibAuth:
     """Класс для работы с аутентификацией в API RanobeLIB"""
 
@@ -82,11 +166,39 @@ class RanobeLibAuth:
             "url": challenge_url,
             "secret": secret,
             "redirect_uri": redirect_uri,
-            "state": state
+            "state": state,
         }
 
-    def finish_authorization(self, auth_data: Dict[str, str]) -> Optional[str]:
-        """Завершает процесс авторизации, обменивая код на токен."""
+    def complete_oauth_callback(
+        self,
+        auth_details: Mapping[str, str],
+        callback: OAuthCallback,
+    ) -> Optional[str]:
+        """Завершает OAuth авторизацию с валидацией OAuthCallback и state."""
+        if callback.error:
+            raise OAuthError(callback.error, callback.error_description)
+
+        code = callback.code
+        secret = auth_details.get("secret")
+        redirect_uri = auth_details.get("redirect_uri")
+        expected_state = auth_details.get("state")
+
+        if not all([code, secret, redirect_uri]):
+            raise ValueError("Отсутствуют необходимые данные для завершения авторизации.")
+
+        if not expected_state or not callback.state or not secrets.compare_digest(callback.state, expected_state):
+            raise OAuthStateMismatchError("Несовпадение OAuth state: возможна попытка подмены запроса.")
+
+        token_data = self._exchange_code_for_token(code, secret, redirect_uri)  # type: ignore
+        if token_data and "access_token" in token_data:
+            self.api.set_token(token_data["access_token"])
+            self.save_token(token_data)
+            logger.info("Успешно получен access_token по OAuth callback")
+            return token_data["access_token"]
+        return None
+
+    def finish_authorization(self, auth_data: Mapping[str, str]) -> Optional[str]:
+        """Завершает процесс авторизации, обменивая код на токен (без проверки state)."""
         code = auth_data.get("code")
         secret = auth_data.get("secret")
         redirect_uri = auth_data.get("redirect_uri")
@@ -98,81 +210,27 @@ class RanobeLibAuth:
         if token_data and "access_token" in token_data:
             self.api.set_token(token_data["access_token"])
             self.save_token(token_data)
-            print("✅ Токен успешно получен")
+            logger.info("Успешно получен access_token")
             return token_data["access_token"]
         else:
-            print("⚠️ Ответ не содержит access_token")
+            logger.warning("Ответ сервера авторизации не содержит access_token")
             return None
 
     def login_with_direct_token(self, token: str) -> Optional[str]:
         """Прямая авторизация по готовому токену."""
-        self.api.set_token(token)
+        normalized = normalize_direct_token(token)
+        if not normalized:
+            return None
+
+        self.api.set_token(normalized)
         if self.validate_token():
-            self.save_token({"access_token": token})
-            print("✅ Токен успешно сохранён")
-            return token
+            self.save_token({"access_token": normalized})
+            logger.info("Прямой токен успешно валидирован и сохранён")
+            return normalized
         else:
-            print("⚠️ Введенный токен недействителен")
+            logger.warning("Введенный прямой токен недействителен")
             self.api.clear_token()
             return None
-
-    def get_auth_code_via_cli(self) -> Optional[Dict[str, str]]:
-        """Получение кода авторизации через консоль (копирование ссылки)."""
-        auth_details = self.generate_auth_details()
-        challenge_url = auth_details["url"]
-        
-        print("\n" + "═" * 60)
-        print("🔐 АВТОРИЗАЦИЯ")
-        print("\nСпособ 1 (Токен напрямую - Рекомендуется):")
-        print("1. Зайдите на сайт https://ranobelib.me и авторизуйтесь.")
-        print("2. Откройте Инструменты разработчика (F12) -> вкладка Network (Сеть).")
-        print("3. Включите фильтр 'Fetch/XHR' и обновите страницу (F5).")
-        print("4. Кликните на любой успешный GET запрос (например, 'me' или 'count').")
-        print("5. В разделе Request Headers (Заголовки запроса) найдите 'Authorization: Bearer <ваш-токен>'.")
-        print("6. Скопируйте этот длинный токен (всё что идет после слова Bearer) и вставьте ниже.")
-        
-        print("\nСпособ 2 (Перехват ссылки с кодом):")
-        print("1. Откройте Инструменты разработчика (F12) -> вкладка Network (Сеть).")
-        print("2. Включите 'Preserve log / Persist Logs' (Сохранять журнал / Непрерывные логи).")
-        print(f"3. Откройте ссылку:\n   {challenge_url}")
-        print("4. После авторизации найдите в списке запрос 'callback?code=' и скопируйте его URL.")
-        print("═" * 60 + "\n")
-
-        user_input = input("🔗 Вставьте токен ИЛИ ссылку с кодом: ").strip()
-        if not user_input:
-            print("ℹ️ Авторизация отменена.")
-            return None
-
-        if user_input.lower().startswith("bearer "):
-            user_input = user_input[7:].strip()
-
-        if "://" not in user_input and "code=" not in user_input and len(user_input) > 40:
-            return {"direct_token": user_input}
-
-        code = user_input
-        if "code=" in user_input:
-            try:
-                parsed_url = urlparse(user_input)
-                query_params = parse_qs(parsed_url.query)
-                extracted_code = query_params.get("code", [None])[0]
-                if extracted_code:
-                    code = extracted_code
-            except Exception:
-                pass
-        
-        auth_details["code"] = code
-        return auth_details
-
-    def authorize_with_cli(self) -> Optional[str]:
-        """Консольный процесс авторизации."""
-        auth_data = self.get_auth_code_via_cli()
-        if not auth_data:
-            return None
-            
-        if "direct_token" in auth_data:
-            return self.login_with_direct_token(auth_data["direct_token"])
-
-        return self.finish_authorization(auth_data)
 
     def _keyring_chunk_count(self) -> int:
         """Получение количества сохраненных чанков из keyring."""
@@ -190,12 +248,12 @@ class RanobeLibAuth:
                 token_json = json.dumps(token_data)
                 chunk_size = 1000
                 chunks = [token_json[i:i + chunk_size] for i in range(0, len(token_json), chunk_size)]
-                
+
                 old_count = self._keyring_chunk_count()
 
                 for i, chunk in enumerate(chunks):
                     keyring.set_password(self.keyring_service, f"{self.keyring_username}_{i}", chunk)
-                
+
                 keyring.set_password(self.keyring_service, f"{self.keyring_username}_count", str(len(chunks)))
 
                 saved_to_keyring = True
@@ -206,7 +264,7 @@ class RanobeLibAuth:
                     except Exception:
                         pass
             except Exception as e:
-                print(f"⚠️ Не удалось сохранить токен в keyring (используем фолбэк): {e}")
+                logger.warning("Не удалось сохранить токен в keyring (будет использован фолбэк): %s", e)
 
         if not saved_to_keyring:
             try:
@@ -215,12 +273,12 @@ class RanobeLibAuth:
                 with open(self.fallback_token_path, "wb") as f:
                     f.write(encrypted_data)
             except Exception as e:
-                print(f"⚠️ Фолбэк также не удался. Не удалось сохранить токен в зашифрованный файл: {e}")
+                logger.error("Не удалось сохранить токен в зашифрованный файл: %s", e)
 
     def logout(self) -> None:
         """Выход из системы: удаление токена из всех хранилищ."""
         self.api.clear_token()
-        
+
         try:
             try:
                 keyring.delete_password(self.keyring_service, self.keyring_username)
@@ -237,22 +295,22 @@ class RanobeLibAuth:
                 keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
             except keyring.errors.PasswordDeleteError:
                 pass
-            print("🗑️ Токен удален из keyring (если был).")
+            logger.info("Токен удален из keyring")
         except Exception as e:
-            print(f"⚠️ Ошибка при удалении токена из keyring: {e}")
+            logger.warning("Ошибка при удалении токена из keyring: %s", e)
 
         for path in [self.fallback_token_path, self.legacy_token_path]:
             if os.path.exists(path):
                 try:
                     os.remove(path)
-                    print(f"🗑️ Файл токена ({os.path.basename(path)}) удален.")
+                    logger.info("Файл токена удален: %s", os.path.basename(path))
                 except OSError as e:
-                    print(f"⚠️ Не удалось удалить файл токена {os.path.basename(path)}: {e}")
+                    logger.warning("Не удалось удалить файл токена %s: %s", os.path.basename(path), e)
 
     def load_token(self) -> Optional[Dict[str, Any]]:
         """Загрузка данных аутентификации (keyring -> фолбэк-файл)."""
         token_data = None
-        
+
         try:
             count = self._keyring_chunk_count()
             if count > 0:
@@ -263,19 +321,19 @@ class RanobeLibAuth:
                     if chunk is not None:
                         token_json += chunk
                         chunks_read += 1
-                
+
                 if chunks_read == count and token_json:
                     try:
                         token_data = json.loads(token_json)
                     except json.JSONDecodeError:
-                        print("⚠️ Данные токена в keyring повреждены (ошибка JSON).")
+                        logger.warning("Данные токена в keyring повреждены (ошибка JSON)")
                         token_data = None
                 else:
-                    print(f"⚠️ Прочитано {chunks_read} чанков из {count}. Токен повреждён.")
+                    logger.warning("Прочитано %s чанков из %s. Токен повреждён.", chunks_read, count)
                     token_data = None
-                    
+
                 if token_data is None:
-                    print("🧹 Очистка поврежденных данных из keyring...")
+                    logger.info("Очистка поврежденных данных из keyring")
                     for i in range(count + 10):
                         try:
                             keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
@@ -286,7 +344,7 @@ class RanobeLibAuth:
                     except keyring.errors.PasswordDeleteError:
                         pass
         except Exception as e:
-            print(f"⚠️ Ошибка доступа к keyring при загрузке: {e}")
+            logger.warning("Ошибка доступа к keyring при загрузке: %s", e)
 
         if not token_data:
             if os.path.exists(self.fallback_token_path):
@@ -297,22 +355,22 @@ class RanobeLibAuth:
                     decrypted_data = fernet.decrypt(encrypted_data)
                     token_data = json.loads(decrypted_data.decode("utf-8"))
                 except Exception as e:
-                    print(f"⚠️ Не удалось расшифровать токен из файла: {e}")
+                    logger.warning("Не удалось расшифровать токен из файла: %s", e)
 
             if not token_data and os.path.exists(self.legacy_token_path):
                 try:
                     with open(self.legacy_token_path, "r", encoding="utf-8") as f:
                         token_data = json.load(f)
-                        
+
                     if token_data:
                         try:
                             self.save_token(token_data)
                             os.remove(self.legacy_token_path)
-                            print("✅ Токен успешно мигрирован и старый файл удален.")
+                            logger.info("Токен успешно мигрирован из старого файла")
                         except Exception as e:
-                            print(f"⚠️ Миграция не удалась: {e}")
+                            logger.warning("Миграция устаревшего файла токена не удалась: %s", e)
                 except (OSError, json.JSONDecodeError) as e:
-                    print(f"⚠️ Не удалось загрузить токен из старого файла: {e}")
+                    logger.warning("Не удалось загрузить токен из старого файла: %s", e)
 
         return token_data
 
@@ -334,7 +392,7 @@ class RanobeLibAuth:
 
         refresh_token_str = token_data["refresh_token"]
 
-        print("🔄 Обновление токена...")
+        logger.info("Запрос на обновление access-токена через refresh-токен")
         token_url = "https://api.cdnlibs.org/api/auth/oauth/token"
         payload = {
             "grant_type": "refresh_token",
@@ -353,24 +411,25 @@ class RanobeLibAuth:
                 session.auth = old_auth
 
             if response.status_code in (400, 401, 403):
-                print("⚠️ Refresh-токен недействителен. Требуется повторная авторизация.")
+                logger.warning("Refresh-токен недействителен (HTTP %s)", response.status_code)
                 return TokenRefreshStatus.INVALID_CREDENTIALS
 
             if response.status_code in (408, 429) or response.status_code >= 500:
+                logger.warning("Сервер авторизации временно недоступен (HTTP %s)", response.status_code)
                 return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
 
             response.raise_for_status()
             new_token_data = response.json()
 
             if "access_token" in new_token_data:
-                print("✅ Токен успешно обновлён")
+                logger.info("Access-токен успешно обновлён")
                 if not self.api.set_token(new_token_data["access_token"], expected_epoch=expected_epoch):
-                    print("⚠️ Токен отклонен: состояние авторизации изменилось (вероятно выход из аккаунта).")
+                    logger.warning("Токен отклонен: состояние авторизации изменилось во время обновления")
                     return TokenRefreshStatus.AUTH_STATE_CHANGED
                 self.save_token(new_token_data)
                 return TokenRefreshStatus.SUCCESS
             else:
-                print("⚠️ Ответ при обновлении токена не содержит access_token")
+                logger.warning("Ответ сервера не содержит access_token")
                 return TokenRefreshStatus.INVALID_CREDENTIALS
         except OperationCancelledError:
             raise
@@ -380,10 +439,10 @@ class RanobeLibAuth:
                 return TokenRefreshStatus.INVALID_CREDENTIALS
             return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
         except requests.exceptions.RequestException as e:
-            print(f"⚠️ Не удалось обновить токен: {e}")
+            logger.warning("Сетевая ошибка при обновлении токена: %s", e)
             return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
         except Exception as e:
-            print(f"⚠️ Ошибка при обновлении токена: {e}")
+            logger.warning("Ошибка при обновлении токена: %s", e)
             return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
 
     def validate_token(self) -> Optional[Dict[str, Any]]:
@@ -509,7 +568,7 @@ class RanobeLibAuth:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
-            print(f"⚠️ Не удалось получить токен: {e}")
+            logger.warning("Не удалось получить токен по коду: %s", e)
             return None
 
     def _get_fernet(self) -> Fernet:
@@ -518,14 +577,14 @@ class RanobeLibAuth:
             return Fernet(self._ephemeral_fernet_key)
 
         secret_path = os.path.join(USER_DATA_DIR, ".auth_key")
-        
+
         if not os.path.exists(secret_path):
             key = Fernet.generate_key()
             try:
                 fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with open(fd, "wb") as f:
                     f.write(key)
-                
+
                 if os.name == "nt":
                     try:
                         import ctypes
@@ -534,7 +593,7 @@ class RanobeLibAuth:
                     except Exception:
                         pass
             except OSError as e:
-                print(f"⚠️ Не удалось создать файл секрета: {e}")
+                logger.warning("Не удалось создать файл секрета: %s", e)
                 self._ephemeral_fernet_key = key
                 return Fernet(key)
         else:
@@ -542,8 +601,8 @@ class RanobeLibAuth:
                 with open(secret_path, "rb") as f:
                     key = f.read().strip()
             except OSError as e:
-                print(f"⚠️ Не удалось прочитать файл секрета: {e}")
+                logger.warning("Не удалось прочитать файл секрета: %s", e)
                 key = Fernet.generate_key()
                 self._ephemeral_fernet_key = key
-                
-        return Fernet(key) 
+
+        return Fernet(key)
