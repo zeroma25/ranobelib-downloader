@@ -99,13 +99,11 @@ class TranslationFilterWidget(QWidget):
             if not current_set:
                 continue
 
-            merged_with = None
             to_remove = []
             for cluster in clusters:
                 if cluster & current_set:
                     current_set |= cluster
                     to_remove.append(cluster)
-                    merged_with = cluster
             for r in to_remove:
                 clusters.remove(r)
             clusters.append(current_set)
@@ -164,6 +162,7 @@ class TranslationFilterWidget(QWidget):
                 branch_info["team_widgets"].append(
                     {
                         "container": team_container,
+                        "checkbox": team_checkbox,
                         "prefix_label": prefix_label,
                         "name_label": team_name_label,
                         "original_stylesheet": original_stylesheet,
@@ -187,25 +186,13 @@ class TranslationFilterWidget(QWidget):
     def get_selected_team_groups(self) -> Set[Tuple[str, ...]]:
         """Возвращает множество выбранных групп-команд (в виде кортежей)."""
         selected_groups = set()
-        for i in range(self.branches_layout.count()):
-            layout_item = self.branches_layout.itemAt(i)
-            if layout_item is None:
-                continue
-
-            widget = layout_item.widget()
-            if widget is None:
-                continue
-
-            checkbox = None
-            if isinstance(widget, QCheckBox):
-                pass
-            else:
-                checkbox = widget.findChild(QCheckBox)
-
-            if checkbox and checkbox.isChecked():
-                group = checkbox.property("team_group")
-                if group:
-                    selected_groups.add(group)
+        for branch_info in self.branches.values():
+            for team_item in branch_info.get("team_widgets", []):
+                checkbox = team_item.get("checkbox")
+                if checkbox and checkbox.isChecked():
+                    group = checkbox.property("team_group")
+                    if group:
+                        selected_groups.add(group)
         return selected_groups
 
     def get_team_colors(self) -> Dict[str, str]:
@@ -215,17 +202,13 @@ class TranslationFilterWidget(QWidget):
     def get_focus_chain(self) -> List[QWidget]:
         """Возвращает виджеты (в фокус-цепочке) в порядке их визуального расположения."""
         chain: List[QWidget] = []
-        for i in range(self.branches_layout.count()):
-            layout_item = self.branches_layout.itemAt(i)
-            if layout_item is None:
-                continue
-            widget = layout_item.widget()
-            if widget is None:
-                continue
-            if isinstance(widget, QCheckBox):
-                chain.append(widget)
-            else:
-                checkbox = widget.findChild(QCheckBox)
+        sorted_branches = sorted(self.branches.items(), key=lambda item: branch_sort_key(item[0]))
+        for _branch_id, branch_info in sorted_branches:
+            branch_checkbox = branch_info.get("checkbox")
+            if branch_checkbox:
+                chain.append(branch_checkbox)
+            for team_item in branch_info.get("team_widgets", []):
+                checkbox = team_item.get("checkbox")
                 if checkbox:
                     chain.append(checkbox)
         return chain
