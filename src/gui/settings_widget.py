@@ -3,7 +3,6 @@
 """
 
 import base64
-import os
 from typing import Any, Dict, List
 
 from PyQt6.QtCore import pyqtSignal, QTimer
@@ -23,7 +22,7 @@ from PyQt6.QtWidgets import (
 
 from ..cache import ChapterCache
 from ..creators import CREATORS
-from ..settings import settings
+from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 
 
 class SettingsWidget(QWidget):
@@ -207,8 +206,6 @@ class SettingsWidget(QWidget):
         for checkbox in self.format_checkboxes.values():
             checkbox.stateChanged.connect(self._save_formats)
 
-        self.path_edit.textChanged.connect(lambda text: self._save_option("save_directory", text))
-
     def _save_option(self, key: str, value: Any):
         """Сохранение отдельной настройки"""
         if self._loading:
@@ -233,14 +230,22 @@ class SettingsWidget(QWidget):
         self._commit_settings()
 
     def _commit_settings(self):
-        """Фактическая запись накопленных изменений на диск"""
+        """Фактическая запись накопленных изменений на диск."""
         if self._pending_updates:
             if settings.save():
                 self._pending_updates.clear()
                 self.settings_changed.emit()
 
+    def _apply_save_directory(self, directory: str) -> SaveDirectoryResult:
+        """Проверяет и применяет каталог для сохранения."""
+        result = prepare_save_directory(directory)
+        if result.ok and result.path is not None:
+            self.path_edit.setText(result.path)
+            self._save_option("save_directory", result.path)
+        return result
+
     def _browse_directory(self):
-        """Открытие диалога выбора каталога"""
+        """Открытие диалога выбора каталога."""
         dir_path = QFileDialog.getExistingDirectory(
             self,
             "Выберите каталог для сохранения",
@@ -248,8 +253,18 @@ class SettingsWidget(QWidget):
             QFileDialog.Option.ShowDirsOnly,
         )
 
-        if dir_path:
-            self.path_edit.setText(os.path.abspath(dir_path))
+        if not dir_path:
+            return
+
+        result = self._apply_save_directory(dir_path)
+        if not result.ok:
+            from PyQt6.QtWidgets import QMessageBox
+
+            QMessageBox.warning(
+                self,
+                "Ошибка каталога",
+                result.error or "Неизвестная ошибка.",
+            )
 
     def _show_clear_cache_menu(self):
         from PyQt6.QtWidgets import QMenu
@@ -320,9 +335,9 @@ class SettingsWidget(QWidget):
         """Возвращает выбранный каталог для сохранения"""
         return self.path_edit.text()
 
-    def set_save_directory(self, directory: str):
-        """Устанавливает каталог для сохранения"""
-        self.path_edit.setText(os.path.normpath(directory))
+    def set_save_directory(self, directory: str) -> bool:
+        """Устанавливает каталог для сохранения и планирует сохранение настройки."""
+        return self._apply_save_directory(directory).ok
 
     def get_options(self) -> Dict[str, bool]:
         """Возвращает словарь с настройками опций"""

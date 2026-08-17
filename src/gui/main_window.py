@@ -485,10 +485,13 @@ class MainWindow(QMainWindow):
 
         save_dir = settings_widget.get_save_directory()
         if not save_dir:
-            save_dir = QFileDialog.getExistingDirectory(self, "Выберите каталог для сохранения")
-            if not save_dir:
+            selected_dir = QFileDialog.getExistingDirectory(self, "Выберите каталог для сохранения")
+            if not selected_dir:
                 return
-            settings_widget.set_save_directory(save_dir)
+            if not settings_widget.set_save_directory(selected_dir):
+                show_error_message(self, "Ошибка", "Не удалось подготовить выбранный каталог для сохранения")
+                return
+            save_dir = settings_widget.get_save_directory()
 
         options = settings_widget.get_options()
 

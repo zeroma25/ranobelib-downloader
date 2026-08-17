@@ -18,6 +18,64 @@ os.makedirs(USER_DATA_DIR, exist_ok=True)
 _MISSING = object()
 
 
+@dataclass(frozen=True)
+class SaveDirectoryResult:
+    """Неизменяемый результат подготовки каталога сохранения."""
+
+    ok: bool
+    path: Optional[str] = None
+    error: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.ok, bool):
+            raise ValueError("Поле ok должно быть типа bool.")
+        if self.ok:
+            if not isinstance(self.path, str) or not self.path.strip():
+                raise ValueError("При ok=True обязателен непустой path.")
+            if self.error is not None:
+                raise ValueError("При ok=True error должен отсутствовать (None).")
+        else:
+            if not isinstance(self.error, str) or not self.error.strip():
+                raise ValueError("При ok=False обязателен непустой error.")
+            if self.path is not None:
+                raise ValueError("При ok=False path должен отсутствовать (None).")
+
+
+def prepare_save_directory(path: str) -> "SaveDirectoryResult":
+    """Проверяет и создаёт каталог для сохранения."""
+    stripped = path.strip() if path else ""
+    if not stripped:
+        return SaveDirectoryResult(ok=False, error="Путь не может быть пустым.")
+
+    expanded = os.path.expanduser(stripped)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(APP_ROOT, expanded)
+    normalized = os.path.normpath(expanded)
+
+    if os.path.exists(normalized) and not os.path.isdir(normalized):
+        return SaveDirectoryResult(
+            ok=False,
+            error=f"'{normalized}' является файлом, а не каталогом.",
+        )
+
+    try:
+        os.makedirs(normalized, exist_ok=True)
+    except OSError as exc:
+        return SaveDirectoryResult(
+            ok=False,
+            error=f"Не удалось создать каталог: {exc}",
+        )
+
+    if not os.path.isdir(normalized):
+        return SaveDirectoryResult(
+            ok=False,
+            error=f"Каталог не был создан: '{normalized}'.",
+        )
+
+    return SaveDirectoryResult(ok=True, path=normalized)
+
+
+
 class Settings:
     """Класс для управления настройками приложения"""
 
@@ -92,9 +150,8 @@ class Settings:
         return value
 
     def set(self, key: str, value: Any) -> bool:
-        """Установка значения настройки"""
-        self.update(key, value)
-        return self.save()
+        """Установка значения настройки."""
+        return self.set_many({key: value})
 
     def update(self, key: str, value: Any) -> None:
         """Обновление настройки в памяти без записи на диск."""
@@ -112,9 +169,13 @@ class Settings:
         self._settings[key] = value
 
     def set_many(self, values: Dict[str, Any]) -> bool:
-        """Пакетное обновление настроек — одна запись на диск."""
+        """Пакетное обновление настроек — одна атомарная запись на диск."""
+        snapshot = dict(self._settings)
         self.update_many(values)
-        return self.save()
+        if self.save():
+            return True
+        self._settings = snapshot
+        return False
 
     def update_many(self, values: Dict[str, Any]) -> None:
         """Пакетное обновление настроек в памяти без записи на диск."""

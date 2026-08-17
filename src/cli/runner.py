@@ -2,7 +2,6 @@
 Оркестратор CLI сценария (Runner).
 """
 
-import os
 import signal
 from typing import Any
 
@@ -23,7 +22,7 @@ from ..novel_service import (
     format_novel_title,
 )
 from ..parser import RanobeLibParser
-from ..settings import settings
+from ..settings import settings, prepare_save_directory
 from . import ui
 from .auth_flow import handle_authentication
 from .event_sink import CLIEventSink
@@ -32,9 +31,6 @@ from .models import OutputMode, SettingsChanges
 
 def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> None:
     """Применение собранных изменений настроек и обработка побочных эффектов."""
-    for key, value in changes.bool_settings.items():
-        settings.set(key, value)
-
     if changes.clear_cache:
         try:
             cache.clear_all_cache()
@@ -42,19 +38,24 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
         except Exception as e:
             ui.print_error(f"Не удалось очистить кэш: {e}")
 
-    if changes.save_directory is not None:
-        new_dir = changes.save_directory
-        if os.path.isfile(new_dir):
-            ui.print_error(f"'{new_dir}' является файлом, а не каталогом.")
-        else:
-            try:
-                os.makedirs(new_dir, exist_ok=True)
-                settings.set("save_directory", os.path.abspath(new_dir))
-                ui.print_status(f"✅ Каталог для сохранения: {os.path.abspath(new_dir)}")
-            except Exception as e:
-                ui.print_error(f"Не удалось создать каталог: {e}")
+    values = dict(changes.bool_settings)
 
-    ui.print_status("✅ Настройки сохранены")
+    if changes.save_directory is not None:
+        dir_result = prepare_save_directory(changes.save_directory)
+        if not dir_result.ok:
+            ui.print_error(dir_result.error or "Неизвестная ошибка каталога.")
+            return
+        values["save_directory"] = dir_result.path
+
+    if not values:
+        return
+
+    if settings.set_many(values):
+        if "save_directory" in values:
+            ui.print_status(f"✅ Каталог для сохранения: {values['save_directory']}")
+        ui.print_status("✅ Настройки сохранены")
+    else:
+        ui.print_error("Не удалось записать настройки на диск.")
 
 
 def _print_download_summary(result: DownloadResult) -> None:
