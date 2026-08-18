@@ -249,6 +249,10 @@ class RanobeLibAPI:
         """Установка флага отмены для ожидающих запросов."""
         self.cancellation_event.set()
 
+    def reset_cancellation(self) -> None:
+        """Сброс флага отмены для новых запросов."""
+        self.cancellation_event.clear()
+
     def set_token_refresh_callback(self, callback: Callable[[int], bool]):
         """Установка функции-обработчика для обновления токена."""
         self.token_refresh_callback = callback

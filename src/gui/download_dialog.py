@@ -253,7 +253,7 @@ class DownloadDialog(QDialog):
     def _start_download(self):
         """Запуск рабочего потока скачивания"""
         self.image_handler.reset()
-        self.api.cancellation_event.clear()
+        self.api.reset_cancellation()
 
         self.download_worker = DownloadWorker(
             self.novel_info,

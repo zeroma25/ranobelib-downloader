@@ -340,6 +340,7 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
             return
 
+        self.api.reset_cancellation()
         is_authenticated = self.auth_manager.is_authenticated()
         self.novel_info_worker = NovelInfoWorker(
             self.api, self.parser, slug, is_authenticated, self._cover_thumb_cache
