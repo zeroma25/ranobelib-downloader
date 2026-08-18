@@ -357,8 +357,10 @@ class ImageHandler:
                 is_api_host = False
 
             req_id = None
+            limiter = None
             if is_trusted_host:
-                req_id = self.api.rate_limiter.acquire(self.api.cancellation_event)
+                limiter = self.api.rate_limiter if is_api_host else self.api.image_limiter
+                req_id = limiter.acquire(self.api.cancellation_event)
 
             if self.api.cancellation_event.is_set():
                 raise OperationCancelledError
@@ -367,8 +369,8 @@ class ImageHandler:
                 full_url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True
             )
             try:
-                if req_id is not None and is_api_host:
-                    self.api.rate_limiter.observe(response, req_id)
+                if req_id is not None and limiter is not None:
+                    limiter.observe(response, req_id)
                 response.raise_for_status()
 
                 declared = response.headers.get("Content-Length")

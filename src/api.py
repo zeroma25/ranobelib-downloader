@@ -7,6 +7,7 @@ import random
 import threading
 import time
 from collections import deque
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Deque, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_REQUESTS_LIMIT = 100
 REQUESTS_PERIOD = 60
 REQUEST_TIMEOUT = 10
+IMAGE_REQUESTS_LIMIT = 400
 
 
 class DomainRestrictedAuth(AuthBase):
@@ -38,15 +40,60 @@ class OperationCancelledError(Exception):
     """Исключение, выбрасываемое при отмене операции."""
 
 
+class SharedBackpressure:
+    """Общий deadline паузы после сигнала перегрузки от любого хоста."""
+
+    def __init__(self, default_pause: float = REQUESTS_PERIOD):
+        self._default_pause = default_pause
+        self._blocked_until = 0.0
+        self._lock = threading.Lock()
+
+    def blocked_for(self) -> float:
+        with self._lock:
+            return max(0.0, self._blocked_until - time.monotonic())
+
+    def wait_for(self, cancel: threading.Event) -> None:
+        while True:
+            delay = self.blocked_for()
+            if delay <= 0:
+                return
+            if cancel.wait(min(delay, 0.5)):
+                raise OperationCancelledError("Операция отменена")
+
+    def observe(self, response: requests.Response) -> None:
+        raw = response.headers.get("Retry-After", "")
+        if response.status_code != 429 and not (response.status_code == 503 and raw):
+            return
+        try:
+            pause = max(0.0, float(raw))
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(raw).timestamp()
+                pause = max(0.0, retry_at - time.time())
+            except (TypeError, ValueError, OverflowError):
+                pause = self._default_pause
+        with self._lock:
+            self._blocked_until = max(self._blocked_until, time.monotonic() + pause)
+
+
 class RateLimiter:
     """Локальный Token Bucket для контроля частоты запросов."""
 
-    def __init__(self, limit: int = 100, period: float = 60.0):
+    def __init__(
+        self,
+        limit: int = 100,
+        period: float = 60.0,
+        *,
+        name: str = "rate",
+        guard: Optional[SharedBackpressure] = None,
+    ):
+        self.name = name
         self._limit = limit
         self._period = period
         self._timestamps: Deque[float] = deque()
         self._lock = threading.Lock()
         self._retry_after_until = 0.0
+        self._guard = guard
         
         self._last_remaining = limit
         self._req_counter = 0
@@ -58,7 +105,10 @@ class RateLimiter:
         while True:
             with self._lock:
                 now = time.monotonic()
-                if now < self._retry_after_until:
+                shared_wait = self._guard.blocked_for() if self._guard else 0.0
+                if shared_wait > 0:
+                    wait = shared_wait
+                elif now < self._retry_after_until:
                     wait = self._retry_after_until - now
                 else:
                     while self._timestamps and now - self._timestamps[0] >= self._period:
@@ -72,18 +122,24 @@ class RateLimiter:
             if cancel.wait(timeout=min(wait, 0.5)):
                 raise OperationCancelledError("Операция отменена")
 
+    def blocked_for(self) -> float:
+        """Возвращает оставшуюся паузу этого бакета с учетом общего guard."""
+        with self._lock:
+            local = max(0.0, self._retry_after_until - time.monotonic())
+        shared = self._guard.blocked_for() if self._guard else 0.0
+        return max(local, shared)
+
     def observe(self, response: requests.Response, req_id: int) -> None:
         """Синхронизация состояния Token Bucket с заголовками ответа сервера."""
+        if self._guard:
+            self._guard.observe(response)
         with self._lock:
             if response.status_code == 429:
                 retry_after = response.headers.get("Retry-After", "")
                 if retry_after.replace(".", "", 1).isdigit():
                     self._retry_after_until = time.monotonic() + float(retry_after)
                 else:
-                    deficit = self._limit - len(self._timestamps)
-                    now = time.monotonic()
-                    for _ in range(max(0, deficit)):
-                        self._timestamps.append(now)
+                    self._retry_after_until = max(self._retry_after_until, time.monotonic() + self._period)
                 return
 
             if req_id < self._last_reset_req_id:
@@ -134,7 +190,13 @@ class RanobeLibAPI:
         self._last_failed_refresh_generation = -1
 
         self.cancellation_event = threading.Event()
-        self.rate_limiter = RateLimiter(DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD)
+        self.backpressure = SharedBackpressure(REQUESTS_PERIOD)
+        self.rate_limiter = RateLimiter(
+            DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD, name="api", guard=self.backpressure
+        )
+        self.image_limiter = RateLimiter(
+            IMAGE_REQUESTS_LIMIT, REQUESTS_PERIOD, name="images", guard=self.backpressure
+        )
         self.token_refresh_callback: Optional[Callable[[int], bool]] = None
 
     def _build_session(self) -> requests.Session:
