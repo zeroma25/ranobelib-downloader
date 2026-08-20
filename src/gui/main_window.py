@@ -510,7 +510,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         download_dialog.exec()
-        self.chapters_widget._update_chapters_tree()
+        self.chapters_widget.refresh_cached_chapters()
 
     def closeEvent(self, event):
         """Обработка закрытия приложения"""

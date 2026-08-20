@@ -4,9 +4,10 @@
 
 import base64
 import re
-from typing import Any, Dict, List, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Set, Tuple
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize, QTimer, Qt
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
@@ -17,6 +18,25 @@ from .filter_widget import TranslationFilterWidget
 from .settings_widget import SettingsWidget
 
 
+@dataclass
+class PrecomputedTranslation:
+    """Предвычисленная информация об одном переводе главы."""
+    branch_id: str
+    teams: List[str]
+    team_group: Tuple[str, ...]
+    priority: int
+    key: Tuple[str, str, str]
+
+
+@dataclass
+class PrecomputedChapter:
+    """Предвычисленная информация о главе новеллы."""
+    chapter_dict: Dict[str, Any]
+    volume: str
+    number: str
+    translations: List[PrecomputedTranslation]
+
+
 class ChaptersWidget(QWidget):
     """Виджет для отображения и выбора глав"""
 
@@ -25,10 +45,17 @@ class ChaptersWidget(QWidget):
         self.cache = cache
         self.novel_info = None
         self.chapters_data = None
+        self._indexed_volumes: Dict[str, List[PrecomputedChapter]] = {}
         self.branches = {}
         self.team_colors = {}
         self.chapters_state = {}
         self.branch_priority: Dict[str, int] = {}
+
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(25)
+        self._filter_timer.timeout.connect(self._update_chapters_tree)
+
         self._setup_ui()
         self.select_all_button.setVisible(False)
         self.select_default_button.setVisible(False)
@@ -111,8 +138,6 @@ class ChaptersWidget(QWidget):
         self.deselect_all_button.setFixedSize(QSize(16, 16))
         header_layout.addWidget(self.deselect_all_button)
 
-
-
         chapters_layout.addLayout(header_layout)
 
         self.chapters_tree = ChapterTree(self.cache)
@@ -132,25 +157,48 @@ class ChaptersWidget(QWidget):
         self.deselect_all_button.clicked.connect(
             lambda: self.chapters_tree.set_check_state_for_all_items(Qt.CheckState.Unchecked)
         )
-        self.filter_widget.filters_changed.connect(self._update_chapters_tree)
-        self.settings_widget.cache_cleared.connect(self._update_chapters_tree)
+        self.filter_widget.filters_changed.connect(self._on_filters_changed)
+        self.settings_widget.cache_cleared.connect(self.refresh_cached_chapters)
         self.chapters_tree.stats_changed.connect(self._update_stats_label)
         self._apply_tab_order()
 
     def clear(self):
         """Очищает виджет от информации о новелле."""
+        if hasattr(self, "_filter_timer"):
+            self._filter_timer.stop()
         self.novel_info = None
         self.chapters_data = None
+        self._indexed_volumes.clear()
         self.branches = {}
         self.chapters_state = {}
         self.branch_priority = {}
-        self.chapters_tree.clear()
         self.chapters_tree.clear_chapters_data()
         self.filter_widget.clear()
         self._update_stats_label(0, 0)
 
+    def refresh_cached_chapters(self):
+        """Публичный метод для обновления статуса кэширования глав."""
+        if self.novel_info:
+            novel_id = str(self.novel_info.get("id", ""))
+            try:
+                cached = self.cache.get_cached_chapters(novel_id) if novel_id else set()
+            except Exception:
+                cached = set()
+            self.chapters_tree.set_cached_chapters(cached)
+
+    def flush_filter_updates(self):
+        """Принудительно выполняет отложенное обновление дерева глав."""
+        if hasattr(self, "_filter_timer") and self._filter_timer.isActive():
+            self._filter_timer.stop()
+            self._update_chapters_tree()
+
+    def _on_filters_changed(self):
+        """Слот для объединения серии сигналов фильтра через таймер (дебаунс)."""
+        self._filter_timer.start(25)
+
     def get_selected_chapters_and_formats(self) -> Tuple[List[Dict[str, Any]], List[str], str]:
         """Возвращает кортеж с выбранными главами, форматами и путем сохранения."""
+        self.flush_filter_updates()
         selected_chapters = self.get_selected_chapters()
         selected_formats = self.settings_widget.get_selected_formats()
         save_directory = self.settings_widget.get_save_directory()
@@ -162,23 +210,32 @@ class ChaptersWidget(QWidget):
 
     def update_chapters(self, novel_info: Dict[str, Any], chapters_data: List[Dict[str, Any]]):
         """Обновление списка глав на основе данных новеллы"""
+        if hasattr(self, "_filter_timer"):
+            self._filter_timer.stop()
+
         self.novel_info = novel_info
         self.chapters_data = chapters_data
         self.chapters_state.clear()
+        self._indexed_volumes.clear()
         self.chapters_tree.clear_chapters_data()
         
         novel_id = str(novel_info.get("id", ""))
         novel_name = novel_info.get("rus_name") or novel_info.get("eng_name") or novel_info.get("name") or f"Новелла {novel_id}"
+        cached_chapters: Set[Tuple[str, str, str]] = set()
         if novel_id:
             self.cache.save_novel_info(novel_id, str(novel_name))
             self.settings_widget.set_current_novel_id(novel_id)
+            try:
+                cached_chapters = self.cache.get_cached_chapters(novel_id)
+            except Exception:
+                cached_chapters = set()
 
+        self.chapters_tree.set_cached_chapters(cached_chapters)
         self.branches = get_formatted_branches_with_teams(novel_info, chapters_data)
 
         sorted_branches = sorted(self.branches.items(), key=lambda item: branch_sort_key(item[0]))
 
         branch_team_groups_ordered = {bid: [] for bid, _ in sorted_branches}
-        global_team_groups_ordered = []
         seen_global_keys = set()
         seen_per_branch = {bid: set() for bid, _ in sorted_branches}
 
@@ -199,7 +256,6 @@ class ChaptersWidget(QWidget):
                 key_group = tuple(sorted(team_names))
 
                 if key_group not in seen_global_keys:
-                    global_team_groups_ordered.append(display_group)
                     seen_global_keys.add(key_group)
 
                 if key_group not in seen_per_branch[branch_id]:
@@ -221,29 +277,12 @@ class ChaptersWidget(QWidget):
                 self.novel_info
             )
 
-        self.chapters_tree.set_chapters_data(self.chapters_data)
-        self._update_chapters_tree()
-        self.chapters_tree.select_default_chapters()
-        self._apply_tab_order()
-        self.chapters_tree.verticalScrollBar().setValue(0)
+        self._indexed_volumes = {}
+        for chapter in self.chapters_data or []:
+            vol_str = str(chapter.get("volume", "0"))
+            num_str = str(chapter.get("number", "0"))
 
-
-    def _update_chapters_tree(self):
-        """Обновление дерева глав с учетом текущих фильтров"""
-        if not self.chapters_data:
-            return
-
-        self.chapters_state = self.chapters_tree.save_chapters_state()
-
-        selected_branch_ids = self.filter_widget.get_selected_branch_ids()
-        selected_team_groups = self.filter_widget.get_selected_team_groups()
-
-        volumes = {}
-
-        for chapter in self.chapters_data:
-            vol_num = str(chapter.get("volume", "0"))
-
-            available_translations = []
+            precomputed_translations = []
             for branch in chapter.get("branches", []):
                 branch_id = extract_branch_id(branch)
                 teams = []
@@ -259,25 +298,73 @@ class ChaptersWidget(QWidget):
                     teams = ["Неизвестный"]
                     current_group_tuple = ("Неизвестный",)
 
-                if branch_id in selected_branch_ids and current_group_tuple in selected_team_groups:
-                    available_translations.append({"id": branch_id, "teams": teams})
+                priority = self.branch_priority.get(str(branch_id), 999999)
+                key = (vol_str, num_str, str(branch_id))
 
-            available_translations.sort(
-                key=lambda t: self.branch_priority.get(str(t["id"]), 999999)
+                precomputed_translations.append(
+                    PrecomputedTranslation(
+                        branch_id=str(branch_id),
+                        teams=teams,
+                        team_group=current_group_tuple,
+                        priority=priority,
+                        key=key,
+                    )
+                )
+
+            precomputed_translations.sort(key=lambda t: t.priority)
+
+            if vol_str not in self._indexed_volumes:
+                self._indexed_volumes[vol_str] = []
+
+            self._indexed_volumes[vol_str].append(
+                PrecomputedChapter(
+                    chapter_dict=chapter,
+                    volume=vol_str,
+                    number=num_str,
+                    translations=precomputed_translations,
+                )
             )
 
-            if not available_translations:
-                continue
+        self.chapters_tree.set_chapters_data(self.chapters_data)
+        self._update_chapters_tree()
+        self.chapters_tree.select_default_chapters()
+        self._apply_tab_order()
+        self.chapters_tree.verticalScrollBar().setValue(0)
 
-            if vol_num not in volumes:
-                volumes[vol_num] = []
+    def _update_chapters_tree(self):
+        """Обновление дерева глав с учетом текущих фильтров"""
+        if hasattr(self, "_filter_timer"):
+            self._filter_timer.stop()
 
-            volumes[vol_num].append((chapter, available_translations))
+        if not self.chapters_data or not self._indexed_volumes:
+            return
 
-        self.chapters_tree.update_chapters_tree(volumes, self.chapters_state)
+        self.chapters_state = self.chapters_tree.save_chapters_state()
+
+        selected_branch_ids = self.filter_widget.get_selected_branch_ids()
+        selected_team_groups = self.filter_widget.get_selected_team_groups()
+
+        filtered_volumes = {}
+
+        for vol_str, ch_list in self._indexed_volumes.items():
+            vol_chapters = []
+            for ch in ch_list:
+                available_translations = [
+                    {"id": t.branch_id, "teams": t.teams}
+                    for t in ch.translations
+                    if t.branch_id in selected_branch_ids and t.team_group in selected_team_groups
+                ]
+                if available_translations:
+                    vol_chapters.append((ch.chapter_dict, available_translations))
+
+            if vol_chapters:
+                filtered_volumes[vol_str] = vol_chapters
+
+        self.chapters_tree.update_chapters_tree(filtered_volumes, self.chapters_state)
 
     def get_selected_chapters(self) -> List[Dict[str, Any]]:
         """Возвращает список выбранных для скачивания глав-переводов"""
+        self.flush_filter_updates()
         return self.chapters_tree.get_selected_chapters()
 
     def _update_stats_label(self, total_translations: int, selected_translations: int):
