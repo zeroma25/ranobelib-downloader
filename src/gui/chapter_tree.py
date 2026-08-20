@@ -94,8 +94,7 @@ class ChapterTree(QTreeWidget):
         """Обновление дерева глав на основе данных о томах и главах"""
         if chapters_state:
             self.chapters_state.update(chapters_state)
-        self.clear()
-        
+
         cached_chapters = set()
         if self.novel_info:
             try:
@@ -103,78 +102,44 @@ class ChapterTree(QTreeWidget):
             except Exception:
                 pass
 
-        for vol_num in sorted(volumes_data.keys(), key=parse_volume_number):
-            vol_name = f"Том {vol_num}" if vol_num != "0" else "Том не указан"
-            vol_item = QTreeWidgetItem([vol_name])
+        with QSignalBlocker(self):
+            self.clear()
 
-            font = vol_item.font(0)
-            font.setBold(True)
-            vol_item.setFont(0, font)
+            for vol_num in sorted(volumes_data.keys(), key=parse_volume_number):
+                vol_name = f"Том {vol_num}" if vol_num != "0" else "Том не указан"
+                vol_item = QTreeWidgetItem([vol_name])
 
-            vol_item.setFlags(
-                vol_item.flags() | Qt.ItemFlag.ItemIsAutoTristate | Qt.ItemFlag.ItemIsUserCheckable
-            )
-            vol_item.setCheckState(0, Qt.CheckState.Checked)
-            self.addTopLevelItem(vol_item)
+                font = vol_item.font(0)
+                font.setBold(True)
+                vol_item.setFont(0, font)
 
-            for chapter_info in volumes_data[vol_num]:
-                chapter, translations = chapter_info
+                vol_item.setFlags(
+                    vol_item.flags() | Qt.ItemFlag.ItemIsAutoTristate | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                vol_item.setCheckState(0, Qt.CheckState.Checked)
+                self.addTopLevelItem(vol_item)
 
-                ch_name = chapter.get("name", "").strip()
-                ch_number = chapter.get("number", "?")
+                for chapter_info in volumes_data[vol_num]:
+                    chapter, translations = chapter_info
 
-                chapter_title = f"Глава {ch_number} - {ch_name}" if ch_name else f"Глава {ch_number}"
+                    ch_name = chapter.get("name", "").strip()
+                    ch_number = chapter.get("number", "?")
 
-                if len(translations) == 1:
-                    trans_info = translations[0]
-                    branch_id = trans_info["id"]
-                    teams = trans_info["teams"]
-                    translator_name = ", ".join(teams) if teams else "Неизвестный"
-                    coloring_team_name = teams[0] if teams else translator_name
+                    chapter_title = f"Глава {ch_number} - {ch_name}" if ch_name else f"Глава {ch_number}"
 
-                    full_title = f"{chapter_title} [{translator_name}]"
-
-                    ch_item = QTreeWidgetItem([full_title])
-                    ch_item.setData(0, SINGLE_LINE_ITEM_ROLE, True)
-                    ch_item.setData(0, TEAM_NAME_ROLE, coloring_team_name)
-                    ch_item.setFlags(ch_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-
-                    key = (
-                        str(chapter.get("volume", "0")),
-                        str(chapter.get("number", "0")),
-                        str(branch_id),
-                    )
-                    check_state = self.chapters_state.get(key, Qt.CheckState.Checked)
-                    ch_item.setCheckState(0, check_state)
-
-                    ch_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
-                    ch_item.setData(1, Qt.ItemDataRole.UserRole, QVariant(branch_id))
-
-                    if (str(branch_id), str(chapter.get("volume", "0")), str(chapter.get("number", "0"))) in cached_chapters:
-                        ch_item.setIcon(0, self.cache_icon)
-                        ch_item.setToolTip(0, "Сохранено в кэш")
-
-                    vol_item.addChild(ch_item)
-                else:
-                    ch_item = QTreeWidgetItem([chapter_title])
-                    ch_item.setFlags(
-                        ch_item.flags() | Qt.ItemFlag.ItemIsAutoTristate | Qt.ItemFlag.ItemIsUserCheckable
-                    )
-                    ch_item.setCheckState(0, Qt.CheckState.Checked)
-                    vol_item.addChild(ch_item)
-
-                    for trans_info in translations:
+                    if len(translations) == 1:
+                        trans_info = translations[0]
                         branch_id = trans_info["id"]
                         teams = trans_info["teams"]
-
                         translator_name = ", ".join(teams) if teams else "Неизвестный"
                         coloring_team_name = teams[0] if teams else translator_name
-                        display_name = f"[{translator_name}]"
 
-                        translation_item = QTreeWidgetItem([display_name])
-                        translation_item.setData(0, TEAM_NAME_ROLE, coloring_team_name)
+                        full_title = f"{chapter_title} [{translator_name}]"
 
-                        translation_item.setFlags(translation_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                        ch_item = QTreeWidgetItem([full_title])
+                        ch_item.setData(0, SINGLE_LINE_ITEM_ROLE, True)
+                        ch_item.setData(0, TEAM_NAME_ROLE, coloring_team_name)
+                        ch_item.setFlags(ch_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
 
                         key = (
                             str(chapter.get("volume", "0")),
@@ -182,18 +147,55 @@ class ChapterTree(QTreeWidget):
                             str(branch_id),
                         )
                         check_state = self.chapters_state.get(key, Qt.CheckState.Checked)
-                        translation_item.setCheckState(0, check_state)
+                        ch_item.setCheckState(0, check_state)
 
-                        translation_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
-                        translation_item.setData(1, Qt.ItemDataRole.UserRole, QVariant(branch_id))
-                        
+                        ch_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
+                        ch_item.setData(1, Qt.ItemDataRole.UserRole, QVariant(branch_id))
+
                         if (str(branch_id), str(chapter.get("volume", "0")), str(chapter.get("number", "0"))) in cached_chapters:
-                            translation_item.setIcon(0, self.cache_icon)
-                            translation_item.setToolTip(0, "Сохранено в кэш")
+                            ch_item.setIcon(0, self.cache_icon)
+                            ch_item.setToolTip(0, "Сохранено в кэш")
 
-                        ch_item.addChild(translation_item)
+                        vol_item.addChild(ch_item)
+                    else:
+                        ch_item = QTreeWidgetItem([chapter_title])
+                        ch_item.setFlags(
+                            ch_item.flags() | Qt.ItemFlag.ItemIsAutoTristate | Qt.ItemFlag.ItemIsUserCheckable
+                        )
+                        ch_item.setCheckState(0, Qt.CheckState.Checked)
+                        vol_item.addChild(ch_item)
 
-        self.expandAll()
+                        for trans_info in translations:
+                            branch_id = trans_info["id"]
+                            teams = trans_info["teams"]
+
+                            translator_name = ", ".join(teams) if teams else "Неизвестный"
+                            coloring_team_name = teams[0] if teams else translator_name
+                            display_name = f"[{translator_name}]"
+
+                            translation_item = QTreeWidgetItem([display_name])
+                            translation_item.setData(0, TEAM_NAME_ROLE, coloring_team_name)
+
+                            translation_item.setFlags(translation_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+
+                            key = (
+                                str(chapter.get("volume", "0")),
+                                str(chapter.get("number", "0")),
+                                str(branch_id),
+                            )
+                            check_state = self.chapters_state.get(key, Qt.CheckState.Checked)
+                            translation_item.setCheckState(0, check_state)
+
+                            translation_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
+                            translation_item.setData(1, Qt.ItemDataRole.UserRole, QVariant(branch_id))
+                            
+                            if (str(branch_id), str(chapter.get("volume", "0")), str(chapter.get("number", "0"))) in cached_chapters:
+                                translation_item.setIcon(0, self.cache_icon)
+                                translation_item.setToolTip(0, "Сохранено в кэш")
+
+                            ch_item.addChild(translation_item)
+
+            self.expandAll()
         self._update_stats()
 
     def save_chapters_state(self):
@@ -332,10 +334,11 @@ class ChapterTree(QTreeWidget):
     def _update_stats_on_change(self, item, column):
         """Обновляет статистику при изменении состояния элемента"""
         if column == 0:
-            self._stats_update_timer.start(50)
+            self._stats_update_timer.start(75)
 
     def _update_stats(self):
         """Обновляет статистику выбранных глав"""
+        self._stats_update_timer.stop()
         total_translations = 0
         selected_translations = 0
 
