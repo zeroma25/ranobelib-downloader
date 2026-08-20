@@ -26,6 +26,7 @@ class TxtCreator(BookCreator):
         save_dir: Optional[str] = None,
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
+        total_volumes: Optional[int] = None,
     ) -> str:
         """Создание TXT файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
@@ -48,11 +49,17 @@ class TxtCreator(BookCreator):
         
         with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as txt_filename:
             with open(txt_filename, "w", encoding="utf-8") as f:
-                self._write_text_content(f, novel_info, prepared_chapters)
+                self._write_text_content(f, novel_info, prepared_chapters, total_volumes)
 
         return txt_filename
 
-    def _write_text_content(self, f, novel_info: Dict[str, Any], prepared_chapters: List[Dict[str, Any]]) -> None:
+    def _write_text_content(
+        self,
+        f,
+        novel_info: Dict[str, Any],
+        prepared_chapters: List[Dict[str, Any]],
+        total_volumes: Optional[int] = None,
+    ) -> None:
         """Потоковая сборка текстового содержимого книги."""
         title, author, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
@@ -63,7 +70,7 @@ class TxtCreator(BookCreator):
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
 
-        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
+        total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
 
         for vol_num, chapters_in_vol in sorted_volumes:
             if self.options.group_by_volumes and total_volumes > 1:

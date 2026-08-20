@@ -30,6 +30,7 @@ class HtmlCreator(BookCreator):
         save_dir: Optional[str] = None,
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
+        total_volumes: Optional[int] = None,
     ) -> str:
         """Создание HTML файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
@@ -54,7 +55,12 @@ class HtmlCreator(BookCreator):
         with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as html_filename:
             with open(html_filename, "w", encoding="utf-8") as f:
                 self._write_html_content(
-                    f, novel_info, prepared_chapters, cover_filename, image_folder
+                    f,
+                    novel_info,
+                    prepared_chapters,
+                    cover_filename,
+                    image_folder,
+                    total_volumes,
                 )
 
         return html_filename
@@ -66,11 +72,13 @@ class HtmlCreator(BookCreator):
         prepared_chapters: List[Dict[str, Any]],
         cover_filename: Optional[str],
         image_folder: str,
+        total_volumes: Optional[int] = None,
     ) -> None:
         """Потоковая сборка полного HTML-содержимого книги."""
         title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
-        toc_html = self._create_toc_html(novel_info, prepared_chapters)
+        total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
+        toc_html = self._create_toc_html(prepared_chapters, total_volumes)
         js_body, script_hash = self._get_javascript()
         head = self._create_html_head(title, js_body, script_hash)
 
@@ -97,8 +105,6 @@ class HtmlCreator(BookCreator):
             f.write(f'<div class="summary">{summary}</div>\n')
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
-        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
-
         for vol_num, chapters_in_vol in sorted_volumes:
             if self.options.group_by_volumes and total_volumes > 1:
                 f.write(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>\n')
@@ -255,7 +261,7 @@ class HtmlCreator(BookCreator):
 
 
     def _create_toc_html(
-        self, novel_info: Dict[str, Any], prepared_chapters: List[Dict[str, Any]]
+        self, prepared_chapters: List[Dict[str, Any]], total_volumes: int
     ) -> str:
         """Создание HTML для оглавления."""
         header = """
@@ -265,8 +271,6 @@ class HtmlCreator(BookCreator):
 </div>"""
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
-
-        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
         has_volumes = self.options.group_by_volumes and total_volumes > 1
 

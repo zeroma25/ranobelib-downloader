@@ -29,6 +29,7 @@ class EpubCreator(BookCreator):
         save_dir: Optional[str] = None,
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
+        total_volumes: Optional[int] = None,
     ) -> str:
         """Создание EPUB файла с главами новеллы."""
         book = epub.EpubBook()
@@ -48,6 +49,7 @@ class EpubCreator(BookCreator):
             selected_branch_id,
             image_folder,
             prepared_chapters=prepared_chapters,
+            total_volumes=total_volumes,
         )
         spine.extend(chapter_spine)
         toc.extend(chapter_toc)
@@ -109,6 +111,7 @@ class EpubCreator(BookCreator):
         image_folder: str,
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
+        total_volumes: Optional[int] = None,
     ) -> Tuple[List[Any], List[Any], List[str]]:
         """Добавление глав в книгу и формирование оглавления (TOC)."""
         toc: List[Any] = []
@@ -121,7 +124,7 @@ class EpubCreator(BookCreator):
                 novel_info, chapters_data, selected_branch_id, image_folder
             )
 
-        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
+        total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
 
         self.event_sink.emit(
             StatusEvent(

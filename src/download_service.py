@@ -16,8 +16,10 @@ from .events import (
     CallbackEventSink,
     CompositeEventSink,
     EventSink,
+    EventLevel,
     FormatFailedEvent,
     FormatProgressEvent,
+    MessageEvent,
     NULL_EVENT_SINK,
     OverallProgressEvent,
     SafeEventSink,
@@ -218,13 +220,6 @@ class DownloadService:
                 operation_id=operation_id,
             )
 
-            all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
-            if novel_id is not None and all_chs is not None:
-                processor.metadata_extractor.get_total_volume_count(
-                    novel_info_copy,
-                    list(all_chs),
-                )
-
             source_folder = (
                 os.path.join(temp_dir, f"cache_images_{novel_id}")
                 if opts.cache_chapters
@@ -258,6 +253,21 @@ class DownloadService:
                 sink.emit(StatusEvent(operation_id=operation_id, code="cache.completed", message="✅ Главы успешно сохранены в кэш"))
                 sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=100))
                 return DownloadResult(created_files=(), format_errors={}, cancelled=False)
+
+            all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
+            total_volumes = processor.metadata_extractor.get_total_volume_count(
+                novel_info_copy,
+                list(all_chs),
+            )
+            if request.all_chapters is None:
+                sink.emit(
+                    MessageEvent(
+                        operation_id=operation_id,
+                        code="volumes.from_selection",
+                        level=EventLevel.WARNING,
+                        message="Количество томов посчитано по выбранным главам",
+                    )
+                )
 
             cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
             if cover_fn:
@@ -293,6 +303,7 @@ class DownloadService:
                         request.branch_id,
                         save_dir=request.save_dir,
                         prepared_chapters=prepared_chapters,
+                        total_volumes=total_volumes,
                     )
                     created_files.append(filename)
                     created_format_name = getattr(creator, "format_name", None)
@@ -327,4 +338,3 @@ class DownloadService:
         finally:
             if novel_id is not None:
                 self.cleanup_temp_folder(novel_id, temp_dir)
-

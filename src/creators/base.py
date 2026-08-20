@@ -45,6 +45,7 @@ class BookCreator(ABC):
         save_dir: Optional[str] = None,
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
+        total_volumes: Optional[int] = None,
     ) -> str:
         """Создать файл книги и вернуть путь к нему."""
 
@@ -65,6 +66,14 @@ class BookCreator(ABC):
     def _decode_chapter_name(self, prep: Dict[str, Any]) -> str:
         """Декодировать имя главы из HTML-entities и обрезать пробелы."""
         return self.parser.decode_html_entities((prep.get("name") or "").strip())
+
+    def _resolve_total_volumes(
+        self, novel_info: Dict[str, Any], total_volumes: Optional[int]
+    ) -> int:
+        """Вернуть переданное сервисом значение или вычислить его для прямого вызова."""
+        if total_volumes is not None:
+            return total_volumes
+        return self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
     def _chapter_title(self, prep: Dict[str, Any], volume: str, total_volumes: int) -> str:
         """Сформировать заголовок главы (возвращает raw-строку без HTML-экранирования)."""

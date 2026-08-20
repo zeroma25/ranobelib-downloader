@@ -113,6 +113,7 @@ class Fb2Creator(BookCreator):
         save_dir: Optional[str] = None,
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
+        total_volumes: Optional[int] = None,
     ) -> str:
         """Создание FB2-файла с главами новеллы."""
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
@@ -132,7 +133,9 @@ class Fb2Creator(BookCreator):
                 f.write('<?xml version="1.0" encoding="utf-8"?>\n')
                 f.write(f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n')
                 f.write(description_xml + "\n")
-                referenced_images = self._write_body_xml(f, prepared_chapters, novel_info)
+                referenced_images = self._write_body_xml(
+                    f, prepared_chapters, novel_info, total_volumes
+                )
                 self._write_binaries(f, image_folder, referenced_images, cover_filename)
                 f.write("</FictionBook>")
 
@@ -351,12 +354,13 @@ class Fb2Creator(BookCreator):
         f,
         prepared_chapters: List[Dict[str, Any]],
         novel_info: Dict[str, Any],
+        total_volumes: Optional[int] = None,
     ) -> Set[str]:
         """Потоковая запись XML-блока <body> и возвращение множества всех использованных изображений."""
         volume_chapters: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
         all_referenced_images: Set[str] = set()
 
-        total_volumes = self.processor.metadata_extractor.get_total_volume_count(novel_info)
+        total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
 
         self.event_sink.emit(
             StatusEvent(

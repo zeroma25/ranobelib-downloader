@@ -168,11 +168,11 @@ class MetadataExtractor:
     ) -> int:
         """Возвращает количество уникальных томов во всей новелле."""
         novel_id = novel_info.get("id")
-        with self._cache_lock:
-            if novel_id in self._volumes_count_cache:
-                return self._volumes_count_cache[novel_id]
-
         if chapters_data is None:
+            with self._cache_lock:
+                if novel_id in self._volumes_count_cache:
+                    return self._volumes_count_cache[novel_id]
+
             slug = novel_info.get("slug_url") or f"{novel_info.get('id')}--{novel_info.get('slug')}"
             try:
                 chapters_data = self.api.get_novel_chapters(slug)
@@ -189,11 +189,12 @@ class MetadataExtractor:
         if total_volumes == 0:
             total_volumes = 1
 
-        with self._cache_lock:
-            self._volumes_count_cache.pop(novel_id, None)
-            self._volumes_count_cache[novel_id] = total_volumes
-            while len(self._volumes_count_cache) > self._MAX_CACHED_VOLUMES:
-                self._volumes_count_cache.popitem(last=False)
+        if novel_id is not None:
+            with self._cache_lock:
+                self._volumes_count_cache.pop(novel_id, None)
+                self._volumes_count_cache[novel_id] = total_volumes
+                while len(self._volumes_count_cache) > self._MAX_CACHED_VOLUMES:
+                    self._volumes_count_cache.popitem(last=False)
 
         return total_volumes
 
