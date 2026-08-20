@@ -6,10 +6,15 @@ import atexit
 import os
 import sqlite3
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import shutil
 
 from .settings import USER_DATA_DIR
+
+_INSERT_CHAPTER_SQL = (
+    "INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, raw_html) "
+    "VALUES (?, ?, ?, ?, ?, ?)"
+)
 
 
 class ChapterCache:
@@ -58,6 +63,8 @@ class ChapterCache:
                 if self.db_path != ":memory:":
                     self._conn.execute("PRAGMA journal_mode=WAL;")
                 self._conn.execute("PRAGMA synchronous=NORMAL;")
+                self._conn.execute("PRAGMA temp_store=MEMORY;")
+                self._conn.execute("PRAGMA cache_size=-16000;")
             return self._conn
 
     def _init_db(self):
@@ -161,24 +168,31 @@ class ChapterCache:
             )
             return set(cursor.fetchall())
 
+    def save_chapters(
+        self,
+        rows: Sequence[Tuple[Any, Any, Any, Any, Optional[str], Any]],
+    ) -> None:
+        """Пакетное сохранение глав в кэш — одна транзакция на весь батч."""
+        if not rows:
+            return
+        normalized_rows = [
+            (str(r[0]), str(r[1]), str(r[2]), str(r[3]), r[4], r[5])
+            for r in rows
+        ]
+        with self._db_lock, self.conn:
+            self.conn.executemany(_INSERT_CHAPTER_SQL, normalized_rows)
+
     def save_chapter(
         self,
-        novel_id: str,
-        branch_id: str,
-        volume: str,
-        number: str,
+        novel_id: Any,
+        branch_id: Any,
+        volume: Any,
+        number: Any,
         name: Optional[str],
         raw_html: str,
-    ):
-        """Сохранение главы в кэш."""
-        with self._db_lock, self.conn:
-            self.conn.execute(
-                """
-                INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, raw_html)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (str(novel_id), str(branch_id), str(volume), str(number), name, raw_html),
-            )
+    ) -> None:
+        """Сохранение одной главы в кэш."""
+        self.save_chapters([(novel_id, branch_id, volume, number, name, raw_html)])
 
     def clear_novel_cache(self, novel_id: str, clear_images: bool = True):
         """Очистка кэша (и изображений) для конкретной новеллы."""

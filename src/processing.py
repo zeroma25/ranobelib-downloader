@@ -30,6 +30,8 @@ from .novel_service import format_novel_title
 from .parser import RanobeLibParser
 from .settings import settings, DownloadOptions
 
+_SAVE_BATCH_SIZE = 20
+
 
 class FileManager:
     """Управление файлами и директориями."""
@@ -348,6 +350,55 @@ class ChapterLoader:
         self.cache = cache
         self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
         self.operation_id: str = ensure_operation_id(operation_id)
+        self._pending_saves: Optional[List[Tuple[str, str, str, str, Optional[str], str]]] = None
+
+    @contextmanager
+    def _batch_saves(self):
+        """Контекстный менеджер для пакетного сохранения глав."""
+        prev_saves = getattr(self, "_pending_saves", None)
+        self._pending_saves = []
+        try:
+            yield
+        finally:
+            try:
+                self._flush_saves()
+            finally:
+                self._pending_saves = prev_saves
+
+    def _flush_saves(self) -> None:
+        """Сброс накопленного буфера глав в БД."""
+        pending = getattr(self, "_pending_saves", None)
+        if pending:
+            rows = list(pending)
+            self._pending_saves = []
+            if self.cache:
+                try:
+                    self.cache.save_chapters(rows)
+                except Exception:
+                    if getattr(self, "_pending_saves", None) is not None:
+                        self._pending_saves = rows + self._pending_saves
+                    raise
+
+    def _store_chapter(
+        self,
+        novel_id: Any,
+        branch_id: Any,
+        volume: Any,
+        number: Any,
+        name: Optional[str],
+        raw_html: str,
+    ) -> None:
+        """Сохранение главы в буфер батча или напрямую в кэш."""
+        row = (str(novel_id), str(branch_id), str(volume), str(number), name, raw_html)
+        pending = getattr(self, "_pending_saves", None)
+        if pending is None:
+            if self.cache:
+                self.cache.save_chapter(*row)
+            return
+
+        pending.append(row)
+        if len(pending) >= _SAVE_BATCH_SIZE:
+            self._flush_saves()
 
     @classmethod
     def clear_cache(cls, novel_id: Any) -> None:
@@ -432,71 +483,72 @@ class ChapterLoader:
         total_dl_time = 0.0
         total_chapters = len(filtered)
 
-        for i, ch_data in enumerate(filtered):
-            ch_start = time.time()
-            try:
-                prep = self.prepare_single_chapter(ch_data, novel_info, image_folder)
-            except OperationCancelledError:
-                raise
-            except Exception as exc:
-                num = str(ch_data.get("chapter", {}).get("number", "?"))
-                vol = str(ch_data.get("chapter", {}).get("volume", "0"))
-                failed.append(num)
+        with self._batch_saves():
+            for i, ch_data in enumerate(filtered):
+                ch_start = time.time()
+                try:
+                    prep = self.prepare_single_chapter(ch_data, novel_info, image_folder)
+                except OperationCancelledError:
+                    raise
+                except Exception as exc:
+                    num = str(ch_data.get("chapter", {}).get("number", "?"))
+                    vol = str(ch_data.get("chapter", {}).get("volume", "0"))
+                    failed.append(num)
+                    sink.emit(
+                        ChapterSkippedEvent(
+                            operation_id=op_id,
+                            volume=vol,
+                            number=num,
+                            name=ch_data.get("chapter", {}).get("name"),
+                            reason=str(exc),
+                        )
+                    )
+                    prep = {
+                        "volume": vol,
+                        "number": num,
+                        "name": ch_data.get("chapter", {}).get("name"),
+                        "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
+                        "is_cached": False,
+                    }
+
+                ch_time = time.time() - ch_start
+                prepared.append(prep)
+
+                if not prep.get("is_cached", False):
+                    non_cached_done += 1
+                    total_dl_time += ch_time
+
+                elapsed_time = time.time() - start_time
+                chapters_done = i + 1
+                chapters_remaining = total_chapters - chapters_done
+                rem_time = -1.0
+
+                if non_cached_done > 0:
+                    avg_time = total_dl_time / non_cached_done
+                    rem_time = avg_time * chapters_remaining
+                elif chapters_done > 0:
+                    avg_time = elapsed_time / chapters_done
+                    rem_time = avg_time * chapters_remaining
+
                 sink.emit(
-                    ChapterSkippedEvent(
+                    ChapterProgressEvent(
                         operation_id=op_id,
-                        volume=vol,
-                        number=num,
-                        name=ch_data.get("chapter", {}).get("name"),
-                        reason=str(exc),
+                        current=chapters_done,
+                        total=total_chapters,
+                        volume=str(prep.get("volume", "0")),
+                        number=str(prep.get("number", "0")),
+                        name=prep.get("name"),
+                        elapsed=elapsed_time,
+                        remaining=rem_time,
+                        is_cached=prep.get("is_cached", False),
                     )
                 )
-                prep = {
-                    "volume": vol,
-                    "number": num,
-                    "name": ch_data.get("chapter", {}).get("name"),
-                    "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
-                    "is_cached": False,
-                }
 
-            ch_time = time.time() - ch_start
-            prepared.append(prep)
-
-            if not prep.get("is_cached", False):
-                non_cached_done += 1
-                total_dl_time += ch_time
-
-            elapsed_time = time.time() - start_time
-            chapters_done = i + 1
-            chapters_remaining = total_chapters - chapters_done
-            rem_time = -1.0
-
-            if non_cached_done > 0:
-                avg_time = total_dl_time / non_cached_done
-                rem_time = avg_time * chapters_remaining
-            elif chapters_done > 0:
-                avg_time = elapsed_time / chapters_done
-                rem_time = avg_time * chapters_remaining
-
-            sink.emit(
-                ChapterProgressEvent(
-                    operation_id=op_id,
-                    current=chapters_done,
-                    total=total_chapters,
-                    volume=str(prep.get("volume", "0")),
-                    number=str(prep.get("number", "0")),
-                    name=prep.get("name"),
-                    elapsed=elapsed_time,
-                    remaining=rem_time,
-                    is_cached=prep.get("is_cached", False),
-                )
-            )
-
-            if on_chapter_progress:
-                try:
-                    on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
-                except Exception:
-                    pass
+                if on_chapter_progress:
+                    try:
+                        on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
+                    except Exception:
+                        pass
 
         if failed:
             sink.emit(
@@ -632,7 +684,7 @@ class ChapterLoader:
             if fetched_name:
                 chapter_name = fetched_name
             if self.options.cache_chapters:
-                self.cache.save_chapter(
+                self._store_chapter(
                     novel_id, branch_id, volume, number, chapter_name, raw_html
                 )
 
