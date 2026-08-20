@@ -3,18 +3,51 @@
 """
 
 import atexit
+import logging
 import os
 import sqlite3
 import threading
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import shutil
+import zlib
 
 from .settings import USER_DATA_DIR
+
+logger = logging.getLogger(__name__)
 
 _INSERT_CHAPTER_SQL = (
     "INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, raw_html) "
     "VALUES (?, ?, ?, ?, ?, ?)"
 )
+
+
+def _pack_html(html: Any) -> bytes:
+    """Сжатие HTML (str, bytes, bytearray, memoryview) в zlib BLOB."""
+    if isinstance(html, (bytes, bytearray, memoryview)):
+        text = bytes(html).decode("utf-8")
+    elif html is None:
+        text = ""
+    else:
+        text = str(html)
+    return zlib.compress(text.encode("utf-8"), level=6)
+
+
+def _unpack_html(blob: Any) -> Optional[str]:
+    """Распаковка HTML из zlib BLOB с fallback на сырой UTF-8 и TEXT-записи."""
+    if isinstance(blob, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(blob)
+        try:
+            return zlib.decompress(raw_bytes).decode("utf-8")
+        except zlib.error:
+            try:
+                return raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        except UnicodeDecodeError:
+            return None
+    if blob is None:
+        return ""
+    return str(blob)
 
 
 class ChapterCache:
@@ -72,11 +105,16 @@ class ChapterCache:
         db_dir = os.path.dirname(self.db_path)
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
-        with self._db_lock, self.conn:
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            if version < 1:
-                self.conn.execute("DROP TABLE IF EXISTS chapters")
-                
+        needs_vacuum = False
+        with self._db_lock:
+            with self.conn:
+                version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+                if version < 1:
+                    self.conn.execute("DROP TABLE IF EXISTS chapters")
+                    self.conn.execute("DROP TABLE IF EXISTS novels")
+                    self.conn.execute("DROP TABLE IF EXISTS images")
+                    needs_vacuum = True
+
                 self.conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS chapters (
@@ -85,7 +123,7 @@ class ChapterCache:
                         volume TEXT,
                         number TEXT,
                         name TEXT,
-                        raw_html TEXT,
+                        raw_html BLOB,
                         PRIMARY KEY (novel_id, branch_id, volume, number)
                     )
                     """
@@ -109,7 +147,24 @@ class ChapterCache:
                     )
                     """
                 )
-                self.conn.execute("PRAGMA user_version = 1")
+                if version < 1:
+                    self.conn.execute("PRAGMA user_version = 1")
+
+            if needs_vacuum:
+                self.vacuum()
+
+    def vacuum(self) -> bool:
+        """Выполняет VACUUM и усечение WAL для физического освобождения места на диске."""
+        if self.db_path == ":memory:":
+            return False
+        with self._db_lock:
+            try:
+                self.conn.execute("VACUUM")
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                return True
+            except sqlite3.Error as e:
+                logger.warning("Не удалось физически уменьшить файл кэша: %s", e, exc_info=True)
+                return False
 
     def save_novel_info(self, novel_id: str, name: str):
         """Сохранение информации о новелле для отображения в списке кэша."""
@@ -135,7 +190,7 @@ class ChapterCache:
     def get_chapter(
         self, novel_id: str, branch_id: str, volume: str, number: str
     ) -> Optional[Dict[str, Any]]:
-        """Получение закэшированной главы."""
+        """Получение закэшированной главы (при повреждении удаляет битую запись)."""
         with self._db_lock:
             cursor = self.conn.cursor()
             cursor.execute(
@@ -147,11 +202,27 @@ class ChapterCache:
             )
             row = cursor.fetchone()
             if row:
+                html = _unpack_html(row[1])
+                if html is None:
+                    logger.warning(
+                        "Кэш повреждён для главы novel_id=%s, branch_id=%s, vol=%s, num=%s. Удаление битой записи.",
+                        novel_id, branch_id, volume, number,
+                    )
+                    with self.conn:
+                        self.conn.execute(
+                            """
+                            DELETE FROM chapters
+                            WHERE novel_id = ? AND branch_id = ? AND volume = ? AND number = ?
+                            """,
+                            (str(novel_id), str(branch_id), str(volume), str(number)),
+                        )
+                    return None
+
                 return {
                     "volume": str(volume),
                     "number": str(number),
                     "name": row[0],
-                    "html": row[1],
+                    "html": html,
                 }
             return None
 
@@ -170,13 +241,13 @@ class ChapterCache:
 
     def save_chapters(
         self,
-        rows: Sequence[Tuple[Any, Any, Any, Any, Optional[str], Any]],
+        rows: Sequence[Tuple[Any, Any, Any, Any, Optional[str], Union[str, bytes, bytearray, memoryview, None]]],
     ) -> None:
-        """Пакетное сохранение глав в кэш — одна транзакция на весь батч."""
+        """Пакетное сохранение глав в кэш — одна транзакция на весь батч со сжатием HTML."""
         if not rows:
             return
         normalized_rows = [
-            (str(r[0]), str(r[1]), str(r[2]), str(r[3]), r[4], r[5])
+            (str(r[0]), str(r[1]), str(r[2]), str(r[3]), r[4], _pack_html(r[5]))
             for r in rows
         ]
         with self._db_lock, self.conn:
@@ -189,7 +260,7 @@ class ChapterCache:
         volume: Any,
         number: Any,
         name: Optional[str],
-        raw_html: str,
+        raw_html: Union[str, bytes, bytearray, memoryview, None],
     ) -> None:
         """Сохранение одной главы в кэш."""
         self.save_chapters([(novel_id, branch_id, volume, number, name, raw_html)])
@@ -219,7 +290,7 @@ class ChapterCache:
                 self.conn.execute("DELETE FROM novels")
                 if clear_images:
                     self.conn.execute("DELETE FROM images")
-            self.conn.execute("VACUUM")
+        self.vacuum()
         
         if clear_images:
             temp_dir = self.cache_dir
