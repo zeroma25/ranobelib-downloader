@@ -394,14 +394,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
     def _embed_images_in_html(self, html_content: str, image_folder: str) -> str:
         """Встраивание изображений в HTML-фрагмент как base64 data URI."""
+        if "<img" not in html_content:
+            return html_content
+
         soup = BeautifulSoup(html_content, "lxml")
+        encoded: Dict[str, str] = {}
+
         for img in soup.find_all("img"):
             if not isinstance(img, Tag) or not img.has_attr("src"):
                 continue
 
             src_attr = img["src"]
             src = str(src_attr[0] if isinstance(src_attr, list) else src_attr)
-            img["src"] = self._embed_image_src(src, image_folder)
+            if src not in encoded:
+                encoded[src] = self._embed_image_src(src, image_folder)
+            img["src"] = encoded[src]
 
         container = soup.body if soup.body else soup
         return "".join(str(c) for c in container.contents)
