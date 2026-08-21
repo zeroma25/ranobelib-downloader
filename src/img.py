@@ -52,7 +52,7 @@ class ImageHandler:
         self.api = api
         self.options: Optional["DownloadOptions"] = None
         self.image_counters: dict[str, int] = {}
-        self._counter_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self.hash_to_filename: dict[str, str] = {}
         self.size_to_filenames: dict[int, list[str]] = {}
         self.partial_hash_to_filename: dict[tuple[int, str], str] = {}
@@ -74,20 +74,20 @@ class ImageHandler:
         except OSError:
             pass
 
-    def reset(self):
+    def reset(self) -> None:
         """Сброс состояния обработчика для новой сессии скачивания."""
-        with self._counter_lock:
-            self.image_counters = {}
-        self.hash_to_filename = {}
-        self.size_to_filenames = {}
-        self.partial_hash_to_filename = {}
-        self._partial_hash_scanned = set()
-        self.url_cache = {}
-        self.populated_folders = set()
+        with self._state_lock:
+            self.image_counters.clear()
+            self.hash_to_filename.clear()
+            self.size_to_filenames.clear()
+            self.partial_hash_to_filename.clear()
+            self._partial_hash_scanned.clear()
+            self.url_cache.clear()
+            self.populated_folders.clear()
 
     def _init_counter(self, folder: str, prefix: str) -> None:
         """Инициализирует счётчик для префикса одним сканированием папки."""
-        with self._counter_lock:
+        with self._state_lock:
             if prefix in self.image_counters:
                 return
             pattern = re.compile(
@@ -104,12 +104,11 @@ class ImageHandler:
                 pass
             self.image_counters[prefix] = max_n + 1
 
-    def populate_hash_cache(self, folder: str):
+    def populate_hash_cache(self, folder: str) -> None:
         """Заполняет кэш хэшей уже существующими файлами из папки для дедупликации между сессиями."""
-        if folder in self.populated_folders:
-            return
-
-        self.populated_folders.add(folder)
+        with self._state_lock:
+            if folder in self.populated_folders:
+                return
 
         if not os.path.exists(folder):
             return
@@ -128,31 +127,51 @@ class ImageHandler:
         except OSError:
             return
 
-        for size, filenames in size_to_files.items():
-            self.size_to_filenames.setdefault(size, []).extend(filenames)
-
+        computed_hashes: dict[str, str] = {}
         for size, filenames in size_to_files.items():
             if len(filenames) > 1:
                 for filename in filenames:
                     filepath = os.path.join(folder, filename)
                     file_hash = self._get_file_hash(filepath)
-                    if file_hash and file_hash not in self.hash_to_filename:
-                        self.hash_to_filename[file_hash] = filename
+                    if file_hash:
+                        computed_hashes[file_hash] = filename
+
+        with self._state_lock:
+            if folder in self.populated_folders:
+                return
+
+            for size, filenames in size_to_files.items():
+                existing = self.size_to_filenames.setdefault(size, [])
+                for fn in filenames:
+                    if fn not in existing:
+                        existing.append(fn)
+
+            for file_hash, filename in computed_hashes.items():
+                self.hash_to_filename.setdefault(file_hash, filename)
+
+            self.populated_folders.add(folder)
 
     def _ensure_partial_hashes_for_size(self, folder: str, size: int) -> None:
         """Лениво считает частичные хэши для уже существующих файлов заданного размера."""
-        cache_key = (folder, size)
-        if cache_key in self._partial_hash_scanned:
-            return
-        self._partial_hash_scanned.add(cache_key)
+        with self._state_lock:
+            cache_key = (folder, size)
+            if cache_key in self._partial_hash_scanned:
+                return
+            filenames = list(self.size_to_filenames.get(size, []))
 
-        for filename in self.size_to_filenames.get(size, []):
+        computed: list[tuple[str, str]] = []
+        for filename in filenames:
             filepath = os.path.join(folder, filename)
             if not os.path.exists(filepath):
                 continue
             partial_hash = self._get_partial_hash(filepath)
             if partial_hash:
+                computed.append((partial_hash, filename))
+
+        with self._state_lock:
+            for partial_hash, filename in computed:
                 self.partial_hash_to_filename.setdefault((size, partial_hash), filename)
+            self._partial_hash_scanned.add(cache_key)
 
     def download_image(
         self,
@@ -171,7 +190,8 @@ class ImageHandler:
         cache_key = (folder, url)
 
         if deduplicate:
-            cached_name = self.url_cache.get(cache_key)
+            with self._state_lock:
+                cached_name = self.url_cache.get(cache_key)
             if cached_name and os.path.exists(os.path.join(folder, cached_name)):
                 return cached_name
 
@@ -186,7 +206,8 @@ class ImageHandler:
                         on_disk_size = None
                     if on_disk_size is not None:
                         if on_disk_size == entry["size"]:
-                            self.url_cache[cache_key] = entry["filename"]
+                            with self._state_lock:
+                                self.url_cache[cache_key] = entry["filename"]
                             return entry["filename"]
                         else:
                             try:
@@ -198,10 +219,9 @@ class ImageHandler:
         processed_partial_hash = None
         processed_size = -1
 
+        os.makedirs(folder, exist_ok=True)
         if deduplicate:
             self.populate_hash_cache(folder)
-            
-        os.makedirs(folder, exist_ok=True)
 
         compression_enabled = bool(
             self.options
@@ -229,7 +249,8 @@ class ImageHandler:
             return None
 
         if early_match:
-            self.url_cache[cache_key] = early_match
+            with self._state_lock:
+                self.url_cache[cache_key] = early_match
             if deduplicate:
                 self._save_to_persistent_cache(folder, url, early_match)
             return early_match
@@ -252,15 +273,19 @@ class ImageHandler:
             )
             if can_deduplicate_raw:
                 raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
-                if raw_full_hash in self.hash_to_filename:
-                    target_filename = self.hash_to_filename[raw_full_hash]
-                    target_path = os.path.join(folder, target_filename)
-                    if os.path.exists(target_path):
-                        self.url_cache[cache_key] = target_filename
-                        self._save_to_persistent_cache(folder, url, target_filename)
-                        return target_filename
-                    else:
-                        del self.hash_to_filename[raw_full_hash]
+                target_filename: Optional[str] = None
+                with self._state_lock:
+                    if raw_full_hash in self.hash_to_filename:
+                        candidate_target = self.hash_to_filename[raw_full_hash]
+                        if os.path.exists(os.path.join(folder, candidate_target)):
+                            self.url_cache[cache_key] = candidate_target
+                            target_filename = candidate_target
+                        else:
+                            del self.hash_to_filename[raw_full_hash]
+
+                if target_filename:
+                    self._save_to_persistent_cache(folder, url, target_filename)
+                    return target_filename
 
         temp_name = f"temp_{secrets.token_hex(8)}{ext}"
         temp_path = os.path.join(folder, temp_name)
@@ -295,74 +320,93 @@ class ImageHandler:
                     processed_path, event_sink=event_sink, operation_id=operation_id
                 )
 
-            if processed_size > 0 and processed_size in self.size_to_filenames:
-                for existing_filename in self.size_to_filenames[processed_size]:
-                    if existing_filename not in self.hash_to_filename.values():
-                        existing_path = os.path.join(folder, existing_filename)
-                        if os.path.exists(existing_path):
-                            ex_hash = self._get_file_hash(existing_path, event_sink=event_sink, operation_id=operation_id)
-                            if ex_hash and ex_hash not in self.hash_to_filename:
-                                self.hash_to_filename[ex_hash] = existing_filename
+            if processed_size > 0:
+                with self._state_lock:
+                    size_files = list(self.size_to_filenames.get(processed_size, []))
+                    known_names = set(self.hash_to_filename.values())
+                    unhashed_files = [fn for fn in size_files if fn not in known_names]
 
-            if file_hash and file_hash in self.hash_to_filename:
-                target_filename = self.hash_to_filename[file_hash]
-                target_path = os.path.join(folder, target_filename)
+                new_hashes = {}
+                for fn in unhashed_files:
+                    p = os.path.join(folder, fn)
+                    if os.path.exists(p):
+                        h = self._get_file_hash(p, event_sink=event_sink, operation_id=operation_id)
+                        if h:
+                            new_hashes[h] = fn
+
+                if new_hashes:
+                    with self._state_lock:
+                        for h, fn in new_hashes.items():
+                            self.hash_to_filename.setdefault(h, fn)
+
+        match_filename: Optional[str] = None
+        final_name: Optional[str] = None
+
+        with self._state_lock:
+            if deduplicate and file_hash and file_hash in self.hash_to_filename:
+                candidate_target = self.hash_to_filename[file_hash]
+                target_path = os.path.join(folder, candidate_target)
                 if os.path.exists(target_path):
-                    if os.path.exists(processed_path):
-                        os.remove(processed_path)
-                    self.url_cache[cache_key] = target_filename
-                    self._save_to_persistent_cache(folder, url, target_filename)
-                    return target_filename
+                    self.url_cache[cache_key] = candidate_target
+                    match_filename = candidate_target
                 else:
                     del self.hash_to_filename[file_hash]
 
-        if filename:
-            _, ext = os.path.splitext(processed_path)
-            final_name = f"{filename}{ext}"
-        else:
-            _, ext = os.path.splitext(processed_path)
-            self._init_counter(folder, filename_prefix)
-            with self._counter_lock:
-                counter = self.image_counters[filename_prefix]
-                self.image_counters[filename_prefix] = counter + 1
-            final_name = f"{filename_prefix}_{counter}{ext}"
+            if match_filename is None:
+                if filename:
+                    _, ext = os.path.splitext(processed_path)
+                    final_name = f"{filename}{ext}"
+                else:
+                    _, ext = os.path.splitext(processed_path)
+                    self._init_counter(folder, filename_prefix)
+                    counter = self.image_counters[filename_prefix]
+                    self.image_counters[filename_prefix] = counter + 1
+                    final_name = f"{filename_prefix}_{counter}{ext}"
 
-        final_path = os.path.join(folder, final_name)
-        if os.path.exists(processed_path) and processed_path != final_path:
-            try:
-                os.replace(processed_path, final_path)
-            except OSError as e:
-                if event_sink:
-                    event_sink.emit(
-                        ImageWarningEvent(
-                            operation_id=operation_id,
-                            reason=f"Не удалось заменить изображение {processed_path} -> {final_path}: {e}",
-                            filename=final_name,
-                        )
-                    )
-                if os.path.exists(processed_path):
+                final_path = os.path.join(folder, final_name)
+                if os.path.exists(processed_path) and processed_path != final_path:
                     try:
-                        os.remove(processed_path)
-                    except OSError:
-                        pass
-                return None
+                        os.replace(processed_path, final_path)
+                    except OSError as e:
+                        if event_sink:
+                            event_sink.emit(
+                                ImageWarningEvent(
+                                    operation_id=operation_id,
+                                    reason=f"Не удалось заменить изображение {processed_path} -> {final_path}: {e}",
+                                    filename=final_name,
+                                )
+                            )
+                        if os.path.exists(processed_path):
+                            try:
+                                os.remove(processed_path)
+                            except OSError:
+                                pass
+                        return None
+
+                if deduplicate:
+                    self.url_cache[cache_key] = final_name
+                    if file_hash:
+                        self.hash_to_filename[file_hash] = final_name
+                        if processed_size > 0:
+                            if processed_size not in self.size_to_filenames:
+                                self.size_to_filenames[processed_size] = []
+                            if final_name not in self.size_to_filenames[processed_size]:
+                                self.size_to_filenames[processed_size].append(final_name)
+
+                    self.partial_hash_to_filename[(len(content), raw_partial_hash)] = final_name
+                    if processed_size > 0 and processed_partial_hash:
+                        self.partial_hash_to_filename[(processed_size, processed_partial_hash)] = final_name
+
+        if match_filename:
+            if os.path.exists(processed_path):
+                try:
+                    os.remove(processed_path)
+                except OSError:
+                    pass
+            self._save_to_persistent_cache(folder, url, match_filename)
+            return match_filename
 
         if deduplicate:
-            self.url_cache[cache_key] = final_name
-
-            if file_hash:
-                self.hash_to_filename[file_hash] = final_name
-                if processed_size > 0:
-                    if processed_size not in self.size_to_filenames:
-                        self.size_to_filenames[processed_size] = []
-                    if final_name not in self.size_to_filenames[processed_size]:
-                        self.size_to_filenames[processed_size].append(final_name)
-
-            self.partial_hash_to_filename[(len(content), raw_partial_hash)] = final_name
-
-            if processed_size > 0 and processed_partial_hash:
-                self.partial_hash_to_filename[(processed_size, processed_partial_hash)] = final_name
-
             self._save_to_persistent_cache(folder, url, final_name)
 
         return final_name
@@ -427,7 +471,8 @@ class ImageHandler:
                     if not partial_hash_cache or declared_size is None or folder is None:
                         return None
                     prefix_hash = hashlib.blake2b(prefix, digest_size=16).hexdigest()
-                    candidate = partial_hash_cache.get((declared_size, prefix_hash))
+                    with self._state_lock:
+                        candidate = partial_hash_cache.get((declared_size, prefix_hash))
                     if candidate and os.path.exists(os.path.join(folder, candidate)):
                         return candidate
                     return None
