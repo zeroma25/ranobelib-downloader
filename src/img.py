@@ -203,10 +203,16 @@ class ImageHandler:
             
         os.makedirs(folder, exist_ok=True)
 
+        compression_enabled = bool(
+            self.options
+            and self.options.compress_images
+            and not self.options.cache_chapters
+        )
+
         try:
             content, content_type, early_match = self._fetch_image(
                 url,
-                partial_hash_cache=self.partial_hash_to_filename if deduplicate else None,
+                partial_hash_cache=self.partial_hash_to_filename if (deduplicate and not compression_enabled) else None,
                 folder=folder,
                 event_sink=event_sink,
                 operation_id=operation_id,
@@ -232,6 +238,30 @@ class ImageHandler:
         if not ext:
             return None
 
+        raw_partial_hash: Optional[str] = None
+        raw_full_hash: Optional[str] = None
+
+        if deduplicate:
+            raw_partial_hash = hashlib.blake2b(
+                content[:PARTIAL_HASH_BYTES], digest_size=16
+            ).hexdigest()
+
+            can_deduplicate_raw = (
+                ext.lower() not in (".webp", ".bmp")
+                and not compression_enabled
+            )
+            if can_deduplicate_raw:
+                raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
+                if raw_full_hash in self.hash_to_filename:
+                    target_filename = self.hash_to_filename[raw_full_hash]
+                    target_path = os.path.join(folder, target_filename)
+                    if os.path.exists(target_path):
+                        self.url_cache[cache_key] = target_filename
+                        self._save_to_persistent_cache(folder, url, target_filename)
+                        return target_filename
+                    else:
+                        del self.hash_to_filename[raw_full_hash]
+
         temp_name = f"temp_{secrets.token_hex(8)}{ext}"
         temp_path = os.path.join(folder, temp_name)
 
@@ -239,16 +269,32 @@ class ImageHandler:
             f.write(content)
 
         processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
+        content_is_current = (processed_path == temp_path)
 
-        if self.options and self.options.compress_images and not self.options.cache_chapters:
-            self._compress_image(processed_path, processed_path, event_sink=event_sink, operation_id=operation_id)
+        if compression_enabled:
+            was_compressed = self._compress_image(
+                processed_path, processed_path, event_sink=event_sink, operation_id=operation_id
+            )
+            if was_compressed:
+                content_is_current = False
 
         if deduplicate:
-            try:
-                processed_size = os.path.getsize(processed_path)
-            except OSError:
-                processed_size = -1
-                
+            if content_is_current:
+                processed_size = len(content)
+                if raw_full_hash is None:
+                    raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
+                file_hash = raw_full_hash
+                processed_partial_hash = raw_partial_hash
+            else:
+                try:
+                    processed_size = os.path.getsize(processed_path)
+                except OSError:
+                    processed_size = -1
+
+                file_hash, processed_partial_hash = self._get_full_and_partial_hash(
+                    processed_path, event_sink=event_sink, operation_id=operation_id
+                )
+
             if processed_size > 0 and processed_size in self.size_to_filenames:
                 for existing_filename in self.size_to_filenames[processed_size]:
                     if existing_filename not in self.hash_to_filename.values():
@@ -258,9 +304,6 @@ class ImageHandler:
                             if ex_hash and ex_hash not in self.hash_to_filename:
                                 self.hash_to_filename[ex_hash] = existing_filename
 
-            file_hash, processed_partial_hash = self._get_full_and_partial_hash(
-                processed_path, event_sink=event_sink, operation_id=operation_id
-            )
             if file_hash and file_hash in self.hash_to_filename:
                 target_filename = self.hash_to_filename[file_hash]
                 target_path = os.path.join(folder, target_filename)
@@ -315,9 +358,6 @@ class ImageHandler:
                     if final_name not in self.size_to_filenames[processed_size]:
                         self.size_to_filenames[processed_size].append(final_name)
 
-            raw_partial_hash = hashlib.blake2b(
-                content[:PARTIAL_HASH_BYTES], digest_size=16
-            ).hexdigest()
             self.partial_hash_to_filename[(len(content), raw_partial_hash)] = final_name
 
             if processed_size > 0 and processed_partial_hash:
@@ -512,7 +552,7 @@ class ImageHandler:
         dst_path: str,
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         """Универсальная функция сжатия одного изображения."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
@@ -526,7 +566,7 @@ class ImageHandler:
                 if img.format == "GIF" and getattr(img, "is_animated", False):
                     if not in_place:
                         shutil.copy2(src_path, dst_path)
-                    return
+                    return False
 
                 width, height = img.size
                 img_format = img.format or "JPEG"
@@ -545,6 +585,7 @@ class ImageHandler:
                 else:
                     if not in_place:
                         shutil.copy2(src_path, dst_path)
+                    return False
 
         except Exception as e:
             if event_sink:
@@ -562,11 +603,12 @@ class ImageHandler:
                     pass
             if not in_place:
                 shutil.copy2(src_path, dst_path)
-            return
+            return False
 
         if needs_replace:
             try:
                 os.replace(tmp_path, dst_path)
+                return True
             except OSError as e:
                 if event_sink:
                     event_sink.emit(
@@ -581,6 +623,8 @@ class ImageHandler:
                         os.remove(tmp_path)
                     except OSError:
                         pass
+                return False
+        return False
 
     def compress_folder(
         self,
