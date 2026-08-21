@@ -201,6 +201,21 @@ class MetadataExtractor:
         return total_volumes
 
 
+_PARAGRAPH_BOUNDARY_TAGS = frozenset({
+    "p", "div", "hr", "pre",
+    "h1", "h2", "h3", "h4", "h5", "h6", "hgroup",
+    "figure", "figcaption",
+    "blockquote",
+    "ul", "ol", "menu",
+    "dl", "dt", "dd",
+    "table",
+    "section", "article", "aside",
+    "header", "footer", "nav", "main",
+    "details", "summary", "dialog",
+    "address", "form", "fieldset",
+})
+
+
 class HtmlProcessor:
     """Обработка HTML контента."""
     
@@ -275,7 +290,7 @@ class HtmlProcessor:
             if isinstance(child, Tag):
                 if child.name == "br":
                     flush_p_content()
-                elif child.name in ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "figure", "table", "ul", "ol", "blockquote"]:
+                elif child.name in _PARAGRAPH_BOUNDARY_TAGS:
                     flush_p_content()
                     output_parts.append(str(child))
                 else:
