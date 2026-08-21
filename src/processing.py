@@ -31,6 +31,7 @@ from .parser import RanobeLibParser
 from .settings import settings, DownloadOptions
 
 _SAVE_BATCH_SIZE = 20
+_MULTI_SPACE_RE = re.compile(r" +")
 
 
 class FileManager:
@@ -310,7 +311,9 @@ class HtmlProcessor:
                 continue
 
             current_text = str(text_node)
-            new_text = re.sub(" +", " ", current_text.replace("\n", " "))
+            if "\n" not in current_text and "  " not in current_text:
+                continue
+            new_text = _MULTI_SPACE_RE.sub(" ", current_text.replace("\n", " "))
 
             if new_text != current_text:
                 text_node.replace_with(new_text)  # type: ignore

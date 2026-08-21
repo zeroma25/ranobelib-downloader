@@ -16,6 +16,11 @@ from ..events import ImageWarningEvent, StatusEvent
 from .base import BookCreator
 
 
+_EMPTY_P_BR_RE = re.compile(r"<p>\s*<br\s*/?>\s*</p>", re.IGNORECASE)
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_EMPTY_P_RE = re.compile(r"<p>\s*</p>", re.IGNORECASE)
+
+
 class Fb2Creator(BookCreator):
     """Генератор книг в формате FB2."""
 
@@ -143,9 +148,9 @@ class Fb2Creator(BookCreator):
 
     def _html_to_fb2(self, html: str) -> Tuple[str, Set[str]]:
         """Базовое преобразование HTML-контента в FB2-разметку."""
-        html = re.sub(r"(?i)<p>\s*<br\s*/?>\s*</p>", "<empty-line/>", html)
-        html = re.sub(r"(?i)<br\s*/?>", "</p><p>", html)
-        html = re.sub(r"(?i)<p>\s*</p>", "", html)
+        html = _EMPTY_P_BR_RE.sub("<empty-line/>", html)
+        html = _BR_RE.sub("</p><p>", html)
+        html = _EMPTY_P_RE.sub("", html)
 
         soup = BeautifulSoup(html, "lxml")
         referenced_images: Set[str] = set()
