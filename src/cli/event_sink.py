@@ -2,6 +2,7 @@
 CLI EventSink для вывода событий pipeline в консоль и управления tqdm.
 """
 
+import threading
 from typing import Optional
 from tqdm import tqdm
 
@@ -22,24 +23,26 @@ class CLIEventSink:
 
     def __init__(self) -> None:
         self._chapter_pbar: Optional[tqdm] = None
+        self._lock = threading.RLock()
 
     def emit(self, event: PipelineEvent) -> None:
         """Обработка события pipeline."""
-        if isinstance(event, ChapterProgressEvent):
-            self._handle_chapter_progress(event)
-        elif isinstance(event, ChapterSkippedEvent):
-            self._write_line(f"\n⚠️ Глава {event.number} не обработана: {event.reason}")
-        elif isinstance(event, ImageWarningEvent):
-            self._write_line(f"\n⚠️ {event.reason}")
-        elif isinstance(event, StatusEvent):
-            if event.message:
+        with self._lock:
+            if isinstance(event, ChapterProgressEvent):
+                self._handle_chapter_progress(event)
+            elif isinstance(event, ChapterSkippedEvent):
+                self._write_line(f"\n⚠️ Глава {event.number} не обработана: {event.reason}")
+            elif isinstance(event, ImageWarningEvent):
+                self._write_line(f"\n⚠️ {event.reason}")
+            elif isinstance(event, StatusEvent):
+                if event.message:
+                    self._write_line(event.message)
+            elif isinstance(event, FormatFailedEvent):
+                self._write_line(f"\n❌ {event.format_name} не создан")
+            elif isinstance(event, NetworkRetryEvent):
+                self._write_line(f"\n⚠️ Ошибка сети ({event.status_code or 'соединение'}): {event.error}. Попытка {event.attempt}/{event.max_attempts}...")
+            elif isinstance(event, MessageEvent):
                 self._write_line(event.message)
-        elif isinstance(event, FormatFailedEvent):
-            self._write_line(f"\n❌ {event.format_name} не создан")
-        elif isinstance(event, NetworkRetryEvent):
-            self._write_line(f"\n⚠️ Ошибка сети ({event.status_code or 'соединение'}): {event.error}. Попытка {event.attempt}/{event.max_attempts}...")
-        elif isinstance(event, MessageEvent):
-            self._write_line(event.message)
 
     def _handle_chapter_progress(self, event: ChapterProgressEvent) -> None:
         if self._chapter_pbar is None:
@@ -70,7 +73,8 @@ class CLIEventSink:
 
     def close(self) -> None:
         """Очистка и закрытие всех активных ресурсов (tqdm)."""
-        self._close_chapter_pbar()
+        with self._lock:
+            self._close_chapter_pbar()
 
     def __enter__(self) -> "CLIEventSink":
         return self

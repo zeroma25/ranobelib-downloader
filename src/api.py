@@ -7,8 +7,10 @@ import random
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
-from typing import Any, Callable, Deque, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, Iterator, List, Optional
 from urllib.parse import urlparse
 
 import requests
@@ -38,6 +40,46 @@ class DomainRestrictedAuth(AuthBase):
 
 class OperationCancelledError(Exception):
     """Исключение, выбрасываемое при отмене операции."""
+
+
+
+class _ThreadSessionScope:
+    """Область владения сессиями пула потоков."""
+
+    def __init__(self) -> None:
+        self._sessions: set[requests.Session] = set()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def register(self, session: requests.Session) -> None:
+        """Регистрирует сессию в области. Если область уже закрыта, сразу закрывает сессию."""
+        should_close = False
+        with self._lock:
+            if not self._closed:
+                self._sessions.add(session)
+            else:
+                should_close = True
+
+        if should_close:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Закрывает все зарегистрированные сессии и очищает область (идемпотентно)."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            sessions_to_close = list(self._sessions)
+            self._sessions.clear()
+
+        for s in sessions_to_close:
+            try:
+                s.close()
+            except Exception:
+                pass
 
 
 class SharedBackpressure:
@@ -220,6 +262,9 @@ class RanobeLibAPI:
         if s is None:
             s = self._local.session = self._build_session()
             self._local.token_generation = -1
+            scope: Optional[_ThreadSessionScope] = getattr(self._local, "session_scope", None)
+            if scope is not None:
+                scope.register(s)
             
         with self._token_lock:
             generation = self._token_generation
@@ -244,6 +289,30 @@ class RanobeLibAPI:
             del self._local.session
             if hasattr(self._local, "token_generation"):
                 del self._local.token_generation
+
+    @contextmanager
+    def worker_pool(
+        self, max_workers: int = 8, thread_name_prefix: str = "api_worker"
+    ) -> Iterator[ThreadPoolExecutor]:
+        """Контекстный менеджер пула потоков с изолированной областью сессий."""
+        scope = _ThreadSessionScope()
+
+        def _init_thread(current_scope: _ThreadSessionScope) -> None:
+            self._local.session_scope = current_scope
+
+        executor = ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix=thread_name_prefix,
+            initializer=_init_thread,
+            initargs=(scope,),
+        )
+        try:
+            yield executor
+        finally:
+            try:
+                executor.shutdown(wait=True, cancel_futures=True)
+            finally:
+                scope.close()
 
     def cancel_pending_requests(self):
         """Установка флага отмены для ожидающих запросов."""

@@ -7,9 +7,10 @@ import os
 import re
 import threading
 import time
-from contextlib import contextmanager
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
@@ -32,6 +33,7 @@ from .settings import settings, DownloadOptions
 
 _SAVE_BATCH_SIZE = 20
 _MULTI_SPACE_RE = re.compile(r" +")
+IMAGE_DOWNLOAD_WORKERS = 8
 
 
 class FileManager:
@@ -234,7 +236,13 @@ class HtmlProcessor:
         self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
         self.operation_id: str = ensure_operation_id(operation_id)
 
-    def process_html_images(self, soup: BeautifulSoup, image_folder: Optional[str], branch_id: str) -> None:
+    def process_html_images(
+        self,
+        soup: BeautifulSoup,
+        image_folder: Optional[str],
+        branch_id: str,
+        executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
+    ) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
         if not image_folder:
             for img in soup.find_all("img"):
@@ -243,6 +251,7 @@ class HtmlProcessor:
                     img.insert_after(soup.new_tag("br"))
             return
 
+        valid_images: List[Tuple[Tag, str]] = []
         for img in soup.find_all("img"):
             if not isinstance(img, Tag):
                 continue
@@ -256,21 +265,52 @@ class HtmlProcessor:
                 img.decompose()
                 continue
 
-            final_filename = self.image_handler.download_image(
-                url=img_src,
-                folder=image_folder,
-                deduplicate=True,
-                filename_prefix=f"img_b{branch_id}",
-                event_sink=self.event_sink,
-                operation_id=self.operation_id,
-            )
+            valid_images.append((img, img_src))
 
-            if final_filename:
-                img["src"] = f"images/{final_filename}"
+        if not valid_images:
+            return
+
+        def _apply_download_result(img: Tag, filename: Optional[str]) -> None:
+            if filename:
+                img["src"] = f"images/{filename}"
                 img.insert_before(soup.new_tag("br"))
                 img.insert_after(soup.new_tag("br"))
             else:
                 img.decompose()
+
+        if len(valid_images) == 1 or executor_factory is None:
+            for img, img_src in valid_images:
+                filename = self.image_handler.download_image(
+                    url=img_src,
+                    folder=image_folder,
+                    deduplicate=True,
+                    filename_prefix=f"img_b{branch_id}",
+                    event_sink=self.event_sink,
+                    operation_id=self.operation_id,
+                )
+                _apply_download_result(img, filename)
+            return
+
+        executor = executor_factory()
+        tasks = [
+            (
+                img,
+                executor.submit(
+                    self.image_handler.download_image,
+                    url=img_src,
+                    folder=image_folder,
+                    deduplicate=True,
+                    filename_prefix=f"img_b{branch_id}",
+                    event_sink=self.event_sink,
+                    operation_id=self.operation_id,
+                ),
+            )
+            for img, img_src in valid_images
+        ]
+
+        for img, future in tasks:
+            filename = future.result()
+            _apply_download_result(img, filename)
 
     def convert_br_to_paragraphs(self, soup: BeautifulSoup) -> str:
         """Замена разрывов строк <br> вне абзацев на абзацы <p>...</p>."""
@@ -501,11 +541,23 @@ class ChapterLoader:
         total_dl_time = 0.0
         total_chapters = len(filtered)
 
-        with self._batch_saves():
+        with self._batch_saves(), ExitStack() as stack:
+            _image_executor: Optional[ThreadPoolExecutor] = None
+
+            def _get_image_executor() -> ThreadPoolExecutor:
+                nonlocal _image_executor
+                if _image_executor is None:
+                    _image_executor = stack.enter_context(
+                        self.api.worker_pool(IMAGE_DOWNLOAD_WORKERS, thread_name_prefix="img_dl")
+                    )
+                return _image_executor
+
             for i, ch_data in enumerate(filtered):
                 ch_start = time.time()
                 try:
-                    prep = self.prepare_single_chapter(ch_data, novel_info, image_folder)
+                    prep = self.prepare_single_chapter(
+                        ch_data, novel_info, image_folder, executor_factory=_get_image_executor
+                    )
                 except OperationCancelledError:
                     raise
                 except Exception as exc:
@@ -659,12 +711,23 @@ class ChapterLoader:
                 html = str(content)
         return html, chapter_name
 
-    def _prepare_chapter_content(self, html: str, image_folder: Optional[str], branch_id: str) -> str:
+    def _prepare_chapter_content(
+        self,
+        html: str,
+        image_folder: Optional[str],
+        branch_id: str,
+        executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
+    ) -> str:
         """Скачивание изображений, замена путей и перевод <br> в параграфы."""
         if not html:
             return ""
         soup = BeautifulSoup(html, "lxml")
-        self.html_processor.process_html_images(soup, image_folder, branch_id)
+        if executor_factory is not None:
+            self.html_processor.process_html_images(
+                soup, image_folder, branch_id, executor_factory=executor_factory
+            )
+        else:
+            self.html_processor.process_html_images(soup, image_folder, branch_id)
         self.html_processor.cleanup_html_text(soup)
         return self.html_processor.convert_br_to_paragraphs(soup)
 
@@ -673,6 +736,7 @@ class ChapterLoader:
         ch_data: Mapping[str, Any],
         novel_info: Mapping[str, Any],
         image_folder: Optional[str] = None,
+        executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
     ) -> Dict[str, Any]:
         """Загрузка, кэширование и подготовка содержимого одной главы."""
         ch_info = ch_data.get("chapter", {}) if isinstance(ch_data, Mapping) else {}
@@ -706,7 +770,12 @@ class ChapterLoader:
                     novel_id, branch_id, volume, number, chapter_name, raw_html
                 )
 
-        processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
+        if executor_factory is not None:
+            processed_html = self._prepare_chapter_content(
+                raw_html, image_folder, branch_id, executor_factory=executor_factory
+            )
+        else:
+            processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
 
         if self.options.add_translator and isinstance(branch, dict):
             translator_names = []
@@ -787,8 +856,13 @@ class ContentProcessor:
         ch_data: Mapping[str, Any],
         novel_info: Mapping[str, Any],
         image_folder: Optional[str] = None,
+        executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
     ) -> Dict[str, Any]:
         """Публичный фасадный метод загрузки и подготовки одной главы."""
+        if executor_factory is not None:
+            return self.chapter_loader.prepare_single_chapter(
+                ch_data, novel_info, image_folder, executor_factory=executor_factory
+            )
         return self.chapter_loader.prepare_single_chapter(ch_data, novel_info, image_folder)
 
     @classmethod

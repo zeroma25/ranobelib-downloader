@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import logging
 import re
+import threading
 import types
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence, Union, runtime_checkable
 from urllib.parse import urlsplit, urlunsplit
@@ -307,6 +308,7 @@ class SafeEventSink:
         target: Optional[Union[EventSink, Callable[[PipelineEvent], None]]] = None,
         custom_logger: Optional[logging.Logger] = None,
     ) -> None:
+        self._lock = threading.RLock()
         if target is None:
             self._target: EventSink = NULL_EVENT_SINK
         elif isinstance(target, SafeEventSink):
@@ -328,10 +330,11 @@ class SafeEventSink:
         self._logger: logging.Logger = custom_logger if custom_logger is not None else logger
 
     def emit(self, event: PipelineEvent) -> None:
-        try:
-            self._target.emit(event)
-        except Exception as exc:
-            self._logger.exception("Исключение в EventSink (%s): %s", type(self._target).__name__, exc)
+        with self._lock:
+            try:
+                self._target.emit(event)
+            except Exception as exc:
+                self._logger.exception("Исключение в EventSink (%s): %s", type(self._target).__name__, exc)
 
 
 class CompositeEventSink:
@@ -342,11 +345,13 @@ class CompositeEventSink:
         sinks: Sequence[Union[EventSink, Callable[[PipelineEvent], None]]],
         custom_logger: Optional[logging.Logger] = None,
     ) -> None:
+        self._lock = threading.RLock()
         self._sinks = tuple(SafeEventSink(s, custom_logger=custom_logger) for s in sinks)
 
     def emit(self, event: PipelineEvent) -> None:
-        for sink in self._sinks:
-            sink.emit(event)
+        with self._lock:
+            for sink in self._sinks:
+                sink.emit(event)
 
 
 class CallbackEventSink:
