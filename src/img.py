@@ -10,6 +10,7 @@ import secrets
 import shutil
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Optional, Tuple, TYPE_CHECKING
 
 import requests
@@ -43,6 +44,7 @@ READ_TIMEOUT = 30
 PARTIAL_HASH_BYTES = 64 * 1024
 EARLY_ABORT_MIN_REMAINING_BYTES = 512 * 1024
 MAX_IMAGE_DIMENSION = 800
+MAX_COMPRESS_WORKERS = 4
 
 
 class ImageHandler:
@@ -602,12 +604,18 @@ class ImageHandler:
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
+        if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+            raise OperationCancelledError("Операция сжатия отменена")
+
         in_place = os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(dst_path))
         tmp_path = f"{dst_path}.{uuid.uuid4().hex[:8]}.tmp"
         needs_replace = False
 
         try:
             with Image.open(src_path) as img:
+                if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                    raise OperationCancelledError("Операция сжатия отменена")
+
                 if img.format == "GIF" and getattr(img, "is_animated", False):
                     if not in_place:
                         shutil.copy2(src_path, dst_path)
@@ -620,6 +628,9 @@ class ImageHandler:
                     new_size = (int(width * ratio), int(height * ratio))
                     resample_filter = getattr(Image, "LANCZOS", getattr(Image, "ANTIALIAS", 0))
                     resized_img = img.resize(new_size, resample_filter)
+
+                    if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                        raise OperationCancelledError("Операция сжатия отменена")
                     
                     save_kwargs = {}
                     if img_format in ("JPEG", "WEBP"):
@@ -632,6 +643,13 @@ class ImageHandler:
                         shutil.copy2(src_path, dst_path)
                     return False
 
+        except OperationCancelledError:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
         except Exception as e:
             if event_sink:
                 event_sink.emit(
@@ -649,6 +667,14 @@ class ImageHandler:
             if not in_place:
                 shutil.copy2(src_path, dst_path)
             return False
+
+        if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise OperationCancelledError("Операция сжатия отменена")
 
         if needs_replace:
             try:
@@ -678,20 +704,58 @@ class ImageHandler:
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
     ) -> None:
-        """Сжатие всех изображений из исходной папки в целевую."""
+        """Сжатие всех изображений из исходной папки в целевую с распараллеливанием."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
-        os.makedirs(target_folder, exist_ok=True)
+        if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+            raise OperationCancelledError("Операция сжатия отменена")
+
         if not os.path.exists(source_folder):
             return
 
-        for filename in os.listdir(source_folder):
-            src_path = os.path.join(source_folder, filename)
-            dst_path = os.path.join(target_folder, filename)
-            if not os.path.isfile(src_path):
-                continue
-            self._compress_image(src_path, dst_path, event_sink=event_sink, operation_id=operation_id)
+        os.makedirs(target_folder, exist_ok=True)
+        filenames = [
+            f for f in os.listdir(source_folder)
+            if os.path.isfile(os.path.join(source_folder, f))
+        ]
+
+        if not filenames:
+            return
+
+        if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+            raise OperationCancelledError("Операция сжатия отменена")
+
+        workers = min(MAX_COMPRESS_WORKERS, (os.cpu_count() or 1))
+
+        if workers <= 1 or len(filenames) < 2:
+            for filename in filenames:
+                if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                    raise OperationCancelledError("Операция сжатия отменена")
+                src_path = os.path.join(source_folder, filename)
+                dst_path = os.path.join(target_folder, filename)
+                self._compress_image(src_path, dst_path, event_sink=event_sink, operation_id=operation_id)
+            return
+
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="compress")
+        try:
+            futures = [
+                pool.submit(
+                    self._compress_image,
+                    os.path.join(source_folder, f),
+                    os.path.join(target_folder, f),
+                    event_sink=event_sink,
+                    operation_id=operation_id,
+                )
+                for f in filenames
+            ]
+
+            for future in as_completed(futures):
+                if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                    raise OperationCancelledError("Операция сжатия отменена")
+                future.result()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def _get_file_hash(
         self,
