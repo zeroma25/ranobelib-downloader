@@ -197,25 +197,6 @@ class RanobeLibAuth:
             return token_data["access_token"]
         return None
 
-    def finish_authorization(self, auth_data: Mapping[str, str]) -> Optional[str]:
-        """Завершает процесс авторизации, обменивая код на токен (без проверки state)."""
-        code = auth_data.get("code")
-        secret = auth_data.get("secret")
-        redirect_uri = auth_data.get("redirect_uri")
-
-        if not all([code, secret, redirect_uri]):
-            raise ValueError("Отсутствуют необходимые данные для завершения авторизации.")
-
-        token_data = self._exchange_code_for_token(code, secret, redirect_uri)  # type: ignore
-        if token_data and "access_token" in token_data:
-            self.api.set_token(token_data["access_token"])
-            self.save_token(token_data)
-            logger.info("Успешно получен access_token")
-            return token_data["access_token"]
-        else:
-            logger.warning("Ответ сервера авторизации не содержит access_token")
-            return None
-
     def login_with_direct_token(self, token: str) -> Optional[str]:
         """Прямая авторизация по готовому токену."""
         normalized = normalize_direct_token(token)

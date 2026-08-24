@@ -57,12 +57,6 @@ def parse_cli_auth_input(raw_value: str) -> Optional[CliAuthInput]:
     if len(raw) > MIN_DIRECT_TOKEN_LENGTH:
         return CliAuthInput(kind=CliAuthInputKind.DIRECT_TOKEN, token=raw)
 
-    if " " not in raw:
-        return CliAuthInput(
-            kind=CliAuthInputKind.OAUTH_CALLBACK,
-            callback=OAuthCallback(code=raw),
-        )
-
     return None
 
 
@@ -88,21 +82,6 @@ def authorize_with_cli(auth: RanobeLibAuth) -> Optional[str]:
 
     if parsed_input.kind == CliAuthInputKind.OAUTH_CALLBACK and parsed_input.callback:
         callback = parsed_input.callback
-        if (
-            callback.code
-            and not callback.state
-            and not callback.error
-            and "://" not in user_input
-            and "?" not in user_input
-            and "&" not in user_input
-            and "=" not in user_input
-        ):
-            callback = OAuthCallback(
-                code=callback.code,
-                state=auth_details.get("state"),
-                error=callback.error,
-                error_description=callback.error_description,
-            )
 
         try:
             token = auth.complete_oauth_callback(auth_details, callback)
