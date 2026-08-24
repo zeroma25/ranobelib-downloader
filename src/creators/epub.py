@@ -32,6 +32,7 @@ class EpubCreator(BookCreator):
         total_volumes: Optional[int] = None,
     ) -> str:
         """Создание EPUB файла с главами новеллы."""
+        self._check_cancelled()
         book = epub.EpubBook()
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
@@ -64,7 +65,9 @@ class EpubCreator(BookCreator):
         title = self.parser.decode_html_entities(book.title)
         
         with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as epub_filename:
+            self._check_cancelled()
             epub.write_epub(epub_filename, book, {})
+            self._check_cancelled()
 
         return epub_filename
 
@@ -135,6 +138,7 @@ class EpubCreator(BookCreator):
             )
         )
         for i, prep in enumerate(prepared_chapters):
+            self._check_cancelled()
             vol_num = str(prep["volume"])
             chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
             chapter_title = html_lib.escape(chapter_title_raw)
@@ -179,6 +183,7 @@ class EpubCreator(BookCreator):
             return
 
         for filename in referenced_images:
+            self._check_cancelled()
             if filename.startswith("cover."):
                 continue
 

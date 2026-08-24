@@ -121,6 +121,7 @@ class Fb2Creator(BookCreator):
         total_volumes: Optional[int] = None,
     ) -> str:
         """Создание FB2-файла с главами новеллы."""
+        self._check_cancelled()
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
         if prepared_chapters is None:
@@ -143,6 +144,7 @@ class Fb2Creator(BookCreator):
                 )
                 self._write_binaries(f, image_folder, referenced_images, cover_filename)
                 f.write("</FictionBook>")
+                self._check_cancelled()
 
         return fb2_filename
 
@@ -377,14 +379,17 @@ class Fb2Creator(BookCreator):
         )
         
         for i, prep in enumerate(prepared_chapters, 1):
+            self._check_cancelled()
             vol_num = str(prep["volume"])
             volume_chapters.setdefault(vol_num, []).append((i, prep))
 
         f.write("<body>\n")
         
         def process_and_write_chapter(index: int, prep: Dict[str, Any], v_num: str):
+            self._check_cancelled()
             chapter_title = self._chapter_title(prep, v_num, total_volumes)
             fb2_fragment, images = self._html_to_fb2(prep["html"])
+            self._check_cancelled()
             all_referenced_images.update(images)
             
             f.write(f'<section id="ch{index}"><title><p>{saxutils.escape(chapter_title)}</p></title>\n')
@@ -418,6 +423,7 @@ class Fb2Creator(BookCreator):
             all_images.add(cover_filename)
 
         for filename in sorted(all_images):
+            self._check_cancelled()
             image_path = os.path.join(image_folder, filename)
             if not os.path.exists(image_path):
                 self.event_sink.emit(
@@ -433,6 +439,7 @@ class Fb2Creator(BookCreator):
                 f.write(f'<binary id={saxutils.quoteattr(filename)} content-type="{mime}">')
                 with open(image_path, "rb") as img:
                     while chunk := img.read(57 * 1024):
+                        self._check_cancelled()
                         f.write(base64.b64encode(chunk).decode("ascii"))
                 f.write("</binary>\n")
             except OSError as e:

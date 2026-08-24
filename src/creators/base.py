@@ -5,6 +5,7 @@
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, TYPE_CHECKING
 
+from ..api import OperationCancelledError
 from ..branches import parse_volume_number
 from ..events import EventSink, NULL_EVENT_SINK, ensure_operation_id
 
@@ -53,6 +54,13 @@ class BookCreator(ABC):
     def options(self) -> "DownloadOptions":
         """Неизменяемый снимок настроек текущей операции загрузки."""
         return self.processor.options
+
+    def _check_cancelled(self) -> None:
+        """Прервать создание формата, если операция была отменена."""
+        api = getattr(self.processor, "api", None)
+        cancellation_event = getattr(api, "cancellation_event", None)
+        if cancellation_event is not None and cancellation_event.is_set() is True:
+            raise OperationCancelledError("Операция отменена")
 
     def _group_by_volume(
         self, chapters: List[Dict[str, Any]]

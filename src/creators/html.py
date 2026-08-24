@@ -33,6 +33,7 @@ class HtmlCreator(BookCreator):
         total_volumes: Optional[int] = None,
     ) -> str:
         """Создание HTML файла с главами новеллы."""
+        self._check_cancelled()
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
         if prepared_chapters is None:
@@ -62,6 +63,7 @@ class HtmlCreator(BookCreator):
                     image_folder,
                     total_volumes,
                 )
+                self._check_cancelled()
 
         return html_filename
 
@@ -106,10 +108,12 @@ class HtmlCreator(BookCreator):
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
         for vol_num, chapters_in_vol in sorted_volumes:
+            self._check_cancelled()
             if self.options.group_by_volumes and total_volumes > 1:
                 f.write(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>\n')
 
             for prep in chapters_in_vol:
+                self._check_cancelled()
                 chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 
@@ -118,6 +122,7 @@ class HtmlCreator(BookCreator):
                 f.write(f'<h3 class="chapter-title">{chapter_title}</h3>\n')
                 
                 embedded_html = self._embed_images_in_html(prep["html"], image_folder)
+                self._check_cancelled()
                 f.write(f'{embedded_html}\n</div>\n')
 
         f.write("</main>\n</body>\n</html>\n")
@@ -276,12 +281,14 @@ class HtmlCreator(BookCreator):
 
         toc_list_parts = ['<ul class="toc-main-list">']
         for vol_num, chapters_in_vol in sorted_volumes:
+            self._check_cancelled()
             if has_volumes:
                 toc_list_parts.append(
                     f'<li><div class="toc-volume-header open"><strong>Том {vol_num}</strong></div><ul class="toc-volume-chapters open">'
                 )
 
             for prep in chapters_in_vol:
+                self._check_cancelled()
                 chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 

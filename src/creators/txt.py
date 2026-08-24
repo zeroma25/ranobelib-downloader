@@ -29,6 +29,7 @@ class TxtCreator(BookCreator):
         total_volumes: Optional[int] = None,
     ) -> str:
         """Создание TXT файла с главами новеллы."""
+        self._check_cancelled()
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
         if prepared_chapters is None:
@@ -50,6 +51,7 @@ class TxtCreator(BookCreator):
         with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as txt_filename:
             with open(txt_filename, "w", encoding="utf-8") as f:
                 self._write_text_content(f, novel_info, prepared_chapters, total_volumes)
+                self._check_cancelled()
 
         return txt_filename
 
@@ -73,12 +75,16 @@ class TxtCreator(BookCreator):
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
 
         for vol_num, chapters_in_vol in sorted_volumes:
+            self._check_cancelled()
             if self.options.group_by_volumes and total_volumes > 1:
                 f.write(f"Том {vol_num}\n\n")
                 f.write("-" * 60 + "\n\n")
 
             for prep in chapters_in_vol:
-                f.write(self._format_chapter_to_text(prep, vol_num, total_volumes) + "\n")
+                self._check_cancelled()
+                chapter_text = self._format_chapter_to_text(prep, vol_num, total_volumes)
+                self._check_cancelled()
+                f.write(chapter_text + "\n")
 
     def _format_chapter_to_text(
         self, prepared_chapter: Dict[str, Any], volume: str, total_volumes: int

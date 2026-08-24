@@ -280,6 +280,9 @@ class DownloadService:
 
             total_formats = len(request.format_ids)
             for idx, fmt_id in enumerate(request.format_ids):
+                if self.api.cancellation_event.is_set() is True:
+                    raise OperationCancelledError("Операция отменена")
+
                 creator_cls = self.creators_registry.get(fmt_id)
                 if not creator_cls:
                     error_msg = f"Неизвестный формат: {fmt_id}"
@@ -299,6 +302,8 @@ class DownloadService:
                         total_volumes=total_volumes,
                     )
                     created_files.append(filename)
+                    if self.api.cancellation_event.is_set() is True:
+                        raise OperationCancelledError("Операция отменена")
                     created_format_name = getattr(creator, "format_name", None)
                     if not isinstance(created_format_name, str):
                         created_format_name = str(fmt_id)
