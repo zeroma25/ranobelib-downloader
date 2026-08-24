@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
 
 from ..api import OperationCancelledError, RanobeLibAPI
-from ..branches import find_branch
+from ..branches import find_branch, format_team_names
 from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
@@ -428,14 +428,7 @@ class PreviewDialog(QDialog):
             chapter_title += f" - {chapter_name}"
 
         branch_info = find_branch(self.chapter_info, self.branch_id)
-
-        team_name = "Неизвестный переводчик"
-        if branch_info and isinstance(branch_info, dict):
-            teams = branch_info.get("teams", [])
-            if teams:
-                team_names = [team.get("name", "") for team in teams if team.get("name")]
-                if team_names:
-                    team_name = ", ".join(team_names)
+        team_name = format_team_names(branch_info)
 
         window_title = f"{chapter_title} [{team_name}]"
         self.setWindowTitle(window_title)

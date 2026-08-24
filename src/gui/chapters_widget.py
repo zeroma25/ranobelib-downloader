@@ -5,13 +5,18 @@
 import base64
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Mapping, Set, Tuple
 
 from PyQt6.QtCore import QSize, QTimer, Qt
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
-from ..branches import branch_sort_key, extract_branch_id, get_formatted_branches_with_teams
+from ..branches import (
+    branch_sort_key,
+    extract_branch_id,
+    extract_team_names,
+    get_formatted_branches_with_teams,
+)
 from ..cache import ChapterCache
 from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
@@ -242,18 +247,13 @@ class ChaptersWidget(QWidget):
         self.branch_priority = {}
 
         for chapter in self.chapters_data or []:
-            for branch in chapter.get("branches", []):
-                if not isinstance(branch, dict):
+            for branch in chapter.get("branches", []) or []:
+                if not isinstance(branch, (dict, Mapping)):
                     continue
 
                 branch_id = extract_branch_id(branch)
-                teams_list = branch.get("teams", []) or []
-                team_names = [team.get("name", "Неизвестный") for team in teams_list]
-                if not team_names:
-                    team_names = ["Неизвестный"]
-
-                display_group = tuple(team_names)
-                key_group = tuple(sorted(team_names))
+                display_group = extract_team_names(branch)
+                key_group = tuple(sorted(display_group))
 
                 if key_group not in seen_global_keys:
                     seen_global_keys.add(key_group)
@@ -283,20 +283,11 @@ class ChaptersWidget(QWidget):
             num_str = str(chapter.get("number", "0"))
 
             precomputed_translations = []
-            for branch in chapter.get("branches", []):
+            for branch in chapter.get("branches", []) or []:
                 branch_id = extract_branch_id(branch)
-                teams = []
-                current_group_tuple = tuple()
-
-                if isinstance(branch, dict):
-                    teams_list = branch.get("teams", []) or []
-                    teams = [team.get("name", "Неизвестный") for team in teams_list]
-                    if not teams:
-                        teams = ["Неизвестный"]
-                    current_group_tuple = tuple(sorted(teams))
-                elif branch is not None:
-                    teams = ["Неизвестный"]
-                    current_group_tuple = ("Неизвестный",)
+                display_group = extract_team_names(branch)
+                current_group_tuple = tuple(sorted(display_group))
+                teams = list(display_group)
 
                 priority = self.branch_priority.get(str(branch_id), 999999)
                 key = (vol_str, num_str, str(branch_id))

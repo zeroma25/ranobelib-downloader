@@ -11,7 +11,12 @@ from PyQt6.QtWidgets import QMenu, QTreeWidgetItem, QTreeWidgetItemIterator, QTr
 import base64
 
 from ..api import RanobeLibAPI
-from ..branches import extract_branch_id, get_default_branch_chapters, parse_volume_number
+from ..branches import (
+    DEFAULT_TEAM_NAME,
+    extract_branch_id,
+    get_default_branch_chapters,
+    parse_volume_number,
+)
 from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
@@ -212,7 +217,7 @@ class ChapterTree(QTreeWidget):
                             trans_info = translations[0]
                             branch_id = trans_info["id"]
                             teams = trans_info["teams"]
-                            translator_name = ", ".join(teams) if teams else "Неизвестный"
+                            translator_name = ", ".join(teams) if teams else DEFAULT_TEAM_NAME
                             coloring_team_name = teams[0] if teams else translator_name
 
                             full_title = f"{chapter_title} [{translator_name}]"
@@ -250,7 +255,7 @@ class ChapterTree(QTreeWidget):
                                 branch_id = trans_info["id"]
                                 teams = trans_info["teams"]
 
-                                translator_name = ", ".join(teams) if teams else "Неизвестный"
+                                translator_name = ", ".join(teams) if teams else DEFAULT_TEAM_NAME
                                 coloring_team_name = teams[0] if teams else translator_name
                                 display_name = f"[{translator_name}]"
 

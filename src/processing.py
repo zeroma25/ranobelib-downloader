@@ -14,8 +14,14 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
-from .api import RanobeLibAPI, OperationCancelledError
-from .branches import extract_branch_id, find_branch, parse_chapter_number, parse_volume_number
+from .api import OperationCancelledError, RanobeLibAPI
+from .branches import (
+    extract_branch_id,
+    find_branch,
+    format_team_names,
+    parse_chapter_number,
+    parse_volume_number,
+)
 from .cache import ChapterCache
 from .events import (
     ChapterProgressEvent,
@@ -777,23 +783,8 @@ class ChapterLoader:
         else:
             processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
 
-        if self.options.add_translator and isinstance(branch, dict):
-            translator_names = []
-
-            teams = branch.get("teams")
-            if teams and isinstance(teams, list):
-                translator_names.extend([team.get("name") for team in teams if team.get("name")])
-
-            team_info = branch.get("team")
-            if not translator_names and team_info and isinstance(team_info, dict):
-                team_name = team_info.get("name")
-                if team_name:
-                    translator_names.append(team_name)
-
-            if not translator_names:
-                translator_names.append("Неизвестный")
-
-            translator_str = "Переводчик: " + ", ".join(filter(None, translator_names))
+        if self.options.add_translator and isinstance(branch, (dict, Mapping)):
+            translator_str = "Переводчик: " + format_team_names(branch)
             translator_html = (
                 '<p class="translator" style="text-align: right;">'
                 f"<strong><em>{html_lib.escape(translator_str)}</em></strong></p>"

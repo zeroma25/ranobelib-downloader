@@ -6,6 +6,58 @@ from collections import defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 
+DEFAULT_TEAM_NAME: str = "Неизвестный"
+
+
+def normalize_team_name(name: Any, default: Optional[str] = None) -> Optional[str]:
+    """Нормализует имя команды переводчиков: преобразует в строку, обрезает пробелы."""
+    if name is not None:
+        text = str(name).strip()
+        if text:
+            return text
+    return default
+
+
+def extract_team_names(
+    branch: Any,
+    default: Optional[str] = DEFAULT_TEAM_NAME,
+) -> Tuple[str, ...]:
+    """Извлекает нормализованный кортеж названий команд переводчиков из объекта ветки."""
+    raw_names: List[str] = []
+
+    if isinstance(branch, (dict, Mapping)):
+        teams = branch.get("teams")
+        if isinstance(teams, (list, tuple)):
+            for team in teams:
+                if isinstance(team, (dict, Mapping)):
+                    clean_name = normalize_team_name(team.get("name"))
+                    if clean_name:
+                        raw_names.append(clean_name)
+
+        if not raw_names:
+            team_info = branch.get("team")
+            if isinstance(team_info, (dict, Mapping)):
+                clean_name = normalize_team_name(team_info.get("name"))
+                if clean_name:
+                    raw_names.append(clean_name)
+
+    unique_names = tuple(dict.fromkeys(raw_names))
+    if unique_names:
+        return unique_names
+
+    return (default,) if default is not None else ()
+
+
+def format_team_names(
+    branch: Any,
+    default: Optional[str] = DEFAULT_TEAM_NAME,
+    separator: str = ", ",
+) -> str:
+    """Формирует строку названий команд переводчиков через разделитель."""
+    names = extract_team_names(branch, default=default)
+    return separator.join(names)
+
+
 def extract_branch_id(branch: Any) -> str:
     """Извлекает ID ветки из объекта ветки."""
     if isinstance(branch, dict):
@@ -216,7 +268,9 @@ def get_default_branch_chapters(
 def _get_base_branches_from_novel_info(novel_info: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Извлечение базовой информации о ветках и командах из данных о новелле."""
     branches = {}
-    for team in novel_info.get("teams", []):
+    for team in novel_info.get("teams", []) or []:
+        if not isinstance(team, (dict, Mapping)):
+            continue
         details = team.get("details", {}) or {}
         branch_id_raw = details.get("branch_id")
         branch_id = str(branch_id_raw if branch_id_raw is not None else "0")
@@ -224,10 +278,11 @@ def _get_base_branches_from_novel_info(novel_info: Dict[str, Any]) -> Dict[str, 
         if branch_id not in branches:
             branches[branch_id] = {"id": branch_id, "teams": [], "active_teams": []}
 
+        clean_name = normalize_team_name(team.get("name"), default=DEFAULT_TEAM_NAME)
         team_info = {
             "id": team.get("id", 0),
-            "name": team.get("name", "Неизвестный"),
-            "is_active": details.get("is_active", False),
+            "name": clean_name,
+            "is_active": bool(details.get("is_active", False)),
         }
         branches[branch_id]["teams"].append(team_info)
         if team_info["is_active"]:
@@ -242,7 +297,7 @@ def _get_chapter_counts_by_branch(chapters_data: List[Dict[str, Any]]) -> Dict[s
     """Подсчет количества глав для каждой ветки."""
     counts = defaultdict(int)
     for chapter in chapters_data:
-        for branch in chapter.get("branches", []):
+        for branch in chapter.get("branches", []) or []:
             branch_id = extract_branch_id(branch)
             counts[branch_id] += 1
     return counts
@@ -252,34 +307,41 @@ def _get_teams_by_branch(chapters_data: List[Dict[str, Any]]) -> Dict[str, Set[s
     """Извлечение команд переводчиков из данных о главах и сопоставление их с ветками."""
     teams = defaultdict(set)
     for chapter in chapters_data:
-        for branch in chapter.get("branches", []):
-            if not isinstance(branch, dict):
+        for branch in chapter.get("branches", []) or []:
+            if not isinstance(branch, (dict, Mapping)):
                 continue
 
             branch_id = extract_branch_id(branch)
-            teams_list = branch.get("teams", []) or []
-            if teams_list:
-                for team in teams_list:
-                    teams[branch_id].add(team.get("name", "Неизвестный"))
-            elif not teams_list:
-                team_info = branch.get("team")
-                if team_info and isinstance(team_info, dict) and team_info.get("name"):
-                    teams[branch_id].add(team_info.get("name"))
-                else:
-                    teams[branch_id].add("Неизвестный")
+            teams[branch_id].update(extract_team_names(branch, default=DEFAULT_TEAM_NAME))
     return teams
 
 
 def _format_branch_name(branch_id: str, branch_info: Dict[str, Any]) -> str:
     """Формирование основного отображаемого имени для ветки."""
-    if branch_info["active_teams"]:
-        return ", ".join([team["name"] for team in branch_info["active_teams"]])
+    active_teams = branch_info.get("active_teams") or []
+    if active_teams:
+        active_names = [
+            normalized
+            for team in active_teams
+            if isinstance(team, (dict, Mapping))
+            and (normalized := normalize_team_name(team.get("name"))) is not None
+        ]
+        if active_names:
+            return ", ".join(dict.fromkeys(active_names))
 
-    if branch_info["teams"]:
-        min_id_team = min(branch_info["teams"], key=lambda t: t.get("id", 0))
-        return min_id_team["name"]
+    teams = branch_info.get("teams") or []
+    if teams:
+        valid_teams = [
+            (branch_sort_key(team.get("id") if team.get("id") is not None else 0), normalized)
+            for team in teams
+            if isinstance(team, (dict, Mapping))
+            and (normalized := normalize_team_name(team.get("name"))) is not None
+        ]
+        if valid_teams:
+            min_id_team = min(valid_teams, key=lambda t: t[0])
+            return min_id_team[1]
 
-    return "Неизвестный"
+    return DEFAULT_TEAM_NAME
 
 
 def parse_chapter_number(number_str: str) -> tuple:
