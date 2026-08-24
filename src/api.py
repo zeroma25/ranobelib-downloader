@@ -94,14 +94,6 @@ class SharedBackpressure:
         with self._lock:
             return max(0.0, self._blocked_until - time.monotonic())
 
-    def wait_for(self, cancel: threading.Event) -> None:
-        while True:
-            delay = self.blocked_for()
-            if delay <= 0:
-                return
-            if cancel.wait(min(delay, 0.5)):
-                raise OperationCancelledError("Операция отменена")
-
     def observe(self, response: requests.Response) -> None:
         raw = response.headers.get("Retry-After", "")
         if response.status_code != 429 and not (response.status_code == 503 and raw):

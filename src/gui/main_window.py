@@ -4,7 +4,6 @@
 
 import base64
 import html as html_lib
-import re
 from typing import Any, Dict, List, Optional
 from collections import OrderedDict
 

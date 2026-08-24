@@ -133,11 +133,6 @@ def parse_oauth_callback(value: str) -> OAuthCallback:
     return OAuthCallback(code=raw)
 
 
-def extract_oauth_code(value: str) -> Optional[str]:
-    """Извлечение кода авторизации (convenience-обёртка над parse_oauth_callback)."""
-    return parse_oauth_callback(value).code
-
-
 class RanobeLibAuth:
     """Класс для работы с аутентификацией в API RanobeLIB"""
 

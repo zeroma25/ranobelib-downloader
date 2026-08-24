@@ -454,10 +454,6 @@ class ChapterTree(QTreeWidget):
 
             self._stats_update_timer.start(75)
 
-    def _update_stats_on_change(self, item: QTreeWidgetItem, column: int):
-        """Совместимость со старым слотом обновления статистики"""
-        self._on_item_changed(item, column)
-
     def _update_stats(self):
         """Обновляет статистику выбранных глав"""
         self._stats_update_timer.stop()

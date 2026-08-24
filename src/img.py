@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from .api import RanobeLibAPI, OperationCancelledError
 from .cache import ChapterCache
-from .events import EventSink, ImageWarningEvent, NULL_EVENT_SINK, ensure_operation_id
+from .events import EventSink, ImageWarningEvent, ensure_operation_id
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions

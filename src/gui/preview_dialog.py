@@ -249,7 +249,6 @@ class PreviewDialog(QDialog):
         self.font_size = 12
         self.min_font_size = 8
         self.max_font_size = 24
-        self.base_zoom_factor = 1.0
         self.current_zoom_factor = 1.0
 
         self._setup_ui()

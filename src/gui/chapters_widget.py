@@ -3,7 +3,6 @@
 """
 
 import base64
-import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Set, Tuple
 
@@ -200,18 +199,6 @@ class ChaptersWidget(QWidget):
     def _on_filters_changed(self):
         """Слот для объединения серии сигналов фильтра через таймер (дебаунс)."""
         self._filter_timer.start(25)
-
-    def get_selected_chapters_and_formats(self) -> Tuple[List[Dict[str, Any]], List[str], str]:
-        """Возвращает кортеж с выбранными главами, форматами и путем сохранения."""
-        self.flush_filter_updates()
-        selected_chapters = self.get_selected_chapters()
-        selected_formats = self.settings_widget.get_selected_formats()
-        save_directory = self.settings_widget.get_save_directory()
-        return selected_chapters, selected_formats, save_directory
-
-    def get_settings_widget(self) -> SettingsWidget:
-        """Возвращает экземпляр виджета настроек."""
-        return self.settings_widget
 
     def update_chapters(self, novel_info: Dict[str, Any], chapters_data: List[Dict[str, Any]]):
         """Обновление списка глав на основе данных новеллы"""

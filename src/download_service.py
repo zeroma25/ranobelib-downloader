@@ -31,15 +31,6 @@ from .processing import ContentProcessor
 from .settings import DownloadOptions, settings
 
 
-def _safe_call(func: Optional[Callable[..., Any]], *args: Any) -> None:
-    """Безопасный вызов коллбэка с подавлением исключений интерфейса."""
-    if func is not None:
-        try:
-            func(*args)
-        except Exception:
-            pass
-
-
 @dataclass(frozen=True)
 class DownloadRequest:
     """Запрос на загрузку новеллы и создание книг."""
