@@ -8,9 +8,12 @@ import os
 import sqlite3
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import re
 import shutil
+import urllib.parse
 import zlib
 
+from .novel_service import safe_novel_id
 from .settings import USER_DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -48,6 +51,32 @@ def _unpack_html(blob: Any) -> Optional[str]:
     if blob is None:
         return ""
     return str(blob)
+
+
+def _extract_safe_image_filename(img_url: str) -> Optional[str]:
+    """Извлекает безопасное имя файла из URL или относительного пути изображения."""
+    if not img_url or not isinstance(img_url, str) or img_url.startswith("data:"):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(img_url)
+        path = urllib.parse.unquote(parsed.path)
+    except Exception:
+        return None
+
+    if path.endswith(("/", "\\")):
+        return None
+
+    normalized = path.replace("\\", "/")
+    segments = normalized.split("/")
+    if any(part in (".", "..") for part in segments):
+        return None
+
+    filename = os.path.basename(normalized)
+    if not filename or filename in (".", ".."):
+        return None
+    if re.search(r'[\\/*?:"<>|\x00-\x1f]', filename):
+        return None
+    return filename
 
 
 class ChapterCache:
@@ -265,21 +294,88 @@ class ChapterCache:
         """Сохранение одной главы в кэш."""
         self.save_chapters([(novel_id, branch_id, volume, number, name, raw_html)])
 
+    @classmethod
+    def get_image_folder_name(cls, novel_id: Any, is_cached: bool = True) -> str:
+        """Имя папки картинок (для базы данных и относительных путей)."""
+        sid = safe_novel_id(novel_id)
+        prefix = "cache_images_" if is_cached else "temp_images_"
+        return f"{prefix}{sid}"
+
+    @classmethod
+    def resolve_image_dir(cls, cache_dir: str, novel_id: Any, is_cached: bool = True) -> str:
+        """Абсолютный проверенный путь к папке картинок новеллы с защитой от Path Traversal."""
+        folder_basename = cls.get_image_folder_name(novel_id, is_cached=is_cached)
+        real_cache_dir = os.path.realpath(cache_dir)
+        real_full_path = os.path.realpath(os.path.join(real_cache_dir, folder_basename))
+
+        norm_base = os.path.normcase(real_cache_dir)
+        norm_full = os.path.normcase(real_full_path)
+        try:
+            common = os.path.commonpath([norm_base, norm_full])
+        except ValueError:
+            raise ValueError(f"Недопустимый путь кэша: {real_full_path}")
+
+        if common != norm_base:
+            raise ValueError(f"Недопустимый путь кэша: {real_full_path}")
+        return real_full_path
+
+    def get_image_folder_basename(self, novel_id: Any, is_cached: bool = True) -> str:
+        """Имя папки картинок для текущего экземпляра кэша."""
+        return self.get_image_folder_name(novel_id, is_cached=is_cached)
+
+    def get_image_dir(self, novel_id: Any, is_cached: bool = True) -> str:
+        """Абсолютный проверенный путь к папке картинок в текущей cache_dir."""
+        return self.resolve_image_dir(self.cache_dir, novel_id, is_cached=is_cached)
+
+    def resolve_cached_image_path(self, novel_id: Any, img_url: str) -> Optional[str]:
+        """Поиск локального файла изображения (в постоянном или временном кэше)."""
+        filename = _extract_safe_image_filename(img_url)
+        if not filename:
+            return None
+        for is_cached in (True, False):
+            try:
+                folder = self.get_image_dir(novel_id, is_cached=is_cached)
+                candidate = os.path.realpath(os.path.join(folder, filename))
+                norm_folder = os.path.normcase(folder)
+                norm_candidate = os.path.normcase(candidate)
+                if (
+                    os.path.commonpath([norm_folder, norm_candidate]) == norm_folder
+                    and os.path.isfile(candidate)
+                ):
+                    return candidate
+            except (ValueError, OSError):
+                continue
+        return None
+
+    def cleanup_temp_images(self, novel_id: Any) -> None:
+        """Удаление временной папки картинок сессии для новеллы."""
+        try:
+            temp_dir = self.get_image_dir(novel_id, is_cached=False)
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        except (ValueError, OSError):
+            pass
+
     def clear_novel_cache(self, novel_id: str, clear_images: bool = True):
         """Очистка кэша (и изображений) для конкретной новеллы."""
-        folder_basename = f"cache_images_{novel_id}"
+        folder_basename = self.get_image_folder_basename(novel_id, is_cached=True)
+        temp_basename = self.get_image_folder_basename(novel_id, is_cached=False)
         with self._db_lock, self.conn:
             self.conn.execute("DELETE FROM chapters WHERE novel_id = ?", (str(novel_id),))
             self.conn.execute("DELETE FROM novels WHERE novel_id = ?", (str(novel_id),))
             if clear_images:
-                self.conn.execute("DELETE FROM images WHERE folder = ?", (folder_basename,))
+                self.conn.execute(
+                    "DELETE FROM images WHERE folder IN (?, ?)",
+                    (folder_basename, temp_basename),
+                )
         
         if clear_images:
-            temp_dir = os.path.join(self.cache_dir, f"cache_images_{novel_id}")
-            if os.path.exists(temp_dir):
+            for is_cached in (True, False):
                 try:
-                    shutil.rmtree(temp_dir)
-                except OSError:
+                    target_dir = self.get_image_dir(novel_id, is_cached=is_cached)
+                    if os.path.exists(target_dir):
+                        shutil.rmtree(target_dir, ignore_errors=True)
+                except (ValueError, OSError):
                     pass
 
     def clear_all_cache(self, clear_images: bool = True):
@@ -296,11 +392,11 @@ class ChapterCache:
             temp_dir = self.cache_dir
             if os.path.exists(temp_dir):
                 for item in os.listdir(temp_dir):
-                    if item.startswith("cache_images_"):
+                    if item.startswith("cache_images_") or item.startswith("temp_images_"):
                         item_path = os.path.join(temp_dir, item)
                         try:
                             if os.path.isdir(item_path):
-                                shutil.rmtree(item_path)
+                                shutil.rmtree(item_path, ignore_errors=True)
                             else:
                                 os.remove(item_path)
                         except OSError:

@@ -33,7 +33,10 @@ from .events import (
     ensure_operation_id,
 )
 from .img import ImageHandler
-from .novel_service import format_novel_title
+from .novel_service import (
+    extract_summary_html,
+    format_novel_title,
+)
 from .parser import RanobeLibParser
 from .settings import settings, DownloadOptions
 
@@ -67,10 +70,9 @@ class FileManager:
             
         temp_dir = self.cache_dir
         os.makedirs(temp_dir, exist_ok=True)
-        if self.options.cache_chapters:
-            image_folder = os.path.join(temp_dir, f"cache_images_{novel_id}")
-        else:
-            image_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
+        image_folder = ChapterCache.resolve_image_dir(
+            temp_dir, novel_id, is_cached=self.options.cache_chapters
+        )
         return downloads_dir, image_folder
 
     def _sanitize_stem(self, title: str) -> str:
@@ -144,16 +146,7 @@ class MetadataExtractor:
         if novel_info.get("authors"):
             author = novel_info["authors"][0].get("name", "")
 
-        summary = ""
-        raw_summary = novel_info.get("summary")
-        if raw_summary:
-            if isinstance(raw_summary, dict):
-                if raw_summary.get("type") == "doc" and raw_summary.get("content"):
-                    summary = self.parser.json_to_html(raw_summary["content"], [])
-                else:
-                    summary = html_lib.escape(str(raw_summary).strip())
-            else:
-                summary = html_lib.escape(str(raw_summary).strip())
+        summary = extract_summary_html(novel_info, parser=self.parser)
 
         genres: List[str] = []
         if novel_info.get("genres"):

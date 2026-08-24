@@ -3,6 +3,7 @@
 """
 
 from dataclasses import dataclass
+import hashlib
 import html as html_lib
 import re
 from typing import Any, Mapping, Optional, Tuple
@@ -174,3 +175,52 @@ def format_novel_title(
         return f"{rus} / {eng}"
 
     return rus or eng or clean_novel_title(novel_info.get("name")) or "Без названия"
+
+
+SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def safe_novel_id(novel_id: Any) -> str:
+    """Санитаризация novel_id для безопасного использования в файловой системе."""
+    raw = str(novel_id).strip()
+    if not raw:
+        return "unknown"
+    if not SAFE_ID_RE.search(raw) and len(raw) <= 64:
+        return raw
+
+    sanitized = SAFE_ID_RE.sub("_", raw)[:54]
+    hash_suffix = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    return f"{sanitized}_{hash_suffix}"
+
+
+def extract_summary_html(
+    novel_info_or_summary: Any,
+    parser: Optional[Any] = None,
+    default_text: str = "",
+) -> str:
+    """Единое извлечение и нормализация описания новеллы в чистый HTML."""
+    if isinstance(novel_info_or_summary, Mapping) and novel_info_or_summary.get("type") == "doc":
+        raw_summary = novel_info_or_summary
+    elif isinstance(novel_info_or_summary, Mapping):
+        raw_summary = novel_info_or_summary.get("summary")
+    else:
+        raw_summary = novel_info_or_summary
+
+    if not raw_summary:
+        return default_text
+
+    summary_html = ""
+    if isinstance(raw_summary, Mapping):
+        if raw_summary.get("type") == "doc" and raw_summary.get("content"):
+            if parser is not None and hasattr(parser, "json_to_html"):
+                summary_html = parser.json_to_html(raw_summary["content"], [])
+            else:
+                summary_html = html_lib.escape(str(raw_summary).strip())
+        else:
+            summary_html = html_lib.escape(str(raw_summary).strip())
+    else:
+        summary_html = html_lib.escape(str(raw_summary).strip())
+
+    summary_html = summary_html.strip()
+    summary_html = re.sub(r"^(?:<br\s*/?>\s*)+", "", summary_html, flags=re.IGNORECASE)
+    return summary_html or default_text

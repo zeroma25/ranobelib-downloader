@@ -38,6 +38,7 @@ from ..novel_service import (
     NovelLoadError,
     NovelNotFoundError,
     NovelService,
+    extract_summary_html,
     format_novel_title,
 )
 from .auth_manager import AuthManager
@@ -398,19 +399,11 @@ class MainWindow(QMainWindow):
                 tags_text = ", ".join([f"#{name}" for name in tag_names])
                 details_html += f"<p><b>Теги:</b> {tags_text}</p>"
 
-        summary_html = ""
-        raw_summary = self.novel_info.get("summary", "Описание отсутствует.")
-        if isinstance(raw_summary, dict):
-            if raw_summary.get("type") == "doc" and raw_summary.get("content"):
-                summary_html = self.parser.json_to_html(raw_summary["content"], [])
-            else:
-                summary_html = html_lib.escape(str(raw_summary))
-        else:
-            summary_html = html_lib.escape(str(raw_summary))
-
-        summary_html = summary_html.strip()
-        summary_html = re.sub(r'^(?:<br\s*/?>\s*)+', '', summary_html, flags=re.IGNORECASE)
-        
+        summary_html = extract_summary_html(
+            self.novel_info,
+            parser=self.parser,
+            default_text="Описание отсутствует.",
+        )
         summary = summary_html.replace("\n", "<br>")
         summary = summary.replace("<p>", '<p style="margin-top: 0px; margin-bottom: 5px;">')
         details_html += f'<div style="margin-top: 10px;"><b>Описание:</b><div style="margin-top: 4px;">{summary}</div></div>'

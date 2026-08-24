@@ -68,7 +68,7 @@ class ContentLoader(QThread):
 
             image_folder = None
             if options.cache_chapters:
-                image_folder = os.path.join(self.cache.cache_dir, f"cache_images_{novel_id}")
+                image_folder = self.cache.get_image_dir(novel_id, is_cached=True)
                 os.makedirs(image_folder, exist_ok=True)
 
             factory = self.processor_factory if self.processor_factory is not None else ContentProcessor.build
@@ -152,17 +152,11 @@ class ContentLoader(QThread):
 
                 novel_id = str(self.novel_info.get("id"))
 
-                check_paths = [
-                    img_url,
-                    os.path.join(self.cache.cache_dir, f"cache_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else "",
-                    os.path.join(self.cache.cache_dir, f"temp_images_{novel_id}", os.path.basename(img_url)) if img_url.startswith("images/") else ""
-                ]
-
                 local_path = None
-                for path in check_paths:
-                    if path and os.path.exists(path):
-                        local_path = path
-                        break
+                if os.path.exists(img_url):
+                    local_path = img_url
+                elif img_url.startswith("images/"):
+                    local_path = self.cache.resolve_cached_image_path(novel_id, img_url)
 
                 if local_path:
                     res_url = QUrl.fromLocalFile(os.path.abspath(local_path)).toString()

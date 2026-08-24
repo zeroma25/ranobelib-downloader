@@ -7,7 +7,7 @@ import os
 import shutil
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Type
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Type, Union
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .cache import ChapterCache
@@ -156,13 +156,16 @@ class DownloadService:
         self.processor_factory = processor_factory if processor_factory is not None else ContentProcessor.build
 
     @staticmethod
-    def cleanup_temp_folder(novel_id: Any, cache_dir: str) -> None:
+    def cleanup_temp_folder(novel_id: Any, cache_or_dir: Union[ChapterCache, str]) -> None:
         """Удаление временной папки сессии и очистка in-memory кэша."""
-        temp_dir = os.path.join(cache_dir, f"temp_images_{novel_id}")
-        if os.path.exists(temp_dir):
+        if isinstance(cache_or_dir, ChapterCache):
+            cache_or_dir.cleanup_temp_images(novel_id)
+        elif isinstance(cache_or_dir, str):
             try:
-                shutil.rmtree(temp_dir)
-            except OSError:
+                temp_dir = ChapterCache.resolve_image_dir(cache_or_dir, novel_id, is_cached=False)
+                if os.path.exists(temp_dir):
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+            except (ValueError, OSError):
                 pass
         ContentProcessor.clear_novel_cache(novel_id)
 
@@ -206,7 +209,7 @@ class DownloadService:
 
         try:
             if novel_id is not None:
-                self.cleanup_temp_folder(novel_id, temp_dir)
+                self.cleanup_temp_folder(novel_id, self.cache)
 
             opts = request.options if request.options is not None else settings.snapshot()
 
@@ -223,11 +226,7 @@ class DownloadService:
                 operation_id=operation_id,
             )
 
-            source_folder = (
-                os.path.join(temp_dir, f"cache_images_{novel_id}")
-                if opts.cache_chapters
-                else os.path.join(temp_dir, f"temp_images_{novel_id}")
-            )
+            source_folder = self.cache.get_image_dir(novel_id, is_cached=opts.cache_chapters)
 
             if opts.cache_chapters and novel_id is not None:
                 novel_name = novel_info_copy.get("rus_name") or novel_info_copy.get("name")
@@ -281,7 +280,7 @@ class DownloadService:
                 if opts.cache_chapters and novel_id is not None:
                     sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
                     sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
-                    target_folder = os.path.join(temp_dir, f"temp_images_{novel_id}")
+                    target_folder = self.cache.get_image_dir(novel_id, is_cached=False)
                     self.image_handler.compress_folder(source_folder, target_folder, event_sink=sink, operation_id=operation_id)
                     override_folder = target_folder
 
