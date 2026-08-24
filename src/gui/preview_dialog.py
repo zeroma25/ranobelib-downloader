@@ -2,7 +2,7 @@
 Диалог для предпросмотра содержимого главы
 """
 
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 import threading
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -13,6 +13,9 @@ from ..branches import find_branch
 from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
+
+if TYPE_CHECKING:
+    from ..processing import ContentProcessor
 
 
 class ContentLoader(QThread):
@@ -32,6 +35,8 @@ class ContentLoader(QThread):
         branch_id: str,
         image_handler: ImageHandler,
         cache: ChapterCache,
+        *,
+        processor_factory: Optional[Callable[..., "ContentProcessor"]] = None,
     ):
         super().__init__()
         self.cache = cache
@@ -41,6 +46,7 @@ class ContentLoader(QThread):
         self.chapter_info = chapter_info
         self.branch_id = branch_id
         self.image_handler = image_handler
+        self.processor_factory = processor_factory
         self._stop = threading.Event()
         self._temp_files_to_delete = []
         self._result_emitted = False
@@ -65,7 +71,14 @@ class ContentLoader(QThread):
                 image_folder = os.path.join(self.cache.cache_dir, f"cache_images_{novel_id}")
                 os.makedirs(image_folder, exist_ok=True)
 
-            processor = ContentProcessor(self.api, self.parser, self.image_handler, options, self.cache)
+            factory = self.processor_factory if self.processor_factory is not None else ContentProcessor.build
+            processor = factory(
+                api=self.api,
+                parser=self.parser,
+                image_handler=self.image_handler,
+                options=options,
+                cache=self.cache,
+            )
 
             branch_id_str = self.branch_id if self.branch_id and self.branch_id != "0" else "0"
             volume = str(self.chapter_info.get("volume", "1"))

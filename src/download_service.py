@@ -145,12 +145,15 @@ class DownloadService:
         image_handler: ImageHandler,
         cache: ChapterCache,
         creators_registry: Optional[Mapping[str, Type[BookCreator]]] = None,
+        *,
+        processor_factory: Optional[Callable[..., ContentProcessor]] = None,
     ) -> None:
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
         self.cache = cache
         self.creators_registry = CREATORS if creators_registry is None else creators_registry
+        self.processor_factory = processor_factory if processor_factory is not None else ContentProcessor.build
 
     @staticmethod
     def cleanup_temp_folder(novel_id: Any, cache_dir: str) -> None:
@@ -210,12 +213,12 @@ class DownloadService:
             if not opts.cache_chapters and len(request.format_ids) == 1 and request.format_ids[0] == "TXT":
                 opts = replace(opts, download_images=False, download_cover=False)
 
-            processor = ContentProcessor(
-                self.api,
-                self.parser,
-                self.image_handler,
-                opts,
-                self.cache,
+            processor = self.processor_factory(
+                api=self.api,
+                parser=self.parser,
+                image_handler=self.image_handler,
+                options=opts,
+                cache=self.cache,
                 event_sink=sink,
                 operation_id=operation_id,
             )

@@ -810,8 +810,8 @@ class ChapterLoader:
 
 
 class ContentProcessor:
-    """Фасад для доступа к компонентам обработки контента."""
-    
+    """Фасад для доступа к компонентам обработки контента с явным графом зависимостей."""
+
     def __init__(
         self,
         api: RanobeLibAPI,
@@ -819,6 +819,11 @@ class ContentProcessor:
         image_handler: ImageHandler,
         options: DownloadOptions,
         cache: ChapterCache,
+        file_manager: FileManager,
+        metadata_extractor: MetadataExtractor,
+        html_processor: HtmlProcessor,
+        chapter_loader: ChapterLoader,
+        chapter_formatter: ChapterFormatter,
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
     ):
@@ -827,30 +832,81 @@ class ContentProcessor:
         self.image_handler = image_handler
         self.options = options
         self.cache = cache
+        self.file_manager = file_manager
+        self.metadata_extractor = metadata_extractor
+        self.html_processor = html_processor
+        self.chapter_loader = chapter_loader
+        self.chapter_formatter = chapter_formatter
         self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
         self.operation_id: str = ensure_operation_id(operation_id)
-        
+
         self.image_handler.options = options
-        
-        self.file_manager = FileManager(options, cache.cache_dir)
-        self.metadata_extractor = MetadataExtractor(parser, api)
-        self.html_processor = HtmlProcessor(
-            image_handler, parser, options, event_sink=self.event_sink, operation_id=self.operation_id
+
+    @classmethod
+    def build(
+        cls,
+        api: RanobeLibAPI,
+        parser: RanobeLibParser,
+        image_handler: ImageHandler,
+        options: DownloadOptions,
+        cache: ChapterCache,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+        *,
+        file_manager: Optional[FileManager] = None,
+        metadata_extractor: Optional[MetadataExtractor] = None,
+        html_processor: Optional[HtmlProcessor] = None,
+        chapter_loader: Optional[ChapterLoader] = None,
+        chapter_formatter: Optional[ChapterFormatter] = None,
+    ) -> "ContentProcessor":
+        """Фабрика для сборки стандартного графа компонентов с поддержкой частичной инъекции."""
+        sink = event_sink if event_sink is not None else NULL_EVENT_SINK
+        op_id = ensure_operation_id(operation_id)
+
+        fm = file_manager if file_manager is not None else FileManager(options, cache.cache_dir)
+        me = metadata_extractor if metadata_extractor is not None else MetadataExtractor(parser, api)
+        hp = html_processor if html_processor is not None else HtmlProcessor(
+            image_handler=image_handler,
+            parser=parser,
+            options=options,
+            event_sink=sink,
+            operation_id=op_id,
         )
-        self.chapter_loader = ChapterLoader(
-            api, parser, image_handler, self.html_processor, options, cache, event_sink=self.event_sink, operation_id=self.operation_id
+        cl = chapter_loader if chapter_loader is not None else ChapterLoader(
+            api=api,
+            parser=parser,
+            image_handler=image_handler,
+            html_processor=hp,
+            options=options,
+            cache=cache,
+            event_sink=sink,
+            operation_id=op_id,
         )
-        self.chapter_formatter = ChapterFormatter(options)
-        
+        cf = chapter_formatter if chapter_formatter is not None else ChapterFormatter(options=options)
+
+        return cls(
+            api=api,
+            parser=parser,
+            image_handler=image_handler,
+            options=options,
+            cache=cache,
+            file_manager=fm,
+            metadata_extractor=me,
+            html_processor=hp,
+            chapter_loader=cl,
+            chapter_formatter=cf,
+            event_sink=sink,
+            operation_id=op_id,
+        )
 
     @property
-    def override_image_folder(self):
+    def override_image_folder(self) -> Optional[str]:
         return self.file_manager.override_image_folder
-        
+
     @override_image_folder.setter
-    def override_image_folder(self, value):
+    def override_image_folder(self, value: Optional[str]) -> None:
         self.file_manager.override_image_folder = value
-        
+
     def prepare_single_chapter(
         self,
         ch_data: Mapping[str, Any],
