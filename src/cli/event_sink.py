@@ -31,16 +31,20 @@ class CLIEventSink:
             if isinstance(event, ChapterProgressEvent):
                 self._handle_chapter_progress(event)
             elif isinstance(event, ChapterSkippedEvent):
-                self._write_line(f"\n⚠️ Глава {event.number} не обработана: {event.reason}")
+                self._write_line(f"⚠️ Глава {event.number} не обработана: {event.reason}")
             elif isinstance(event, ImageWarningEvent):
-                self._write_line(f"\n⚠️ {event.reason}")
+                self._write_line(f"⚠️ {event.reason}")
             elif isinstance(event, StatusEvent):
                 if event.message:
                     self._write_line(event.message)
             elif isinstance(event, FormatFailedEvent):
-                self._write_line(f"\n❌ {event.format_name} не создан")
+                self._write_line(f"❌ {event.format_name} не создан")
             elif isinstance(event, NetworkRetryEvent):
-                self._write_line(f"\n⚠️ Ошибка сети ({event.status_code or 'соединение'}): {event.error}. Попытка {event.attempt}/{event.max_attempts}...")
+                error_type = f"Ошибка HTTP {event.status_code}" if event.status_code else "Ошибка соединения"
+                delay_str = f" через {event.delay:.1f} сек..." if event.delay > 0 else "..."
+                self._write_line(
+                    f"⚠️ {error_type}: {event.error}. Попытка {event.attempt}/{event.max_attempts}{delay_str}"
+                )
             elif isinstance(event, MessageEvent):
                 self._write_line(event.message)
 

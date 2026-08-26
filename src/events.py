@@ -432,7 +432,9 @@ class CallbackEventSink:
                     self._on_status(msg)
 
             elif isinstance(event, NetworkRetryEvent):
-                msg = f"⚠️ Ошибка сети: {event.error}. Попытка {event.attempt}/{event.max_attempts}..."
+                error_type = f"Ошибка HTTP {event.status_code}" if event.status_code else "Ошибка соединения"
+                delay_str = f" через {event.delay:.1f} сек..." if event.delay > 0 else "..."
+                msg = f"⚠️ {error_type}: {event.error}. Попытка {event.attempt}/{event.max_attempts}{delay_str}"
                 if self._on_warning:
                     self._on_warning(msg)
                 elif self._on_status:

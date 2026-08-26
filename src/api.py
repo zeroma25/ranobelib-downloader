@@ -607,14 +607,6 @@ class RanobeLibAPI:
                 if attempt == MAX_ATTEMPTS - 1:
                     raise
                 delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
-                logger.warning(
-                    "Ошибка HTTP %s: %s. Попытка %s/%s через %.1f сек...",
-                    status,
-                    e,
-                    attempt + 2,
-                    MAX_ATTEMPTS,
-                    delay,
-                )
                 if event_sink:
                     from .events import NetworkRetryEvent
                     event_sink.emit(
@@ -627,19 +619,21 @@ class RanobeLibAPI:
                             error=str(e),
                         )
                     )
+                else:
+                    logger.warning(
+                        "Ошибка HTTP %s: %s. Попытка %s/%s через %.1f сек...",
+                        status,
+                        e,
+                        attempt + 2,
+                        MAX_ATTEMPTS,
+                        delay,
+                    )
                 self._interruptible_sleep(delay)
             except requests.exceptions.RequestException as e:
                 if attempt == MAX_ATTEMPTS - 1:
                     logger.error("Соединение не установлено: %s. Проверьте подключение к сети или попробуйте позже.", e)
                     raise
                 delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
-                logger.warning(
-                    "Ошибка соединения: %s. Попытка %s/%s через %.1f сек...",
-                    e,
-                    attempt + 2,
-                    MAX_ATTEMPTS,
-                    delay,
-                )
                 if event_sink:
                     from .events import NetworkRetryEvent
                     event_sink.emit(
@@ -651,6 +645,14 @@ class RanobeLibAPI:
                             status_code=None,
                             error=str(e),
                         )
+                    )
+                else:
+                    logger.warning(
+                        "Ошибка соединения: %s. Попытка %s/%s через %.1f сек...",
+                        e,
+                        attempt + 2,
+                        MAX_ATTEMPTS,
+                        delay,
                     )
                 self._interruptible_sleep(delay)
 
