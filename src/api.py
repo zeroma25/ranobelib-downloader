@@ -98,6 +98,8 @@ class SharedBackpressure:
         raw = response.headers.get("Retry-After", "")
         if response.status_code != 429 and not (response.status_code == 503 and raw):
             return
+        if not raw:
+            return
         try:
             pause = max(0.0, float(raw))
         except (TypeError, ValueError):
@@ -105,9 +107,13 @@ class SharedBackpressure:
                 retry_at = parsedate_to_datetime(raw).timestamp()
                 pause = max(0.0, retry_at - time.time())
             except (TypeError, ValueError, OverflowError):
-                pause = self._default_pause
+                return
+        if pause <= 0:
+            return
         with self._lock:
-            self._blocked_until = max(self._blocked_until, time.monotonic() + pause)
+            now = time.monotonic()
+            if self._blocked_until <= now:
+                self._blocked_until = now + pause
 
 
 class RateLimiter:
@@ -167,15 +173,30 @@ class RateLimiter:
         """Синхронизация состояния Token Bucket с заголовками ответа сервера."""
         if self._guard:
             self._guard.observe(response)
-        with self._lock:
-            if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After", "")
-                if retry_after.replace(".", "", 1).isdigit():
-                    self._retry_after_until = time.monotonic() + float(retry_after)
-                else:
-                    self._retry_after_until = max(self._retry_after_until, time.monotonic() + self._period)
-                return
+        else:
+            with self._lock:
+                if response.status_code == 429:
+                    retry_after = response.headers.get("Retry-After", "")
+                    if retry_after:
+                        pause = 0.0
+                        if retry_after.replace(".", "", 1).isdigit():
+                            pause = max(0.0, float(retry_after))
+                        else:
+                            try:
+                                retry_at = parsedate_to_datetime(retry_after).timestamp()
+                                pause = max(0.0, retry_at - time.time())
+                            except (TypeError, ValueError, OverflowError):
+                                pause = 0.0
+                        if pause > 0:
+                            now = time.monotonic()
+                            if self._retry_after_until <= now:
+                                self._retry_after_until = now + pause
+                    return
 
+        if response.status_code == 429:
+            return
+
+        with self._lock:
             if req_id < self._last_reset_req_id:
                 return
 
@@ -596,7 +617,8 @@ class RanobeLibAPI:
 
         MAX_ATTEMPTS = 5
         BASE_DELAY = 2.0
-        
+        BASE_DELAY_429 = 4.0
+
         for attempt in range(MAX_ATTEMPTS):
             try:
                 return func(*args, **kwargs)
@@ -606,7 +628,12 @@ class RanobeLibAPI:
                     raise
                 if attempt == MAX_ATTEMPTS - 1:
                     raise
-                delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
+                base = BASE_DELAY_429 if status == 429 else BASE_DELAY
+                delay = base * (2 ** attempt) + random.uniform(0, 1)
+                if hasattr(self, "rate_limiter") and self.rate_limiter:
+                    blocked = self.rate_limiter.blocked_for()
+                    if blocked > delay:
+                        delay = blocked
                 if event_sink:
                     from .events import NetworkRetryEvent
                     event_sink.emit(
@@ -634,6 +661,10 @@ class RanobeLibAPI:
                     logger.error("Соединение не установлено: %s. Проверьте подключение к сети или попробуйте позже.", e)
                     raise
                 delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
+                if hasattr(self, "rate_limiter") and self.rate_limiter:
+                    blocked = self.rate_limiter.blocked_for()
+                    if blocked > delay:
+                        delay = blocked
                 if event_sink:
                     from .events import NetworkRetryEvent
                     event_sink.emit(
