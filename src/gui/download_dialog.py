@@ -2,20 +2,21 @@
 Диалог для отображения процесса загрузки глав и создания книг
 """
 
+import html
 import os
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import QThread, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QDesktopServices, QMouseEvent
 from PyQt6.QtWidgets import (
     QDialog,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
+    QWidget,
 )
 
 from ..api import OperationCancelledError, RanobeLibAPI
@@ -148,6 +149,40 @@ class DownloadWorker(QThread):
                 self.download_finished.emit(self.created_files)
 
 
+class LogViewer(QPlainTextEdit):
+    """Виджет для отображения лога с поддержкой кликабельных ссылок на файлы."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setUndoRedoEnabled(False)
+        self.viewport().setMouseTracking(True)
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.LeftButton:
+            anchor = self.anchorAt(event.pos())
+            if anchor:
+                url = QUrl(anchor)
+                if url.isLocalFile():
+                    local_path = url.toLocalFile()
+                    if os.path.exists(local_path):
+                        QDesktopServices.openUrl(url)
+                    elif os.path.exists(os.path.dirname(local_path)):
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(local_path)))
+                else:
+                    QDesktopServices.openUrl(url)
+                return
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        anchor = self.anchorAt(event.pos())
+        if anchor:
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        super().mouseMoveEvent(event)
+
+
 class DownloadDialog(QDialog):
     """Диалог для отображения прогресса загрузки"""
 
@@ -184,6 +219,14 @@ class DownloadDialog(QDialog):
         self._setup_ui()
         self._start_download()
 
+    @staticmethod
+    def _create_header_label(text: str) -> QLabel:
+        label = QLabel(text)
+        font = label.font()
+        font.setBold(True)
+        label.setFont(font)
+        return label
+
     def _setup_ui(self):
         """Настройка интерфейса диалога"""
         self.setWindowTitle("Загрузка и создание книг")
@@ -191,46 +234,56 @@ class DownloadDialog(QDialog):
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         layout = QVBoxLayout(self)
+        layout.setSpacing(16)
 
-        chapters_group = QGroupBox("Прогресс загрузки глав")
-        chapters_layout = QVBoxLayout(chapters_group)
+        chapters_layout = QVBoxLayout()
+        chapters_layout.setSpacing(4)
+
+        chapters_label = self._create_header_label("Прогресс загрузки")
+        chapters_layout.addWidget(chapters_label)
 
         self.chapters_progress = QProgressBar()
         self.chapters_progress.setTextVisible(True)
-        self.chapters_progress.setFormat("%v/%m глав (%p%)")
-        self.chapters_progress.setMaximum(len(self.selected_chapters))
-        self.chapters_progress.setValue(0)
+        self.chapters_progress.setRange(0, 0)
         chapters_layout.addWidget(self.chapters_progress)
 
-        self.time_label = QLabel("Прошло: 00:00:00 | Осталось: Расчет...")
-        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        chapters_layout.addWidget(self.time_label)
+        time_layout = QHBoxLayout()
+        time_layout.setContentsMargins(2, 0, 2, 0)
 
-        layout.addWidget(chapters_group)
+        self.elapsed_time_label = QLabel("Прошло: 00:00:00")
+        self.elapsed_time_label.setStyleSheet("color: #a0a0a0;")
+        time_layout.addWidget(self.elapsed_time_label)
 
-        self.formats_group = QGroupBox("Создание файлов")
-        formats_layout = QVBoxLayout(self.formats_group)
+        time_layout.addStretch()
 
-        self.formats_progress = QProgressBar()
-        self.formats_progress.setTextVisible(True)
-        self.formats_progress.setFormat("%v/%m форматов (%p%)")
-        self.formats_progress.setMaximum(len(self.selected_formats))
-        self.formats_progress.setValue(0)
-        formats_layout.addWidget(self.formats_progress)
+        self.remaining_time_label = QLabel("Осталось: Расчет...")
+        self.remaining_time_label.setStyleSheet("color: #a0a0a0;")
+        time_layout.addWidget(self.remaining_time_label)
 
-        if not self.selected_formats:
-            self.formats_group.setVisible(False)
+        self.time_label = self.elapsed_time_label
 
-        layout.addWidget(self.formats_group)
+        chapters_layout.addLayout(time_layout)
 
-        log_group = QGroupBox("Лог операций")
-        log_layout = QVBoxLayout(log_group)
+        layout.addLayout(chapters_layout)
 
-        self.log_text = QTextEdit()
-        self.log_text.setReadOnly(True)
+        log_layout = QVBoxLayout()
+        log_layout.setSpacing(4)
+
+        log_header_layout = QHBoxLayout()
+        log_label = self._create_header_label("Лог операций")
+        log_header_layout.addWidget(log_label)
+        log_header_layout.addStretch()
+
+        self.status_label = QLabel("Подготовка к загрузке...")
+        self.status_label.setStyleSheet("color: #a0a0a0;")
+        log_header_layout.addWidget(self.status_label)
+
+        log_layout.addLayout(log_header_layout)
+
+        self.log_text = LogViewer()
         log_layout.addWidget(self.log_text)
 
-        layout.addWidget(log_group)
+        layout.addLayout(log_layout)
 
         buttons_layout = QHBoxLayout()
 
@@ -239,16 +292,18 @@ class DownloadDialog(QDialog):
         self.open_folder_btn.setEnabled(False)
         buttons_layout.addWidget(self.open_folder_btn)
 
-        self.cancel_btn = QPushButton("Отмена")
-        self.cancel_btn.clicked.connect(self._cancel_download)
-        buttons_layout.addWidget(self.cancel_btn)
-
-        self.close_btn = QPushButton("Закрыть")
-        self.close_btn.clicked.connect(self.close)
-        self.close_btn.setEnabled(False)
+        self.close_btn = QPushButton("Отмена")
+        self.close_btn.clicked.connect(self._on_action_button_clicked)
         buttons_layout.addWidget(self.close_btn)
 
         layout.addLayout(buttons_layout)
+
+    def _on_action_button_clicked(self):
+        """Обработка нажатия на объединенную кнопку Отмена / Закрыть"""
+        if self.download_worker and self.download_worker.isRunning():
+            self._cancel_download()
+        else:
+            self.close()
 
     def _start_download(self):
         """Запуск рабочего потока скачивания"""
@@ -280,15 +335,28 @@ class DownloadDialog(QDialog):
 
     def _on_warning(self, message: str):
         """Обработка нефатального предупреждения / лога"""
-        self.log_text.append(message)
+        self.log_text.appendPlainText(message)
 
     def _update_progress(self, message: str):
         """Обновление лога и общего прогресса"""
-        self.log_text.append(message)
+        if "Сжатие изображений" in message:
+            self.status_label.setText("Сжатие изображений...")
+        self.log_text.appendPlainText(message)
 
     def _update_chapters_progress(self, current: int, total: int):
         """Обновление прогресса загрузки глав"""
+        if total > 0 and (self.chapters_progress.maximum() != total or self.chapters_progress.minimum() != 0):
+            self.chapters_progress.setRange(0, total)
+            self.chapters_progress.setFormat("%v/%m глав (%p%)")
         self.chapters_progress.setValue(current)
+        if total > 0 and current < total:
+            self.status_label.setText("Загрузка глав...")
+        elif total > 0 and current >= total:
+            self.remaining_time_label.setText("Осталось: --:--:--")
+            if self.selected_formats:
+                self.status_label.setText("Создание файлов...")
+            else:
+                self.status_label.setText("Сохранение в кэш...")
 
     def _update_time(self, elapsed: float, remaining: float):
         """Обновление информации о времени"""
@@ -301,57 +369,90 @@ class DownloadDialog(QDialog):
             seconds = int(seconds % 60)
             return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
-        self.time_label.setText(
-            f"Прошло: {format_time(elapsed)} | Осталось: {format_time(remaining)}"
-        )
+        self.elapsed_time_label.setText(f"Прошло: {format_time(elapsed)}")
+        if self.chapters_progress.maximum() > 0 and self.chapters_progress.value() >= self.chapters_progress.maximum():
+            self.remaining_time_label.setText("Осталось: --:--:--")
+        else:
+            self.remaining_time_label.setText(f"Осталось: {format_time(remaining)}")
 
     def _update_format_progress(self, format_name: str, current: int, total: int):
-        """Обновление прогресса создания форматов"""
-        self.formats_progress.setValue(current)
+        """Обновление статуса создания форматов"""
+        if total > 1:
+            self.status_label.setText(f"Создание форматов ({current}/{total}): {format_name}...")
+        else:
+            self.status_label.setText(f"Создание {format_name}...")
 
     def _on_download_finished(self, created_files: List[str]):
         """Обработка успешного завершения загрузки"""
         self.created_files = created_files
-        self.cancel_btn.setEnabled(False)
+        self.close_btn.setText("Закрыть")
         self.close_btn.setEnabled(True)
         is_cancelled = self.download_worker.is_cancelled if self.download_worker else False
         format_errors = self.download_worker.format_errors if self.download_worker else {}
         is_cache_only = self.download_worker.is_cache_only if self.download_worker else False
 
+        if self.chapters_progress.maximum() == 0:
+            self.chapters_progress.setRange(0, 1)
+            self.chapters_progress.setValue(0 if is_cancelled else 1)
+
+        def append_file_link(index: int, file_path: str):
+            file_url = QUrl.fromLocalFile(file_path).toString()
+            escaped_path = html.escape(file_path)
+            self.log_text.appendHtml(
+                f'{index}. <a href="{file_url}" style="color: #4da6ff; text-decoration: underline;">{escaped_path}</a>'
+            )
+
         if is_cancelled:
+            self.remaining_time_label.setText("Осталось: --:--:--")
+            self.status_label.setText("Процесс отменен")
             if created_files:
                 self.open_folder_btn.setEnabled(True)
-                self.log_text.append("\n⚠️ Процесс отменен. Созданные файлы:")
+                self.open_folder_btn.setDefault(True)
+                self.log_text.appendPlainText("\n⚠️ Процесс отменен. Созданные файлы:")
                 for i, file_path in enumerate(created_files, 1):
-                    self.log_text.append(f"{i}. {file_path}")
+                    append_file_link(i, file_path)
             else:
-                self.log_text.append("\n⛔️ Процесс отменен пользователем.")
+                self.log_text.appendPlainText("\n⛔️ Процесс отменен пользователем.")
         elif is_cache_only:
-            pass
+            self.remaining_time_label.setText("Осталось: 00:00:00")
+            self.status_label.setText("Готово (сохранено в кэш)")
         else:
+            self.remaining_time_label.setText("Осталось: 00:00:00")
+            if format_errors:
+                self.status_label.setText("Завершено с ошибками")
+            else:
+                self.status_label.setText("Готово")
+
             if created_files:
                 self.open_folder_btn.setEnabled(True)
+                self.open_folder_btn.setDefault(True)
                 if format_errors:
-                    self.log_text.append("\n📁 Успешно созданы файлы:")
+                    self.log_text.appendPlainText("\n📁 Успешно созданы файлы:")
                 else:
-                    self.log_text.append("\n📁 Созданы файлы:")
+                    self.log_text.appendPlainText("\n📁 Созданы файлы:")
                 for i, file_path in enumerate(created_files, 1):
-                    self.log_text.append(f"{i}. {file_path}")
+                    append_file_link(i, file_path)
 
             if format_errors:
-                self.log_text.append("\n❌ Не удалось создать форматы:")
+                self.log_text.appendPlainText("\n❌ Не удалось создать форматы:")
                 for fmt, err in format_errors.items():
-                    self.log_text.append(f"• {fmt}: {err}")
+                    self.log_text.appendPlainText(f"• {fmt}: {err}")
             elif not created_files:
-                self.log_text.append("\n❌ Ни одного файла не было создано")
+                self.log_text.appendPlainText("\n❌ Ни одного файла не было создано")
 
         if self._close_requested:
             self.accept()
 
     def _on_error(self, error_message: str):
         """Обработка ошибки"""
-        self.log_text.append(f"\n❌ Ошибка: {error_message}")
-        self.cancel_btn.setEnabled(False)
+        if self.chapters_progress.maximum() == 0:
+            self.chapters_progress.setRange(0, 1)
+            self.chapters_progress.setValue(0)
+            self.chapters_progress.setFormat("Ошибка")
+        self.remaining_time_label.setText("Осталось: --:--:--")
+        self.status_label.setText("Ошибка")
+        self.log_text.appendPlainText(f"\n❌ Ошибка: {error_message}")
+        self.close_btn.setText("Закрыть")
         self.close_btn.setEnabled(True)
 
     def _open_downloads_folder(self):
@@ -362,15 +463,21 @@ class DownloadDialog(QDialog):
     def _cancel_download(self):
         """Отмена процесса скачивания"""
         if self.download_worker and self.download_worker.isRunning():
-            self.cancel_btn.setEnabled(False)
+            if self.chapters_progress.maximum() == 0:
+                self.chapters_progress.setRange(0, 1)
+                self.chapters_progress.setValue(0)
+                self.chapters_progress.setFormat("Отменено")
+            self.remaining_time_label.setText("Осталось: --:--:--")
+            self.status_label.setText("Отмена...")
+            self.close_btn.setEnabled(False)
             self.download_worker.cancel()
 
     def closeEvent(self, event):
         """Обработка закрытия диалога."""
         if self.download_worker and self.download_worker.isRunning():
-            self.log_text.append("\n⏳ Ожидание завершения фоновых задач...")
+            self.log_text.appendPlainText("\n⏳ Ожидание завершения фоновых задач...")
             self._close_requested = True
-            self.cancel_btn.setEnabled(False)
+            self.close_btn.setEnabled(False)
             self.download_worker.cancel()
             event.ignore()
         else:
