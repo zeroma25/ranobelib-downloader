@@ -13,7 +13,7 @@ import shutil
 import urllib.parse
 import zlib
 
-from .novel_service import safe_novel_id
+from .novel_service import clean_novel_title, safe_novel_id
 from .settings import USER_DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -197,10 +197,11 @@ class ChapterCache:
 
     def save_novel_info(self, novel_id: str, name: str):
         """Сохранение информации о новелле для отображения в списке кэша."""
+        cleaned_name = clean_novel_title(name) or (str(name).strip() if name else "") or f"Новелла {novel_id}"
         with self._db_lock, self.conn:
             self.conn.execute(
                 "INSERT OR REPLACE INTO novels (novel_id, name) VALUES (?, ?)",
-                (str(novel_id), name)
+                (str(novel_id), cleaned_name)
             )
 
     def get_all_cached_novels(self) -> List[Dict[str, str]]:
@@ -214,7 +215,13 @@ class ChapterCache:
                 LEFT JOIN novels n ON c.novel_id = n.novel_id
                 """
             )
-            return [{"id": row[0], "name": row[1] or f"Новелла {row[0]}"} for row in cursor.fetchall()]
+            return [
+                {
+                    "id": row[0],
+                    "name": clean_novel_title(row[1]) if row[1] else f"Новелла {row[0]}",
+                }
+                for row in cursor.fetchall()
+            ]
 
     def get_chapter(
         self, novel_id: str, branch_id: str, volume: str, number: str

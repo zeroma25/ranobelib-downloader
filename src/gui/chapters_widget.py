@@ -17,6 +17,7 @@ from ..branches import (
     get_formatted_branches_with_teams,
 )
 from ..cache import ChapterCache
+from ..novel_service import format_novel_title
 from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
 from .settings_widget import SettingsWidget
@@ -212,7 +213,9 @@ class ChaptersWidget(QWidget):
         self.chapters_tree.clear_chapters_data()
         
         novel_id = str(novel_info.get("id", ""))
-        novel_name = novel_info.get("rus_name") or novel_info.get("eng_name") or novel_info.get("name") or f"Новелла {novel_id}"
+        novel_name = format_novel_title(novel_info)
+        if not novel_name or novel_name == "Без названия":
+            novel_name = f"Новелла {novel_id}"
         cached_chapters: Set[Tuple[str, str, str]] = set()
         if novel_id:
             self.cache.save_novel_info(novel_id, str(novel_name))
