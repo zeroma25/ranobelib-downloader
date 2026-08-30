@@ -116,6 +116,55 @@ class DownloadRequest:
             all_chapters=all_chapters,
         )
 
+    @property
+    def requires_image_compression(self) -> bool:
+        """Проверяет, требуется ли этап сжатия изображений для данного запроса."""
+        novel_id = self.novel_info.get("id") if isinstance(self.novel_info, Mapping) else None
+        return should_compress_images(
+            options=self.options,
+            format_ids=self.format_ids,
+            novel_id=novel_id,
+            cache_only=self.cache_only,
+        )
+
+
+def should_compress_images(
+    options: Union[DownloadOptions, Mapping[str, Any], None],
+    format_ids: Sequence[str] = (),
+    novel_id: Any = None,
+    cache_only: bool = False,
+) -> bool:
+    """Определение необходимости этапа сжатия изображений на основе настроек и параметров запроса."""
+    if cache_only or novel_id is None:
+        return False
+
+    if options is None:
+        opts = settings.snapshot()
+    elif isinstance(options, DownloadOptions):
+        opts = options
+    elif isinstance(options, Mapping):
+        opts = DownloadOptions(
+            cache_chapters=bool(options.get("cache_chapters", True)),
+            download_images=bool(options.get("download_images", True)),
+            download_cover=bool(options.get("download_cover", True)),
+            compress_images=bool(options.get("compress_images", False)),
+            add_translator=bool(options.get("add_translator", True)),
+            group_by_volumes=bool(options.get("group_by_volumes", False)),
+        )
+    else:
+        opts = settings.snapshot()
+
+    if not opts.cache_chapters or not opts.compress_images:
+        return False
+
+    download_images = opts.download_images
+    download_cover = opts.download_cover
+
+    if not opts.cache_chapters and len(format_ids) == 1 and tuple(format_ids)[0] == "TXT":
+        download_images = False
+        download_cover = False
+
+    return bool(download_images or download_cover)
 
 
 @dataclass(frozen=True)
@@ -228,6 +277,11 @@ class DownloadService:
 
             _, image_folder = processor.file_manager.prepare_dirs(novel_id)
 
+            if not request.cache_only:
+                cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
+                if cover_fn:
+                    novel_info_copy["cover_filename"] = cover_fn
+
             if request.cache_only:
                 sink.emit(StatusEvent(operation_id=operation_id, code="cache.preparing", message="🔄 Загрузка глав в кэш..."))
             else:
@@ -264,18 +318,14 @@ class DownloadService:
                     )
                 )
 
-            cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
-            if cover_fn:
-                novel_info_copy["cover_filename"] = cover_fn
-
             override_folder = None
-            if opts.compress_images and (opts.download_images or opts.download_cover):
-                if opts.cache_chapters and novel_id is not None:
-                    sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
-                    sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
-                    target_folder = self.cache.get_image_dir(novel_id, is_cached=False)
-                    self.image_handler.compress_folder(source_folder, target_folder, event_sink=sink, operation_id=operation_id)
-                    override_folder = target_folder
+            if should_compress_images(opts, request.format_ids, novel_id, request.cache_only):
+                sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
+                sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
+                target_folder = self.cache.get_image_dir(novel_id, is_cached=False)
+                self.image_handler.compress_folder(source_folder, target_folder, event_sink=sink, operation_id=operation_id)
+                sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Изображения сжаты"))
+                override_folder = target_folder
 
             if override_folder:
                 processor.override_image_folder = override_folder

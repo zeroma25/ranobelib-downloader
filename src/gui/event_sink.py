@@ -29,7 +29,7 @@ class QtEventSink:
         self.worker = worker
 
     def emit(self, event: PipelineEvent) -> None:
-        """Трансляция события в сигналы worker'а."""
+        """Трансляция события pipeline в Qt-сигналы worker'а."""
         if getattr(self.worker, "is_cancelled", False):
             return
 
@@ -46,23 +46,19 @@ class QtEventSink:
 
         elif isinstance(event, FormatFailedEvent):
             self.worker.has_errors = True
-            if hasattr(self.worker, "warning_message"):
-                self.worker.warning_message.emit(f"❌ {event.format_name} не создан")
-            else:
-                self.worker.error.emit(f"Ошибка при создании {event.format_name}: {event.error}")
+            self.worker.format_failed.emit(event.format_name, event.error)
+            self.worker.warning_event.emit(f"❌ {event.format_name} не создан: {event.error}", True)
 
         elif isinstance(event, ChapterSkippedEvent):
-            if hasattr(self.worker, "warning_message"):
-                reason = f": {event.reason}" if event.reason else ""
-                self.worker.warning_message.emit(f"⚠️ Глава {event.number} пропущена{reason}")
-            else:
-                self.worker.error.emit(f"⚠️ Глава {event.number} не обработана: {event.reason}")
+            reason = f": {event.reason}" if event.reason else ""
+            self.worker.warning_event.emit(f"⚠️ Глава {event.number} пропущена{reason}", True)
 
         elif isinstance(event, ImageWarningEvent):
-            if hasattr(self.worker, "warning_message"):
-                self.worker.warning_message.emit(f"⚠️ {event.reason}")
+            self.worker.warning_event.emit(f"⚠️ {event.reason}", False)
 
         elif isinstance(event, StatusEvent):
+            ctx = dict(event.context) if event.context is not None else {}
+            self.worker.status_event.emit(event.code, event.message or "", ctx)
             if event.message:
                 self.worker.progress_update.emit(event.message)
 
@@ -70,19 +66,14 @@ class QtEventSink:
             pass
 
         elif isinstance(event, NetworkRetryEvent):
-            if hasattr(self.worker, "warning_message"):
-                error_type = f"Ошибка HTTP {event.status_code}" if event.status_code else "Ошибка соединения"
-                delay_str = f" через {event.delay:.1f} сек..." if event.delay > 0 else "..."
-                self.worker.warning_message.emit(
-                    f"⚠️ {error_type}: {event.error}. Попытка {event.attempt}/{event.max_attempts}{delay_str}"
-                )
+            error_type = f"Ошибка HTTP {event.status_code}" if event.status_code else "Ошибка соединения"
+            delay_str = f" через {event.delay:.1f} сек..." if event.delay > 0 else "..."
+            msg = f"⚠️ {error_type}: {event.error}. Попытка {event.attempt}/{event.max_attempts}{delay_str}"
+            self.worker.warning_event.emit(msg, False)
 
         elif isinstance(event, MessageEvent):
             if event.level in (EventLevel.WARNING, EventLevel.ERROR):
-                if hasattr(self.worker, "warning_message"):
-                    self.worker.warning_message.emit(f"{event.message}")
-                else:
-                    self.worker.error.emit(event.message)
-            else:
-                if event.message:
-                    self.worker.progress_update.emit(event.message)
+                auto_expand = (event.level == EventLevel.ERROR)
+                self.worker.warning_event.emit(event.message, auto_expand)
+            elif event.message:
+                self.worker.progress_update.emit(event.message)
