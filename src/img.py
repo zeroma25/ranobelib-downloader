@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from .api import RanobeLibAPI, OperationCancelledError
 from .cache import ChapterCache
-from .events import EventSink, ImageWarningEvent, ensure_operation_id
+from .events import EventSink, ImageProgressEvent, ImageWarningEvent, ensure_operation_id
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions
@@ -726,34 +726,65 @@ class ImageHandler:
         if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
             raise OperationCancelledError("Операция сжатия отменена")
 
+        total = len(filenames)
+        if event_sink is not None:
+            event_sink.emit(
+                ImageProgressEvent(
+                    operation_id=operation_id,
+                    current=0,
+                    total=total,
+                )
+            )
+
         workers = min(MAX_COMPRESS_WORKERS, (os.cpu_count() or 1))
 
         if workers <= 1 or len(filenames) < 2:
-            for filename in filenames:
+            for idx, filename in enumerate(filenames, start=1):
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
                     raise OperationCancelledError("Операция сжатия отменена")
                 src_path = os.path.join(source_folder, filename)
                 dst_path = os.path.join(target_folder, filename)
                 self._compress_image(src_path, dst_path, event_sink=event_sink, operation_id=operation_id)
+                if event_sink is not None:
+                    event_sink.emit(
+                        ImageProgressEvent(
+                            operation_id=operation_id,
+                            current=idx,
+                            total=total,
+                            filename=filename,
+                        )
+                    )
             return
 
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="compress")
         try:
-            futures = [
+            future_to_filename = {
                 pool.submit(
                     self._compress_image,
                     os.path.join(source_folder, f),
                     os.path.join(target_folder, f),
                     event_sink=event_sink,
                     operation_id=operation_id,
-                )
+                ): f
                 for f in filenames
-            ]
+            }
 
-            for future in as_completed(futures):
+            completed_count = 0
+            for future in as_completed(future_to_filename):
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
                     raise OperationCancelledError("Операция сжатия отменена")
                 future.result()
+                completed_count += 1
+                if event_sink is not None:
+                    fname = future_to_filename[future]
+                    event_sink.emit(
+                        ImageProgressEvent(
+                            operation_id=operation_id,
+                            current=completed_count,
+                            total=total,
+                            filename=fname,
+                        )
+                    )
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
 

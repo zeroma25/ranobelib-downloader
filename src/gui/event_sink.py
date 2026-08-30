@@ -10,6 +10,7 @@ from ..events import (
     EventLevel,
     FormatFailedEvent,
     FormatProgressEvent,
+    ImageProgressEvent,
     ImageWarningEvent,
     MessageEvent,
     NetworkRetryEvent,
@@ -40,6 +41,10 @@ class QtEventSink:
                 chapter_title += f" — {event.name}"
             self.worker.progress_update.emit(f"Загрузка: {chapter_title}")
             self.worker.time_update.emit(event.elapsed, event.remaining)
+
+        elif isinstance(event, ImageProgressEvent):
+            if hasattr(self.worker, "image_progress"):
+                self.worker.image_progress.emit(event.current, event.total)
 
         elif isinstance(event, FormatProgressEvent):
             self.worker.format_progress.emit(event.format_name, event.current, event.total)

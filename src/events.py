@@ -202,6 +202,33 @@ class ChapterSkippedEvent:
 
 
 @dataclass(frozen=True)
+class ImageProgressEvent:
+    """Прогресс сжатия/обработки изображений."""
+
+    operation_id: str
+    current: int
+    total: int
+    code: str = "progress.image"
+    filename: Optional[str] = None
+    context: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.operation_id, str) or not self.operation_id.strip():
+            raise ValueError("operation_id должен быть непустой строкой")
+        if not self.code or not isinstance(self.code, str):
+            raise ValueError("code должен быть непустой строкой")
+        if self.total < 0:
+            raise ValueError(f"total ({self.total}) не может быть отрицательным")
+        if self.current < 0:
+            raise ValueError(f"current ({self.current}) не может быть отрицательным")
+        if self.current > self.total:
+            raise ValueError(f"current ({self.current}) не может превышать total ({self.total})")
+        if self.filename is not None and (not isinstance(self.filename, str) or not self.filename.strip()):
+            raise ValueError("filename должен быть непустой строкой")
+        object.__setattr__(self, "context", _freeze_context(self.context))
+
+
+@dataclass(frozen=True)
 class ImageWarningEvent:
     """Предупреждение при обработке/скачивании/конвертации изображения."""
 
@@ -273,6 +300,7 @@ PipelineEvent = Union[
     OverallProgressEvent,
     ChapterProgressEvent,
     FormatProgressEvent,
+    ImageProgressEvent,
     MessageEvent,
     ChapterSkippedEvent,
     ImageWarningEvent,
@@ -365,6 +393,7 @@ class CallbackEventSink:
         on_format_progress: Optional[Callable[[str, int, int], None]] = None,
         on_warning: Optional[Callable[[str], None]] = None,
         on_error: Optional[Callable[[str], None]] = None,
+        on_image_progress: Optional[Callable[[int, int], None]] = None,
     ) -> None:
         self._on_status = on_status
         self._on_progress = on_progress
@@ -372,6 +401,7 @@ class CallbackEventSink:
         self._on_format_progress = on_format_progress
         self._on_warning = on_warning
         self._on_error = on_error
+        self._on_image_progress = on_image_progress
 
     def emit(self, event: PipelineEvent) -> None:
         try:
@@ -401,6 +431,13 @@ class CallbackEventSink:
             elif isinstance(event, FormatProgressEvent):
                 if self._on_format_progress:
                     self._on_format_progress(event.format_name, event.current, event.total)
+
+            elif isinstance(event, ImageProgressEvent):
+                if self._on_image_progress:
+                    self._on_image_progress(event.current, event.total)
+                elif self._on_progress:
+                    pct = int((event.current / event.total) * 100) if event.total > 0 else 0
+                    self._on_progress(f"Сжатие изображений: {event.current}/{event.total}", pct)
 
             elif isinstance(event, MessageEvent):
                 if event.level == EventLevel.ERROR and self._on_error:

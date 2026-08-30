@@ -417,7 +417,7 @@ class StepWidget(QFrame):
             self.marker_label.setPixmap(pixmap)
             self.title_label.show()
             self.file_row_widget.hide()
-            if step.key == "chapters":
+            if step.key in ("chapters", "images"):
                 self.status_label.show()
                 self.dynamic_container.show()
                 self.progress_bar.show()
@@ -534,6 +534,7 @@ class DownloadWorker(QThread):
 
     progress_update = pyqtSignal(str)
     chapter_download = pyqtSignal(int, int)
+    image_progress = pyqtSignal(int, int)
     time_update = pyqtSignal(float, float)
     format_progress = pyqtSignal(str, int, int)
     warning_event = pyqtSignal(str, bool)
@@ -1040,6 +1041,7 @@ class DownloadDialog(QDialog):
 
         self.download_worker.progress_update.connect(self._on_progress_update)
         self.download_worker.chapter_download.connect(self._on_chapter_download)
+        self.download_worker.image_progress.connect(self._on_image_progress)
         self.download_worker.time_update.connect(self._on_time_update)
         self.download_worker.format_progress.connect(self._on_format_progress)
         self.download_worker.warning_event.connect(self._on_warning_event)
@@ -1107,7 +1109,7 @@ class DownloadDialog(QDialog):
 
     def _on_chapter_download(self, current: int, total: int):
         """Обновление прогресса скачивания глав."""
-        if "prepare" in self._steps and self._steps["prepare"].state != StepState.COMPLETED:
+        if "prepare" in self._steps and self._steps["prepare"].state in (StepState.PENDING, StepState.RUNNING):
             self._finish_step("prepare", StepState.COMPLETED)
 
         if "chapters" in self._steps:
@@ -1121,6 +1123,25 @@ class DownloadDialog(QDialog):
 
             if total > 0 and current >= total:
                 self._finish_step("chapters", StepState.COMPLETED)
+
+    def _on_image_progress(self, current: int, total: int):
+        """Обновление прогресса сжатия изображений."""
+        if "prepare" in self._steps and self._steps["prepare"].state in (StepState.PENDING, StepState.RUNNING):
+            self._finish_step("prepare", StepState.COMPLETED)
+        if "chapters" in self._steps and self._steps["chapters"].state in (StepState.PENDING, StepState.RUNNING):
+            self._finish_step("chapters", StepState.COMPLETED)
+
+        if "images" in self._steps:
+            if self._steps["images"].state != StepState.RUNNING:
+                self._start_step("images")
+            if "images" in self._step_widgets:
+                was_hidden = self._step_widgets["images"].progress_bar.isHidden()
+                self._step_widgets["images"].set_progress(current, total)
+                if was_hidden:
+                    self._update_height_constraint()
+
+            if total > 0 and current >= total:
+                self._finish_step("images", StepState.COMPLETED)
 
     def _on_time_update(self, elapsed: float, remaining: float):
         """Обновление времени скачивания."""

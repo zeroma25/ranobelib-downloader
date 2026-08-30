@@ -218,6 +218,7 @@ class DownloadService:
         on_chapter_progress: Optional[Callable[[int, int, Dict[str, Any], float, float], None]] = None,
         on_format_progress: Optional[Callable[[str, int, int], None]] = None,
         event_sink: Optional[EventSink] = None,
+        on_image_progress: Optional[Callable[[int, int], None]] = None,
     ) -> DownloadResult:
         """Выполнение сценария загрузки глав и создания книг."""
         novel_info_copy: Dict[str, Any] = copy.deepcopy(dict(request.novel_info))
@@ -228,13 +229,14 @@ class DownloadService:
         sinks: List[EventSink] = []
         if event_sink is not None:
             sinks.append(event_sink)
-        if any((on_status, on_progress, on_chapter_progress, on_format_progress)):
+        if any((on_status, on_progress, on_chapter_progress, on_format_progress, on_image_progress)):
             sinks.append(
                 CallbackEventSink(
                     on_status=on_status,
                     on_progress=on_progress,
                     on_chapter_progress=on_chapter_progress,
                     on_format_progress=on_format_progress,
+                    on_image_progress=on_image_progress,
                 )
             )
 
