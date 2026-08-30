@@ -3,6 +3,7 @@
 """
 
 import copy
+import logging
 import os
 import shutil
 import uuid
@@ -19,6 +20,7 @@ from .events import (
     EventLevel,
     FormatFailedEvent,
     FormatProgressEvent,
+    ImageWarningEvent,
     MessageEvent,
     NULL_EVENT_SINK,
     OverallProgressEvent,
@@ -30,6 +32,8 @@ from .novel_service import format_novel_title
 from .parser import RanobeLibParser
 from .processing import ContentProcessor
 from .settings import DownloadOptions, settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -280,9 +284,20 @@ class DownloadService:
             _, image_folder = processor.file_manager.prepare_dirs(novel_id)
 
             if not request.cache_only:
-                cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
-                if cover_fn:
-                    novel_info_copy["cover_filename"] = cover_fn
+                try:
+                    cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
+                    if cover_fn:
+                        novel_info_copy["cover_filename"] = cover_fn
+                except OperationCancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Ошибка при загрузке обложки новеллы %s: %s", novel_id, exc, exc_info=True)
+                    sink.emit(
+                        ImageWarningEvent(
+                            operation_id=operation_id,
+                            reason=f"Не удалось загрузить обложку: {exc}",
+                        )
+                    )
 
             if request.cache_only:
                 sink.emit(StatusEvent(operation_id=operation_id, code="cache.preparing", message="🔄 Загрузка глав в кэш..."))

@@ -3,6 +3,7 @@
 """
 
 import html as html_lib
+import logging
 import os
 import re
 import threading
@@ -28,6 +29,7 @@ from .events import (
     ChapterSkippedEvent,
     EventLevel,
     EventSink,
+    ImageWarningEvent,
     MessageEvent,
     NULL_EVENT_SINK,
     ensure_operation_id,
@@ -39,6 +41,8 @@ from .novel_service import (
 )
 from .parser import RanobeLibParser
 from .settings import settings, DownloadOptions
+
+logger = logging.getLogger(__name__)
 
 _SAVE_BATCH_SIZE = 20
 _MULTI_SPACE_RE = re.compile(r" +")
@@ -488,25 +492,54 @@ class ChapterLoader:
             target_filename = cover_info.get("filename")
             
             if slug_url and target_filename:
-                covers_data = self.api.get_novel_covers(slug_url)
-                for cover_item in covers_data:
-                    item_cover = cover_item.get("cover", {})
-                    if item_cover.get("filename") == target_filename:
-                        if item_cover.get("orig"):
-                            cover_url = item_cover.get("orig")
-                        elif item_cover.get("default"):
-                            cover_url = item_cover.get("default")
-                        break
+                try:
+                    covers_data = self.api.get_novel_covers(
+                        slug_url,
+                        event_sink=self.event_sink,
+                        operation_id=self.operation_id,
+                    )
+                    for cover_item in covers_data:
+                        item_cover = cover_item.get("cover", {})
+                        if item_cover.get("filename") == target_filename:
+                            if item_cover.get("orig"):
+                                cover_url = item_cover.get("orig")
+                            elif item_cover.get("default"):
+                                cover_url = item_cover.get("default")
+                            break
+                except OperationCancelledError:
+                    raise
+                except Exception as e:
+                    logger.warning("Не удалось получить оригинальную обложку для %s: %s", slug_url, e, exc_info=True)
+                    if self.event_sink:
+                        self.event_sink.emit(
+                            ImageWarningEvent(
+                                operation_id=self.operation_id,
+                                reason=f"Не удалось получить оригинальную обложку для {slug_url} ({e}), будет использована стандартная обложка",
+                            )
+                        )
 
             if cover_url:
-                cover_filename = self.image_handler.download_image(
-                    url=cover_url,
-                    folder=image_folder,
-                    filename="cover",
-                    deduplicate=True,
-                    event_sink=self.event_sink,
-                    operation_id=self.operation_id,
-                )
+                try:
+                    cover_filename = self.image_handler.download_image(
+                        url=cover_url,
+                        folder=image_folder,
+                        filename="cover",
+                        deduplicate=True,
+                        event_sink=self.event_sink,
+                        operation_id=self.operation_id,
+                    )
+                except OperationCancelledError:
+                    raise
+                except Exception as e:
+                    logger.warning("Не удалось скачать обложку %s: %s", cover_url, e, exc_info=True)
+                    if self.event_sink:
+                        self.event_sink.emit(
+                            ImageWarningEvent(
+                                operation_id=self.operation_id,
+                                reason=f"Не удалось скачать обложку: {e}",
+                            )
+                        )
+                    cover_filename = None
         return cover_filename
 
     def prepare_chapters(
