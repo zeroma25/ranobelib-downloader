@@ -2,11 +2,9 @@
 Виджет с настройками для выбора формата скачивания и пути сохранения
 """
 
-import base64
 from typing import Any, Dict, List
 
 from PyQt6.QtCore import pyqtSignal, QTimer
-from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -23,6 +21,7 @@ from PyQt6.QtWidgets import (
 from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
+from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 
 
 class SettingsWidget(QWidget):
@@ -81,11 +80,7 @@ class SettingsWidget(QWidget):
         self.clear_cache_button = QPushButton()
         self.clear_cache_button.setFixedSize(20, 20)
         self.clear_cache_button.setToolTip("Очистка кэша")
-        
-        clear_icon_b64 = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAsTAAALEwEAmpwYAAABvUlEQVR4nO2WPS9DURjHT4IaxCSi4QNUDIrU4C0+gyhDQyw20sGiY0eRMFmtxIQISxlE+AIkmAxIJN7fFsRPHn0kp++p3nu79L/ce59z7v39z3nO87TGVOShAD8wVU74KUlNew1vAk4UfgY0V+CuiwrcLTjQCCwD58ABMJqj1OTqdxreClySqbgX8CHgWQHHQBswCXxq7NYVOFANzAPf1ooFGtbxcJoJv9P5TljQWSCmz19AROcNAx8an3MK3gtc6UdvgEFrLF5gJ8ZKhUetFR0CLVnmZDMx/ncO/guuA1asXC8BvjzzU0wADfr8+h94wGog77Iaa6wd2JMzUcDErt4nioWHgCd9+QIIWmNBq8QWC+zE7+qBzmIN+IBN/cA90KXxDuBO41u50gHM6JwXoK8oeB4TE3oVbQO1JoukOnT7pU+MmFJEqok/7QgcqEkHSHVoiYoWSoLnMCGr6gGqgDWNxax5Rxrbl45pnBKZ6djQ+wc5FzpHSlR07fgPj2Vi3UrFG9CvYxGNSbMaMG6JVBOPQLf2BOkToqhr8DzpkD4hWjVeicx0yF+tes8MpO2EdMyAKYdImgiVBe6WfgAaB71vZ0ZojQAAAABJRU5ErkJggg=="
-        clear_pixmap = QPixmap()
-        clear_pixmap.loadFromData(base64.b64decode(clear_icon_b64))
-        self.clear_cache_button.setIcon(QIcon(clear_pixmap))
+        self.clear_cache_button.setIcon(get_svg_icon(SVG_CLEAR_CACHE))
         
         self.clear_cache_button.setStyleSheet("QPushButton { background-color: #d44637; } QPushButton:hover { background-color: #e74c3c; }")
         
@@ -174,12 +169,7 @@ class SettingsWidget(QWidget):
         self.download_button = QPushButton(" Скачать")
         self.download_button.setMinimumHeight(40)
         self.download_button.setObjectName("downloadButton")
-
-        base64_icon = "PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPScyNCcgaGVpZ2h0PScyNCcgdmlld0JveD0nMCAwIDI0IDI0Jz48ZyBmaWxsPScjZmZmZmZmJyBmaWxsLXJ1bGU9J2V2ZW5vZGQnIGNsaXAtcnVsZT0nZXZlbm9kZCc+PHBhdGggZD0nTTEzIDExLjE1VjRhMSAxIDAgMSAwLTIgMHY3LjE1TDguNzggOC4zNzRhMSAxIDAgMSAwLTEuNTYgMS4yNWw0IDVhMSAxIDAgMCAwIDEuNTYgMGw0LTVhMSAxIDAgMSAwLTEuNTYtMS4yNXonLz48cGF0aCBkPSdNOS42NTcgMTUuODc0TDcuMzU4IDEzSDVhMiAyIDAgMCAwLTIgMnY0YTIgMiAwIDAgMCAyIDJoMTRhMiAyIDAgMCAwIDItMnYtNGEyIDIgMCAwIDAtMi0yaC0yLjM1OGwtMi4zIDIuODc0YTMgMyAwIDAgMS00LjY4NSAwTTE3IDE2YTEgMSAwIDEgMCAwIDJoLjAxYTEgMSAwIDEgMCAwLTJ6Jy8+PC9nPjwvc3ZnPg=="
-        pixmap = QPixmap()
-        pixmap.loadFromData(base64.b64decode(base64_icon))
-        icon = QIcon(pixmap)
-        self.download_button.setIcon(icon)
+        self.download_button.setIcon(get_svg_icon(SVG_DOWNLOAD))
 
         main_layout.addWidget(self.download_button)
 

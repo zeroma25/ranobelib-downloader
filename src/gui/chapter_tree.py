@@ -6,9 +6,8 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PyQt6.QtCore import QTimer, Qt, QVariant, pyqtSignal, QSignalBlocker
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QMenu, QTreeWidgetItem, QTreeWidgetItemIterator, QTreeWidget
-import base64
 
 from ..api import RanobeLibAPI
 from ..branches import (
@@ -22,6 +21,7 @@ from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from .chapter_delegate import TEAM_NAME_ROLE, SINGLE_LINE_ITEM_ROLE, ChapterItemDelegate
 from .preview_dialog import PreviewDialog
+from .resources import SVG_CACHE_SAVED, get_svg_icon
 
 
 class ChapterTree(QTreeWidget):
@@ -101,10 +101,7 @@ class ChapterTree(QTreeWidget):
         
         self.itemDoubleClicked.connect(self._on_item_double_clicked)
         
-        cache_icon_b64 = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAsTAAALEwEAmpwYAAACc0lEQVR4nO1WOYgUURBtL0RXVDQZRMU1F1FEUVcQ3dQLj2SFZVFQgw00EWST2XRVzMw8EMxExUAzNfTKPAcWoe223vvdzKDgEahfiqmFoZnZ6Z6dFYR5UMHU+eb/6qofBD308D/Cez+HZInkRpOS6ma9MOvFrgKISfpGMZ3aNnS9cLVaXQbgJoDfAH4BeEJynOQZk3EAT82mPtfTNF3aleIA1pN8C+APgGtRFK1p5RvH8VoAN9SX5BsR6Z9R8TAMVwCokPxG8kjeOOfcMY0B8KFWqy3vmADJ+3ak+1vYh1Wa2QActNg7HRUXkd3WYJda+QB4qTLNH7iiOZxzuwoTIPkAwBe9hk4JRFG0EsBXPcmixZeQ/EHy1nR+7QhYrtskv4tIXxECA3b8w20IvMhBYMRy7chNwDl31IbL3kzBIe/9/AyBV1O/1QbgeCZm0Ajk/ooCTWJBA1M6EdlnuruVSmVhloDqSN5TH/XNnmaWWDsCg1nWOusBTFiyh2EYLiL5XAnEcbwYwCOzTTTuBZsJSmpPbgJpmq62aXYxayNZNnKPddoBeK9j2HTlJv6XNVeSJKtyE1Boc5Gc9N7PCzIgeT67jFSX9dNYkh/1pIKiYH3JaOKRFvZR2w96UqPNfETkhF3LqcIEvPcLbA84EVnXzAfASZUWxftJJgDeNX45hSAiW20gvda+yBunG1P7QwdQkiRbgpnA1WfCTwCfARxo5w/gEADRGJKHg26A5E4AkfXEMwBnnXOb7FlWcs5tBnBOm83u/BOA7UE3ISJ9AMaaPccan2UALuhcCGYL3vu5IrINwGmbCWXtcu2Xf/Iw7aGHoMv4C3o9+FwPrwvXAAAAAElFTkSuQmCC"
-        pixmap = QPixmap()
-        pixmap.loadFromData(base64.b64decode(cache_icon_b64))
-        self.cache_icon = QIcon(pixmap)
+        self.cache_icon = get_svg_icon(SVG_CACHE_SAVED)
 
     def set_api_components(
         self, 

@@ -2,12 +2,10 @@
 Виджет для отображения и выбора глав
 """
 
-import base64
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Set, Tuple
 
 from PyQt6.QtCore import QSize, QTimer, Qt
-from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
 from ..branches import (
@@ -20,6 +18,7 @@ from ..cache import ChapterCache
 from ..novel_service import format_novel_title
 from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
+from .resources import SVG_DESELECT_ALL, SVG_SELECT_ALL, SVG_SELECT_DEFAULT, get_svg_icon
 from .settings_widget import SettingsWidget
 
 
@@ -113,10 +112,7 @@ class ChaptersWidget(QWidget):
         self.select_all_button = QPushButton()
         self.select_all_button.setToolTip("Выбрать все главы")
         self.select_all_button.setObjectName("selectAllButton")
-        select_icon_base64 = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAn0lEQVR4nN2UQQ6DIBAA/UQbn1TTl9TnyqF39B/TgJqgkXbdpYk6R4UZXBKr6jIAT2BgPz3QSAJhoRYvCUQUXx45TwC4A6/cvqxHEmCUu2lpawqEUwZhRu7md6pAOF0qIiO3BNZCtyW3jugGdPNz4A3Ugn3yS04im3JzIBnXYixFA784VKCnwM+OL4FGGfHAwzoJMccJYMP/M+DTOzk/H7uLPObilbBMAAAAAElFTkSuQmCC"
-        select_pixmap = QPixmap()
-        select_pixmap.loadFromData(base64.b64decode(select_icon_base64))
-        self.select_all_button.setIcon(QIcon(select_pixmap))
+        self.select_all_button.setIcon(get_svg_icon(SVG_SELECT_ALL))
         self.select_all_button.setIconSize(QSize(16, 16))
         self.select_all_button.setFixedSize(QSize(16, 16))
         header_layout.addWidget(self.select_all_button)
@@ -124,10 +120,7 @@ class ChaptersWidget(QWidget):
         self.select_default_button = QPushButton()
         self.select_default_button.setToolTip("Выбрать главы по умолчанию")
         self.select_default_button.setObjectName("selectDefaultButton")
-        default_icon_base64 = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAACVSURBVEhL7ZRtCoAgDIZnB+k+0T06eHoP2+RFxBipMH+ED6w12LuPDOk/xBhPtsDWi2c7UEYHiaPcKKODxIiwGchU3QZvhoNPk4h3TBlr1HlabL7BavDJatCO/L8CwmYgyzqEOZ76iYI8MEAzSUnk4V+UDS621KQTKS7aOWCxeWeQb9OacooBPF+mu7xYbDD3TIwhegBqO/gGN0mWuAAAAABJRU5ErkJggg=="
-        default_pixmap = QPixmap()
-        default_pixmap.loadFromData(base64.b64decode(default_icon_base64))
-        self.select_default_button.setIcon(QIcon(default_pixmap))
+        self.select_default_button.setIcon(get_svg_icon(SVG_SELECT_DEFAULT))
         self.select_default_button.setIconSize(QSize(16, 16))
         self.select_default_button.setFixedSize(QSize(16, 16))
         header_layout.addWidget(self.select_default_button)
@@ -135,10 +128,7 @@ class ChaptersWidget(QWidget):
         self.deselect_all_button = QPushButton()
         self.deselect_all_button.setToolTip("Снять выбор со всех глав")
         self.deselect_all_button.setObjectName("deselectAllButton")
-        deselect_icon_base64 = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAACDSURBVEhL7ZQNCoAgDIVnB+k+0T06eHoP2+QRkog/5KDwgzkFt+dDlP6D937ncBytWI4NbfJgYy8n2uTBRo9lNSjL1i3Iw3hdAIZuR99z8GQKFJkCRVQFnAx4iNWESiKLnBALHBxBpBFpLrU6wJjeX2SQE+JTdGCNMatMRjjQvZPBEF2DJdgZJPXSzgAAAABJRU5ErkJggg=="
-        deselect_pixmap = QPixmap()
-        deselect_pixmap.loadFromData(base64.b64decode(deselect_icon_base64))
-        self.deselect_all_button.setIcon(QIcon(deselect_pixmap))
+        self.deselect_all_button.setIcon(get_svg_icon(SVG_DESELECT_ALL))
         self.deselect_all_button.setIconSize(QSize(16, 16))
         self.deselect_all_button.setFixedSize(QSize(16, 16))
         header_layout.addWidget(self.deselect_all_button)

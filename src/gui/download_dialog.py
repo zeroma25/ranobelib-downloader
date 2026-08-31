@@ -2,7 +2,6 @@
 Диалог для отображения процесса загрузки глав и создания книг в формате Stepper View.
 """
 
-import base64
 from dataclasses import dataclass
 from enum import Enum
 import os
@@ -12,7 +11,7 @@ import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from PyQt6.QtCore import QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QFont, QFontMetrics, QIcon, QMouseEvent, QPainter, QPixmap
+from PyQt6.QtGui import QDesktopServices, QFontMetrics, QMouseEvent, QPainter
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -37,109 +36,21 @@ from ..novel_service import format_novel_title
 from ..parser import RanobeLibParser
 from ..settings import settings
 from .event_sink import QtEventSink
-
-
-ICON_STEP_PENDING = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAABw0lEQVR4nN1VS0oDQRAN"
-    "im7UpYJXUO+gLgTBdMW2680q64ji/wLZheAx/J7HD/69hLrQjcobe8Yh9vSELC1oCFNV71W/rqrUav/aAIwaIBHVMwPcieob"
-    "D38b4JQ+xgwEbpxbE+BZgK/YMapPAti+gdvt9pABDgsgFwLsCDCz1GyO8RjnZgXYNcBlHqfaZW515b/g7w3V9ViSL2aDsRlJ"
-    "P7Kk4HVgvtefVdv7veHcQkZST5LVIDgfK9OclYdipISAVlfd9P7HVqs18rd6dovXvEwWiRAAGBbVKx+jIYJz3xXbwSvW4gQp"
-    "hupeigGchJz3HmBmYAKXdhcJ7kI3eEkBRCaqCKy1U0G/yIQneBmMQL3GqlchkjhBHxJZa6diJCtJMheT6NQT7NYitgxMFib4"
-    "1lo7nd8AOPDfj0rblMlVI28LN2H/520KXJe2abo5fxYXSTZiBBlJMc4AWx78IThoNG7FfA85txAMCuUlyaIBPgT4FEDiward"
-    "fB+pbvLqZbH0sXIPzpxOZTXUv0DyRa05oRwiAOM8vlv2C5qz8k5f6zozbkUurqo/HGpeKUuZ8bHYEdwtbEkDvKZH9UZUj+kr"
-    "fdB/Y9/chlnIYSd4dgAAAABJRU5ErkJggg=="
+from .resources import (
+    SVG_BTN_OPEN_FILE,
+    SVG_BTN_OPEN_FOLDER,
+    SVG_STEP_CANCELLED,
+    SVG_STEP_COMPLETED,
+    SVG_STEP_DOWNLOAD,
+    SVG_STEP_FAILED,
+    SVG_STEP_FORMAT,
+    SVG_STEP_IMAGES,
+    SVG_STEP_PENDING,
+    SVG_STEP_PREPARE,
+    SVG_STEP_SKIPPED,
+    get_svg_icon,
+    get_svg_pixmap,
 )
-
-ICON_STEP_RUNNING_PREPARE = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAA6ElEQVR4nO2USwrCQAyG"
-    "Zy/ozgOICyeL3qN4IHe2mVXBQ1ksLhWXJij1tdQzKFMf2LFFZloQ0R+yGEjyJfxDhPjLRj2kPiAfQPHZJaSivcSlXwrQCa7N"
-    "4Q5B2pUCqjaHW3weIBwFvweQik+AfHy8kaavv4YTZ4BungdwUmDqxBlgq+/xQJTVI21AcVrZA2HkS6RQv7sBN3W4r2jIuEGRe"
-    "CcHwMAK4mIy2EBszrVUtO1E61ZWhxQakLAYgEvfApI+G5qHUOyNFg1Rt2QGodgLVm2JNAbkYe0QPXnW/LrJrHaAlp4ckOZ6"
-    "kwsAbesUTJ+8NAAAAABJRU5ErkJggg=="
-)
-
-ICON_STEP_RUNNING_CHAPTERS = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAwklEQVR4nO2UXQrCMAyA"
-    "ewmHB/Aledg5dqvSDC+24Q/qk3uQZgNhF1FChY3pFNoV/AuEhrZ8H6QlSv1UgLErMFxGFHCJxEU0wecHEm+R7Dqm4CL5F3yR"
-    "AIkLJHtIdZMMBbInZ2jsxlsAxDsHtZUDOsENXkktd7wFfVC39msnViGxWPIMDR87uEsgPqE+z4PgYxIv+KsxkOomAcN7yWdt"
-    "kYn7cKRP9QVxjBNdAMa2w4f0TWHdm/M6m0ICwsjrLLQT7xNXlCYMxcN9ttEAAAAASUVORK5CYII="
-)
-
-ICON_STEP_RUNNING_IMAGES = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAABVklEQVR4nO2UzUrDQBDH"
-    "F0+KR6+C3pKZgmdfQOhj+Az14xpnWosg4hsofhzFx/DkwYu2MzkI8eylFeKhUNkNwbSkNTEpXvzDwGZ38/8NsztrTEUBy60N"
-    "swg1WABZYiT5xECxVnMkvXLGrGMXdkxyUxsAWC5c9imAJQbSy9kZtcMmsLx9/5AfJiOPe14CkdiOM/ADID2czIgk+skcpwAu"
-    "MZbrbGmsMbAOXWQhswzKCqnfQtJBEv1W7QArZNkDkn2TVR4ASLtA+oGsx6aqcgGsw+QK6mAhAJu5g5B2qvjMX8iR331ZQ9b7"
-    "rdOn1coAv6Pb2e/1s2gFWR7s3rzGKgXwSXeQZAQkJ24iGC8By91kb8jurwBe0NsE1vd0HkiOkOV8uvHsLQMOG6UAG8HrMrI8"
-    "FulsB2F5Ts+jlkOep78DQMHHDouUjCTKf65rgID1aIfNqpX4l6lNXwnNvJ1iy4SyAAAAAElFTkSuQmCC"
-)
-
-ICON_STEP_RUNNING_FORMAT = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAA+0lEQVR4nGNgGHZAq/4K"
-    "m1bTzU6txlvPtJpu/ScaN958oN1425GgBZqNNztIMrgJBd8n7ANSXd6EiglbQIHhWpRaoNl0cw0kGG+tpY0FjTecwRY033Sh"
-    "vgWNt24w/P/PqFd/RwxEg/hUtUCj8VYBw6r/zJqNtw7b1+9n0Wq6VUg9CxpvftOqvyKk3XQzCGLZzUD9+vsCmk03v1LJBzfn"
-    "YFXbeHMuVSzQabluot10U1Or8eY/eJDV39HRbLplOLTygdaoBSBAieGaTbeOMBACiIx125KgYnKAVtOtpyALtJtvW9HEAs2mm"
-    "+0UBNMhwj6ov8IGteQpTSwYcgAADhe8pSsCOwQAAAAASUVORK5CYII="
-)
-
-ICON_STEP_COMPLETED = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAiklEQVR4nGNgGAWjYNCA"
-    "jJ0ZYqm7Mo+l7s48SBvDd2ddTtud9T91V9ZJqhqeuC1XNG135iWQ4Wm7M69n7c+SGDWcYXAbnrY763ja7qwzoJSBLoeSWnZn"
-    "XcamhiBI3Z15GpsBGdQwHFsQpG1Pk6R6mKO7NpUaLsfvkyzqpxaETzJPgzDVXD4Khh8AADZJo7Wg+qNQAAAAAElFTkSuQmCC"
-)
-
-ICON_STEP_FAILED = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAvUlEQVR4nO2UwQ7CIAyG"
-    "eQmNPlULDQ+sF+OcFz34DO5Ak/oAGhYTL3O0uJgd1gsk/O0H9AfnlphdcMB9Ctg+vF9rc7I2EZyZcFcUJ4KGCZ9McNVAsiZr"
-    "c04KcCwCJMYVB7y8IbfO+61We49xUwRoIVJbXAORX4uPQWSq4kNN5H78zC1OM5wEp9l5CdCNuGs+VyQDDbW8E3Nx92XNDNFY"
-    "UWohFp9LDSQFPFV/dgRNEcAEh6rvOmCbc7U5S/wvXhM1J1bI77b3AAAAAElFTkSuQmCC"
-)
-
-ICON_STEP_CANCELLED = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAABo0lEQVR4nN1VO07DQBCN"
-    "gFR8DgLcIQ1BNOzM7sYV1KlQgoE+nbkHhBuRj7gAQiQ7gdCQIkZjr/kksb1xRAEjrWRrZmfe/N6WSv9awnq9TFLUSEGbNPRI"
-    "4RspGMff0GYd2xRybjSC0fBAGsOswzZs64661VojDdefThTek4TzoT7eezytbvLhb9LCJ4WdOAhOSUPAd3MDJM6Ngnej8Cz0"
-    "vPVUMJ63brRsGAWTGBAEDmXBKTsfKXHgmvVIyioHie5KIRajqdfLSc0ZuavzRIzCZtKThY2PpsXWPKssaRJWKhukoRv5kKI2"
-    "Z0Aa7yz6ZqmgkMKLGCTczimNwj4rB57YLRpgKOW+BdlfEJ0XCMMnz9uK/nPmn2YO33kWYttmMJ4PoPGVlWxUNMDg5GjH9vEl"
-    "tUS8RL9VonaMRvhFA5CGK5vRTdaYdlYY017qmP5YNC0by6MXfuaizVDFhNff1flI42EuVXwhgcCS3YSXjlPPLovwncnuG10H"
-    "MQVj1BPeUJ4Q3hE+0bQouEyoYSm6ToRTdX5w8sri/mTC2D6ZXeablZ7MPyMfl+nKrIOMZW0AAAAASUVORK5CYII="
-)
-
-ICON_STEP_SKIPPED = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAABvklEQVR4nN2VTU4CQRCFR"
-    "40u/Fli4hHUS7gxYTHd0k492LAmQWLwAsqOGK+heCAlin+HMLhgJeYxPYDSTQ8u6aQT0lVdX/G6qiaKlnoB2FBAWYvcK6Cn"
-    "Rb64+VsBHdro86/gKklONfChgeG8rUTeNWByB261WqsKuBkHAB400ChVKvtxHG8eV6tbKkkONdC0thQmcs274cx/B7+Momgl"
-    "kExdA4MMkkeWiQQij0WgEErqJEmOMkhcLpecTnysTHNmzuAZxBizG4LEImc2sbdarbY+mz2rxWpOWZj5IhAAa2N/QGYcWIrW"
-    "2MjOGHQRiBK5sEneuYwvNLJaps/NAhBbXQT0XBL1R48Ux5t/bUWgMFWSz8aYPRdAa71jAX0vAMC263IxB4R37T/99EqkgQOf"
-    "BCYgV0iijgU0fYAQRImc2/PbaF6ZhlreOCC8o4Gut0xHkzMdXITU5wFcEC3SssFfnY3GxalonQZsf6eTD5Lubw3ouZc4sDII"
-    "258d6vO1slxNAdqhpNJLE8iQGbJDWSEsw2xc2wftTmXezjWus8WpyMEV+uBQ86AsvsXHYkVwtrC52IyjLfLEUqTN+6BLs34A"
-    "oM9yTlegLQwAAAAASUVORK5CYII="
-)
-
-ICON_BTN_OPEN_FOLDER = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAbElEQVR4nGNgGAWDBvw+"
-    "IuH1+7DE4z9HJP9jw78PSzZQZgEew/9QwxJChv8hEoMc+vuwhCfNLPgDsuSIxCOcFpAdBITMGbUABkYtIAhGLSAIcJpDTGH3"
-    "h5KiAlRAgSSoYfjvQxIehP06CugFAMmphnr6N0XMAAAAAElFTkSuQmCC"
-)
-
-ICON_BTN_OPEN_FILE = (
-    "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAfElEQVR4nO3VwQ2AIAwF"
-    "UNbpn4SxBC6uiNxwEIkxnjTSlmiI+hNulBfSQI15XRCSJR9n+Gm5WuTioALIxVw7HC3IXszZgw0ZbwUgRTQAJIgWABdpAVCp"
-    "YwNn+TCAymPrH+CmXwB/Dx4HSDBwcPzsMm9kKhBaa0Ky0pv3nwJgFqaZeIZ6wgAAAABJRU5ErkJggg=="
-)
-
-_STEP_PIXMAP_CACHE: Dict[str, QPixmap] = {}
-
-
-def _get_step_pixmap(key: str, b64_data: str, target_size: int = 16) -> QPixmap:
-    """Получение кэшированного QPixmap из base64 с поддержкой HiDPI без потери резкости."""
-    if key not in _STEP_PIXMAP_CACHE:
-        pixmap = QPixmap()
-        pixmap.loadFromData(base64.b64decode(b64_data))
-        if not pixmap.isNull() and target_size > 0 and pixmap.width() > 0:
-            pixmap.setDevicePixelRatio(pixmap.width() / target_size)
-        _STEP_PIXMAP_CACHE[key] = pixmap
-    return _STEP_PIXMAP_CACHE[key]
 
 
 class StepState(str, Enum):
@@ -304,7 +215,7 @@ class StepWidget(QFrame):
 
         self.open_file_btn = QPushButton()
         self.open_file_btn.setObjectName("openFileBtn")
-        self.open_file_btn.setIcon(QIcon(_get_step_pixmap("btn_open_file", ICON_BTN_OPEN_FILE, target_size=16)))
+        self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FILE))
         self.open_file_btn.setIconSize(QSize(16, 16))
         self.open_file_btn.setFixedSize(16, 16)
         self.open_file_btn.setFlat(True)
@@ -315,7 +226,7 @@ class StepWidget(QFrame):
 
         self.open_folder_btn = QPushButton()
         self.open_folder_btn.setObjectName("openFolderBtn")
-        self.open_folder_btn.setIcon(QIcon(_get_step_pixmap("btn_open_folder", ICON_BTN_OPEN_FOLDER, target_size=16)))
+        self.open_folder_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
         self.open_folder_btn.setIconSize(QSize(16, 16))
         self.open_folder_btn.setFixedSize(16, 16)
         self.open_folder_btn.setFlat(True)
@@ -393,7 +304,7 @@ class StepWidget(QFrame):
             w.style().polish(w)
 
         if state == StepState.PENDING:
-            self.marker_label.setPixmap(_get_step_pixmap("pending", ICON_STEP_PENDING))
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_PENDING, 16, 16))
             self.title_label.show()
             self.status_label.setText("В очереди")
             self.status_label.show()
@@ -404,15 +315,15 @@ class StepWidget(QFrame):
 
         elif state == StepState.RUNNING:
             if step.key == "prepare":
-                pixmap = _get_step_pixmap("running_prepare", ICON_STEP_RUNNING_PREPARE)
+                pixmap = get_svg_pixmap(SVG_STEP_PREPARE, 16, 16)
             elif step.key == "chapters":
-                pixmap = _get_step_pixmap("running_chapters", ICON_STEP_RUNNING_CHAPTERS)
+                pixmap = get_svg_pixmap(SVG_STEP_DOWNLOAD, 16, 16)
             elif step.key == "images":
-                pixmap = _get_step_pixmap("running_images", ICON_STEP_RUNNING_IMAGES)
+                pixmap = get_svg_pixmap(SVG_STEP_IMAGES, 16, 16)
             elif step.key.startswith("format:") or step.key == "format":
-                pixmap = _get_step_pixmap("running_format", ICON_STEP_RUNNING_FORMAT)
+                pixmap = get_svg_pixmap(SVG_STEP_FORMAT, 16, 16)
             else:
-                pixmap = _get_step_pixmap("running_prepare", ICON_STEP_RUNNING_PREPARE)
+                pixmap = get_svg_pixmap(SVG_STEP_PREPARE, 16, 16)
 
             self.marker_label.setPixmap(pixmap)
             self.title_label.show()
@@ -430,7 +341,7 @@ class StepWidget(QFrame):
                 self.error_widget.hide()
 
         elif state == StepState.COMPLETED:
-            self.marker_label.setPixmap(_get_step_pixmap("completed", ICON_STEP_COMPLETED))
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_COMPLETED, 16, 16))
             self.progress_bar.hide()
 
             if step.file_result:
@@ -466,7 +377,7 @@ class StepWidget(QFrame):
                 self.dynamic_container.hide()
 
         elif state == StepState.FAILED:
-            self.marker_label.setPixmap(_get_step_pixmap("failed", ICON_STEP_FAILED))
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_FAILED, 16, 16))
             self.title_label.show()
             self.status_label.setText("Ошибка")
             self.status_label.show()
@@ -480,7 +391,7 @@ class StepWidget(QFrame):
             self.dynamic_container.show()
 
         elif state == StepState.CANCELLED:
-            self.marker_label.setPixmap(_get_step_pixmap("cancelled", ICON_STEP_CANCELLED))
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_CANCELLED, 16, 16))
             self.title_label.show()
             self.status_label.setText("Отменено")
             self.status_label.show()
@@ -490,7 +401,7 @@ class StepWidget(QFrame):
             self.dynamic_container.hide()
 
         elif state == StepState.SKIPPED:
-            self.marker_label.setPixmap(_get_step_pixmap("skipped", ICON_STEP_SKIPPED))
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_SKIPPED, 16, 16))
             self.title_label.show()
             self.status_label.setText("Пропущено")
             self.status_label.show()

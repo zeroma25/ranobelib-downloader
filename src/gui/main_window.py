@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from collections import OrderedDict
 
 from PyQt6.QtCore import QSettings, QSize, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QIcon, QPixmap, QResizeEvent
+from PyQt6.QtGui import QIcon, QResizeEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -43,6 +43,7 @@ from ..novel_service import (
 from .auth_manager import AuthManager
 from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
+from .resources import SVG_URL_LOAD, get_svg_icon
 from .utils import load_stylesheet, show_error_message
 
 
@@ -120,13 +121,8 @@ class UrlLineEdit(QLineEdit):
         super().__init__(parent)
         self.setPlaceholderText("https://ranobelib.me/ru/book/...")
 
-        base64_icon = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAY0lEQVR4nO3UsQmEYAyA0X8SXUQLB3ACcQ13FCyvPnAP4Ylop4IHEQ7xg7SvCCQpvZ2FDnWKCh9MaKLADN8NbV90H0r0GC7OaG1BqyOwCAV/CXnYHgVj2X9id51eF/oc0mOaAR2mDe1O9aKOAAAAAElFTkSuQmCC"
-        pixmap = QPixmap()
-        pixmap.loadFromData(base64.b64decode(base64_icon))
-        icon = QIcon(pixmap)
-
         self.load_button = QToolButton(self)
-        self.load_button.setIcon(icon)
+        self.load_button.setIcon(get_svg_icon(SVG_URL_LOAD))
         self.load_button.setObjectName("loadButton")
         self.load_button.setToolTip("Загрузить")
         self.load_button.setVisible(False)

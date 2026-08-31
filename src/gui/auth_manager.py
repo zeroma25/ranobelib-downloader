@@ -2,7 +2,6 @@
 Менеджер авторизации для работы с API RanobeLIB
 """
 
-import base64
 import logging
 import secrets
 from typing import Any, Callable, Dict, Mapping, Optional
@@ -21,6 +20,7 @@ except ImportError:
 
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import AuthRestoreStatus, OAuthCallback, RanobeLibAuth, normalize_direct_token, parse_oauth_callback
+from .resources import SVG_AUTH_USER, get_svg_icon
 
 logger = logging.getLogger(__name__)
 
@@ -615,18 +615,13 @@ class AuthManager(QObject):
         else:
             button.setEnabled(True)
             button.setText("")
-
-            base64_icon = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAACXBIWXMAAAsTAAALEwEAmpwYAAAB60lEQVR4nO2WPUtcQRSGV1dtNohoKm1NxK+AWmkpliopJHVA8QekMAgqWkWLIEhE0EAKLbVQBH9E7GIiIX40VkJUokJIJI8c9r0w4Me9ce/OtbgvDFxm3nPOw+7MnMlkUqVKlSoD5ICXwBsN+849BrAyYBw456Zsbsw8ScFVAFsO0G9gW8O+A5mnIgnADwL4B0wDlc5aJTCjNdOcb7gG4ErFR+7xvZXnL/DMJ+CECu8B2Xt8WWBf3jGfgGsqOh/BuyDvqh+6fNHgcLyL4J0ODosfunzRjyq6EcG7Ke+iH7p80Vcq+gd4HnKYzGMa8AlYDvxQ4S9A7S2eOmBHnu8W4w1QAF3OhXyqvdYH9OsOPHUu8E6vcA5kN3DM3bK17kTgHMgq9dxt9V8bnzVXlTTcU2AIWAd2gQuNXc0NAjVJgD0BpgQTJvtFJy3GF1w98M0BOAGWgWGgV8O+V7QW6KvFFhuuGfipgpfaZ7mQh+y4vCi2qZj7LWj8R0D7f8R2KCZ4YFQXA/CTCvwCWh8Q3wicKcdS3HAtzvvvdQF5BpXjKta/GphVYmtdpQXkyeqwmN7HCXgQ9nqOKmBUuQ4jB4UkrHGuirYY8nU4+Qo/LMCLOBOSvw0CtcTVa3s0SmLIV+LkS7ZXp0qVKlXm8esa/AZWqgtB6iwAAAAASUVORK5CYII="
-            pixmap = QPixmap()
-            pixmap.loadFromData(base64.b64decode(base64_icon))
-            icon = QIcon(pixmap)
-            button.setIcon(icon)
+            button.setIcon(get_svg_icon(SVG_AUTH_USER))
 
             button_size = input_height
             if button_size <= 0:
                 button_size = 30
 
             button.setFixedSize(button_size, button_size)
-            button.setIconSize(QSize(button_size - 8, button_size - 8))
+            button.setIconSize(QSize(button_size - 10, button_size - 10))
 
             button.setToolTip("Вы не авторизованы")
