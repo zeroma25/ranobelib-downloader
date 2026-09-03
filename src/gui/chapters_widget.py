@@ -79,20 +79,14 @@ class ChaptersWidget(QWidget):
 
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
-        main_layout = QHBoxLayout(self)
+        main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        filters_widget = QWidget()
-        filters_layout = QVBoxLayout(filters_widget)
-        filters_layout.setContentsMargins(5, 5, 5, 5)
+        main_layout.setSpacing(2)
 
         self.filter_widget = TranslationFilterWidget()
-        filters_layout.addWidget(self.filter_widget)
+        main_layout.addWidget(self.filter_widget)
 
-        self.settings_widget = SettingsWidget(self.cache)
-        filters_layout.addWidget(self.settings_widget)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
 
         chapters_widget = QWidget()
         chapters_layout = QVBoxLayout(chapters_widget)
@@ -138,12 +132,21 @@ class ChaptersWidget(QWidget):
         self.chapters_tree = ChapterTree(self.cache)
         chapters_layout.addWidget(self.chapters_tree)
 
+        settings_container = QWidget()
+        settings_layout = QVBoxLayout(settings_container)
+        settings_layout.setContentsMargins(5, 5, 5, 5)
+
+        self.settings_widget = SettingsWidget(self.cache)
+        settings_layout.addWidget(self.settings_widget)
+
         splitter.addWidget(chapters_widget)
-        splitter.addWidget(filters_widget)
+        splitter.addWidget(settings_container)
 
-        splitter.setSizes([750, 300])
+        splitter.setSizes([720, 260])
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
 
-        main_layout.addWidget(splitter)
+        main_layout.addWidget(splitter, 1)
 
         self.select_all_button.clicked.connect(
             lambda: self.chapters_tree.set_check_state_for_all_items(Qt.CheckState.Checked)
@@ -355,12 +358,12 @@ class ChaptersWidget(QWidget):
             current = self.chapters_tree
 
             for w in self.filter_widget.get_focus_chain():
-                if w and w.isEnabled():
+                if w and w.isEnabled() and current.window() == w.window():
                     QWidget.setTabOrder(current, w)
                     current = w
 
             for w in self.settings_widget.get_focus_chain():
-                if w and w.isEnabled():
+                if w and w.isEnabled() and current.window() == w.window():
                     QWidget.setTabOrder(current, w)
                     current = w
         except Exception:

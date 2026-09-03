@@ -589,3 +589,223 @@ QDialog#downloadDialog QPlainTextEdit#dialogLogViewer {
     font-size: 11px;
     color: #b0b0b0;
 }
+
+/* =========================================================================
+   Стили для панели чипов фильтрации веток (TranslationFilterWidget)
+   ========================================================================= */
+
+/* Контейнер горизонтальной прокрутки чипов */
+QScrollArea#translationFilterScroll {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    padding: 0px;
+}
+
+QScrollArea#translationFilterScroll > QWidget > QWidget {
+    background: transparent;
+    background-color: transparent;
+}
+
+/* Кнопки навигации влево/вправо при переполнении */
+QToolButton#filterNavBtn {
+    background-color: #333333;
+    border: 1px solid #484848;
+    border-radius: 3px;
+    color: #b0b0b0;
+    font-size: 10px;
+    padding: 0px;
+}
+
+QToolButton#filterNavBtn:hover {
+    background-color: #454545;
+    color: #ffffff;
+    border-color: #666666;
+}
+
+QToolButton#filterNavBtn:pressed {
+    background-color: #262626;
+}
+
+QToolButton#filterNavBtn:disabled {
+    background-color: #262626;
+    border-color: #333333;
+    color: #555555;
+}
+
+/* Виджет чипа ветки */
+QFrame#branchChip {
+    border: 1px solid #505050;
+    border-radius: 4px;
+    padding: 0px;
+}
+
+QFrame#branchChip[active="true"] {
+    border-color: #505050;
+    background-color: #383838;
+}
+
+QFrame#branchChip[active="true"]:hover,
+QFrame#branchChip[active="true"][menu_open="true"] {
+    border-color: #686868;
+    background-color: #424242;
+}
+
+QFrame#branchChip[active="false"] {
+    border-color: #2a2a2a;
+    background-color: #1e1e1e;
+}
+
+QFrame#branchChip[active="false"]:hover,
+QFrame#branchChip[active="false"][menu_open="true"] {
+    border-color: #383838;
+    background-color: #242424;
+}
+
+QFrame#branchChip[empty="true"] {
+    border-color: #383838;
+    background-color: #222222;
+}
+
+QFrame#branchChip[empty="true"]:hover,
+QFrame#branchChip[empty="true"][menu_open="true"] {
+    border-color: #4a4a4a;
+    background-color: #2a2a2a;
+}
+
+QFrame#branchChip[kbd_focus="true"],
+QFrame#branchChip[kbd_focus="true"]:hover,
+QFrame#branchChip[active="true"][kbd_focus="true"]:hover,
+QFrame#branchChip[active="false"][kbd_focus="true"]:hover,
+QFrame#branchChip[kbd_focus="true"][menu_open="true"],
+QFrame#branchChip[active="true"][kbd_focus="true"][menu_open="true"],
+QFrame#branchChip[active="false"][kbd_focus="true"][menu_open="true"] {
+    border-color: #4da6ff;
+    outline: none;
+}
+
+/* Прозрачный фон для внутренних элементов чипа */
+QFrame#branchChip QLabel {
+    background: transparent;
+    background-color: transparent;
+}
+
+/* Заголовок чипа */
+QLabel#branchChipTitle {
+    background: transparent;
+    background-color: transparent;
+    font-size: 12px;
+    color: #e0e0e0;
+    margin: 0px;
+    padding: 0px;
+}
+
+QFrame#branchChip[active="false"] QLabel#branchChipTitle,
+QFrame#branchChip[empty="true"] QLabel#branchChipTitle {
+    color: #8a8a8a;
+    text-decoration: line-through;
+}
+
+/* Кнопка выпадающего окна переводчиков в чипе */
+QToolButton#branchChipMenuBtn {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-left: 1px solid #505050;
+    border-top-right-radius: 3px;
+    border-bottom-right-radius: 3px;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+    margin: 0px;
+    padding: 0px 2px;
+    color: #a5a5a5;
+    font-size: 11px;
+}
+
+QFrame#branchChip:hover QToolButton#branchChipMenuBtn,
+QFrame#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
+    border-left-color: #686868;
+}
+
+QToolButton#branchChipMenuBtn:hover,
+QToolButton#branchChipMenuBtn[btn_hovered="true"],
+QFrame#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
+    background-color: #484848;
+    color: #ffffff;
+}
+
+QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-left: 1px solid #383838;
+    border-top-right-radius: 3px;
+    border-bottom-right-radius: 3px;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+    color: #8a8a8a;
+}
+
+QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn:hover,
+QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn[btn_hovered="true"],
+QFrame#branchChip[active="false"][menu_open="true"] QToolButton#branchChipMenuBtn {
+    background-color: #2a2a2a;
+    border-left-color: #444444;
+    color: #a0a0a0;
+}
+
+QToolButton#branchChipMenuBtn::menu-indicator {
+    image: none;
+    width: 0px;
+}
+
+/* Всплывающее окно переводчиков */
+QFrame#branchTeamsMenu {
+    background-color: #2d2d2d;
+    border: 1px solid #484848;
+    border-radius: 4px;
+}
+
+/* Сброс фона для всех дочерних элементов меню */
+QFrame#branchTeamsMenu QWidget,
+QFrame#branchTeamsMenu QLabel {
+    background: transparent;
+    background-color: transparent;
+}
+
+QFrame#teamMenuItem {
+    background: transparent;
+    background-color: transparent;
+}
+
+QFrame#teamMenuItem QLabel {
+    background: transparent;
+    background-color: transparent;
+}
+
+/* Быстрые кнопки Все / Снять в меню */
+QPushButton#menuQuickBtn {
+    background-color: #383838;
+    border: 1px solid #484848;
+    border-radius: 3px;
+    padding: 1px 7px;
+    font-size: 10px;
+    color: #cccccc;
+}
+
+QPushButton#menuQuickBtn:hover,
+QPushButton#menuQuickBtn[btn_hovered="true"] {
+    background-color: #484848;
+    color: #ffffff;
+}
+
+QPushButton#menuQuickBtn[kbd_focus="true"] {
+    border-color: #4da6ff;
+    outline: none;
+}
+
+QPushButton#menuQuickBtn:disabled {
+    background-color: #262626;
+    border-color: #383838;
+    color: #555555;
+}

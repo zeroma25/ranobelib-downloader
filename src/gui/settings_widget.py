@@ -54,7 +54,7 @@ class SettingsWidget(QWidget):
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 10, 0, 0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
 
         settings_title_label = QLabel("Настройки")
         font = settings_title_label.font()

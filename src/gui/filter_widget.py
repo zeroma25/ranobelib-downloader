@@ -1,14 +1,28 @@
 """
-Виджет для отображения фильтров веток и команд переводчиков
+Виджет для отображения фильтров веток и команд переводчиков в виде горизонтальных чипов
 """
 
+import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..branches import branch_sort_key
+from .utils import load_stylesheet
 
 TEAM_COLORS = [
     "#ff6b6b",
@@ -29,17 +43,54 @@ TEAM_COLORS = [
     "#38d9a9",
 ]
 
+FOCUS_OUTLINE_COLOR = "#4da6ff"
+ROW_HOVER_BG_COLOR = "#3a3a3a"
+DISABLED_CHIP_TEXT_COLOR = "#8a8a8a"
+DISABLED_POPUP_TEXT_COLOR = "#8a8a8a"
+
+CHIP_HEIGHT = 28
+FILTER_BAR_HEIGHT = 34
+SCROLL_STEP = 160
+POPUP_DEBOUNCE_DELAY = 0.25
+POPUP_MIN_WIDTH = 160
+
+
+def _update_widget_property(widget: QWidget, prop_name: str, value: Any):
+    """Устанавливает динамическое свойство виджета и выполняет безопасный пересчет стилей."""
+    prop_val = "true" if value is True else ("false" if value is False else str(value))
+    if widget.property(prop_name) != prop_val:
+        widget.setProperty(prop_name, prop_val)
+        style = widget.style()
+        if style:
+            style.unpolish(widget)
+            style.polish(widget)
+        widget.update()
+
 
 @dataclass
 class TeamWidgetItem:
     """Внутреннее UI-состояние одной группы-команды."""
 
-    container: QWidget
-    checkbox: QCheckBox
-    prefix_label: QLabel
     name_label: QLabel
     original_stylesheet: str
     team_group: Tuple[str, ...]
+    container: Optional[QWidget] = None
+    is_checked: bool = True
+    chip: Optional["BranchChipWidget"] = None
+
+    @property
+    def is_menu_item(self) -> bool:
+        """True, если элемент находится внутри выпадающего меню (строка), а не на панели чипов."""
+        return self.container is not None
+
+    def isChecked(self) -> bool:
+        return self.is_checked
+
+    def setChecked(self, checked: bool):
+        if self.is_checked != checked:
+            self.is_checked = checked
+            if self.chip:
+                self.chip._on_team_checkbox_changed()
 
 
 @dataclass
@@ -47,12 +98,711 @@ class BranchWidgetItem:
     """Внутреннее UI-состояние одной ветки перевода и её команд."""
 
     branch_id: str
-    checkbox: QCheckBox
     teams: List[TeamWidgetItem] = field(default_factory=list)
+    chip_widget: Optional["BranchChipWidget"] = None
+
+    @property
+    def is_checked(self) -> bool:
+        return self.chip_widget.isChecked() if self.chip_widget else True
+
+    def isChecked(self) -> bool:
+        return self.is_checked
+
+    def setChecked(self, checked: bool):
+        if self.chip_widget:
+            self.chip_widget.setChecked(checked)
+
+
+class FilterScrollArea(QScrollArea):
+    """QScrollArea для горизонтального ряда чипов с поддержкой прокрутки колесом мыши."""
+
+    def wheelEvent(self, event):
+        h_bar = self.horizontalScrollBar()
+        if not h_bar or h_bar.maximum() <= 0:
+            event.ignore()
+            return
+
+        delta_y = event.angleDelta().y()
+        delta_x = event.angleDelta().x()
+
+        scroll_delta = -delta_y if delta_y != 0 else delta_x
+        if scroll_delta != 0:
+            lines = QApplication.wheelScrollLines() if QApplication.instance() else 3
+            multiplier = max(1, lines) / 3.0
+            step = int(scroll_delta * multiplier)
+            old_val = h_bar.value()
+            new_val = max(0, min(h_bar.maximum(), old_val + step))
+            if new_val != old_val:
+                h_bar.setValue(new_val)
+                event.accept()
+                return
+
+        event.ignore()
+
+
+class TeamRowWidget(QFrame):
+    """Строка команды переводчиков внутри выпадающего окна, кликабельная целиком."""
+
+    def __init__(self, team_item: TeamWidgetItem, chip: "BranchChipWidget", parent=None):
+        super().__init__(parent)
+        self.team_item = team_item
+        self.chip = chip
+        self._hovered = False
+        self._kbd_focused = False
+        self.setObjectName("teamMenuItem")
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+        team_name = ", ".join(team_item.team_group) if team_item.team_group else "Команда"
+        self.setAccessibleName(f"Переводчик {team_name}")
+        self.setAccessibleDescription("Включен" if team_item.is_checked else "Выключен")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 4, 8, 4)
+        layout.setSpacing(0)
+
+        if team_item.name_label:
+            team_item.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            layout.addWidget(team_item.name_label)
+        layout.addStretch()
+
+    def isChecked(self) -> bool:
+        return self.team_item.is_checked
+
+    def setChecked(self, checked: bool):
+        if self.team_item.is_checked != checked:
+            self.team_item.is_checked = checked
+            self.chip._on_team_checkbox_changed()
+
+    def set_hovered(self, hovered: bool):
+        if self._hovered != hovered:
+            self._hovered = hovered
+            self.update()
+
+    def enterEvent(self, event):
+        self.set_hovered(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.set_hovered(False)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        self._kbd_focused = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._kbd_focused = False
+        self.update()
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.setChecked(not self.isChecked())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        if self._hovered or self._kbd_focused:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(QColor(ROW_HOVER_BG_COLOR))
+            painter.setPen(Qt.PenStyle.NoPen)
+            hover_rect = self.rect().adjusted(2, 0, -2, 0)
+            painter.drawRoundedRect(hover_rect, 3, 3)
+            if self._kbd_focused:
+                painter.setPen(QColor(FOCUS_OUTLINE_COLOR))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(hover_rect, 3, 3)
+            painter.end()
+        super().paintEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self.isChecked())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class ChipMenuButton(QToolButton):
+    """Кнопка выпадающего меню переводчиков в чипе с надежным отслеживанием ховера."""
+
+    def __init__(self, chip: "BranchChipWidget", parent=None):
+        super().__init__(parent)
+        self.chip = chip
+        self._hovered = False
+        self.setObjectName("branchChipMenuBtn")
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def set_hovered(self, hovered: bool):
+        if self._hovered != hovered:
+            self._hovered = hovered
+            _update_widget_property(self, "btn_hovered", hovered)
+
+    def enterEvent(self, event):
+        self.set_hovered(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.set_hovered(False)
+        super().leaveEvent(event)
+
+
+class QuickMenuButton(QPushButton):
+    """Кнопка быстрых действий в меню переводчиков с надежным отслеживанием ховера."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self._hovered = False
+        self.setObjectName("menuQuickBtn")
+        self.setFixedHeight(20)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def set_hovered(self, hovered: bool):
+        if not self.isEnabled():
+            hovered = False
+        if self._hovered != hovered:
+            self._hovered = hovered
+            _update_widget_property(self, "btn_hovered", hovered)
+
+    def enterEvent(self, event):
+        self.set_hovered(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.set_hovered(False)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        is_kbd = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        _update_widget_property(self, "kbd_focus", is_kbd)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        _update_widget_property(self, "kbd_focus", False)
+        super().focusOutEvent(event)
+
+
+class BranchTeamsPopup(QFrame):
+    """Всплывающее окно выбора команд перевода для чипа ветки."""
+
+    def __init__(self, chip: "BranchChipWidget", parent=None):
+        super().__init__(parent or chip, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.chip = chip
+        self.setObjectName("branchTeamsMenu")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        self.setMouseTracking(True)
+        self.setMinimumWidth(POPUP_MIN_WIDTH)
+        self.header_widget: Optional[QWidget] = None
+
+        stylesheet = load_stylesheet()
+        if stylesheet:
+            self.setStyleSheet(stylesheet)
+
+        self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(0, 2, 0, 2)
+        self.main_layout.setSpacing(0)
+
+    def showEvent(self, event):
+        self.chip._set_menu_open(True)
+        super().showEvent(event)
+
+    def _clear_hover_states(self):
+        if self.chip.all_btn and hasattr(self.chip.all_btn, "set_hovered"):
+            self.chip.all_btn.set_hovered(False)
+        if self.chip.none_btn and hasattr(self.chip.none_btn, "set_hovered"):
+            self.chip.none_btn.set_hovered(False)
+        for team in self.chip.teams:
+            if isinstance(team.container, TeamRowWidget):
+                team.container.set_hovered(False)
+
+    def _update_hover_states(self, pos: QPoint):
+        hovered_row = None
+        all_hover = False
+        none_hover = False
+
+        if self.rect().contains(pos):
+            for team in self.chip.teams:
+                if isinstance(team.container, TeamRowWidget):
+                    geom = team.container.geometry()
+                    if geom.top() <= pos.y() < geom.bottom():
+                        hovered_row = team.container
+                        break
+
+            if self.chip.all_btn and self.chip.all_btn.isVisible() and self.chip.all_btn.isEnabled():
+                all_hover = self.chip.all_btn.rect().contains(self.chip.all_btn.mapFrom(self, pos))
+
+            if self.chip.none_btn and self.chip.none_btn.isVisible() and self.chip.none_btn.isEnabled():
+                none_hover = self.chip.none_btn.rect().contains(self.chip.none_btn.mapFrom(self, pos))
+
+        for team in self.chip.teams:
+            if isinstance(team.container, TeamRowWidget):
+                team.container.set_hovered(team.container is hovered_row)
+
+        if self.chip.all_btn and hasattr(self.chip.all_btn, "set_hovered"):
+            self.chip.all_btn.set_hovered(all_hover)
+        if self.chip.none_btn and hasattr(self.chip.none_btn, "set_hovered"):
+            self.chip.none_btn.set_hovered(none_hover)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.MouseMove, QEvent.Type.Enter):
+            if isinstance(watched, TeamRowWidget):
+                for team in self.chip.teams:
+                    if isinstance(team.container, TeamRowWidget):
+                        team.container.set_hovered(team.container is watched)
+            elif watched in (self.chip.all_btn, self.chip.none_btn) or (self.header_widget and watched is self.header_widget):
+                pos = None
+                if hasattr(event, "position"):
+                    pos = watched.mapTo(self, event.position().toPoint())
+                elif hasattr(event, "pos"):
+                    pos = watched.mapTo(self, event.pos())
+                if pos is not None:
+                    self._update_hover_states(pos)
+        elif event.type() == QEvent.Type.Leave:
+            if isinstance(watched, TeamRowWidget):
+                watched.set_hovered(False)
+            elif watched in (self.chip.all_btn, self.chip.none_btn):
+                if hasattr(watched, "set_hovered"):
+                    watched.set_hovered(False)
+        return super().eventFilter(watched, event)
+
+    def mouseMoveEvent(self, event):
+        self._update_hover_states(event.pos())
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self._clear_hover_states()
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            if self.chip:
+                self.chip.setFocus()
+            event.accept()
+            return
+        elif event.key() == Qt.Key.Key_Down:
+            self.focusNextChild()
+            event.accept()
+            return
+        elif event.key() == Qt.Key.Key_Up:
+            self.focusPreviousChild()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def hideEvent(self, event):
+        self.chip._last_popup_close_time = time.monotonic()
+        self.chip._set_menu_open(False)
+        self._clear_hover_states()
+        super().hideEvent(event)
+
+
+class BranchChipWidget(QFrame):
+    """Виджет чипа ветки перевода с выпадающим меню переводчиков."""
+
+    filters_changed = pyqtSignal()
+    solo_requested = pyqtSignal(str)
+
+    def __init__(
+        self,
+        branch_id: str,
+        branch_info: Dict[str, Any],
+        team_groups: List[Tuple[str, ...]],
+        team_colors: Dict[str, str],
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("branchChip")
+        self.setProperty("active", "true")
+        self.setProperty("menu_open", "false")
+        self.branch_id = branch_id
+        self.branch_info = branch_info
+        self.team_groups = team_groups
+        self.team_colors = team_colors
+        self.teams: List[TeamWidgetItem] = []
+        self.popup: Optional[BranchTeamsPopup] = None
+        self.all_btn: Optional[QuickMenuButton] = None
+        self.none_btn: Optional[QuickMenuButton] = None
+        self._last_popup_close_time = 0.0
+        self._is_checked: bool = True
+
+        self._is_single_matching_team = False
+        self._single_team_color = ""
+        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
+        if len(self.team_groups) == 1:
+            team_display_name = ", ".join(self.team_groups[0])
+            branch_clean = branch_name.strip().lower()
+            team_clean = team_display_name.strip().lower()
+            if branch_clean == team_clean:
+                self._is_single_matching_team = True
+            else:
+                branch_teams = {t.strip() for t in branch_clean.split(",") if t.strip()}
+                group_teams = {t.strip().lower() for t in self.team_groups[0] if t.strip()}
+                if branch_teams and branch_teams == group_teams:
+                    self._is_single_matching_team = True
+
+            if self._is_single_matching_team:
+                first_team = self.team_groups[0][0] if self.team_groups[0] else ""
+                self._single_team_color = self.team_colors.get(first_team, "#e0e0e0")
+
+        self.setFixedHeight(CHIP_HEIGHT)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._setup_ui()
+
+    def isChecked(self) -> bool:
+        return self._is_checked
+
+    def setChecked(self, checked: bool):
+        if self._is_checked != checked:
+            self._is_checked = checked
+            self._on_branch_state_changed(checked)
+
+    def _setup_ui(self):
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        layout = QHBoxLayout(self)
+
+        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
+        self.setAccessibleName(f"Ветка {branch_name}")
+        self.setAccessibleDescription("Включена" if self._is_checked else "Выключена")
+
+        chapter_count = self.branch_info.get("chapter_count", 0)
+        team_names = self.branch_info.get("team_names", [])
+        tooltip_lines = [f"Ветка: {branch_name}"]
+        if team_names:
+            tooltip_lines.append(f"Переводчики: {', '.join(team_names)}")
+        if chapter_count > 0:
+            tooltip_lines.append(f"Глав: {chapter_count}")
+        self.setToolTip("\n".join(tooltip_lines))
+
+        if self._is_single_matching_team:
+            layout.setContentsMargins(8, 0, 8, 0)
+            layout.setSpacing(0)
+
+            self.name_label = QLabel(branch_name)
+            self.name_label.setObjectName("branchChipTitle")
+            self.name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            self.name_label.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.name_label.setStyleSheet(
+                f"color: {self._single_team_color}; font-style: italic; font-weight: normal; background: transparent;"
+            )
+            layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+            group_tuple = self.team_groups[0]
+            orig_style = f"color: {self._single_team_color}; font-style: italic; font-weight: normal; background: transparent;"
+            team_item = TeamWidgetItem(
+                container=None,
+                is_checked=True,
+                name_label=self.name_label,
+                original_stylesheet=orig_style,
+                team_group=tuple(sorted(group_tuple)),
+                chip=self,
+            )
+            self.teams.append(team_item)
+
+            self.menu_button = None
+            self.popup = None
+        else:
+            self.name_label = QLabel(branch_name)
+            self.name_label.setObjectName("branchChipTitle")
+            self.name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            self.name_label.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            font = self.name_label.font()
+            font.setBold(True)
+            self.name_label.setFont(font)
+
+            if self.team_groups:
+                layout.setContentsMargins(6, 0, 0, 0)
+                layout.setSpacing(0)
+                self.name_label.setContentsMargins(0, 0, 4, 0)
+                layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+                self.menu_button = ChipMenuButton(self)
+                self.menu_button.setSizePolicy(
+                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+                )
+                self.menu_button.clicked.connect(lambda: self._toggle_teams_popup())
+                layout.addWidget(self.menu_button)
+
+                self.popup = BranchTeamsPopup(self)
+                self._populate_teams_popup()
+                self._update_menu_button_text()
+            else:
+                layout.setContentsMargins(6, 0, 6, 0)
+                layout.setSpacing(4)
+                layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+                self.menu_button = None
+                self.popup = None
+
+    def mouseMoveEvent(self, event):
+        if self.menu_button and self.menu_button.width() > 0:
+            is_btn = event.pos().x() >= self.menu_button.x()
+            self.menu_button.set_hovered(is_btn)
+            if is_btn:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            else:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self.menu_button:
+            self.menu_button.set_hovered(False)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        is_kbd = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        _update_widget_property(self, "kbd_focus", is_kbd)
+
+        if is_kbd:
+            p = self.parent()
+            while p:
+                if isinstance(p, QScrollArea):
+                    p.ensureWidgetVisible(self, 20, 0)
+                    break
+                p = p.parent()
+
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        _update_widget_property(self, "kbd_focus", False)
+        super().focusOutEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self.menu_button and self.menu_button.width() > 0 and event.pos().x() >= self.menu_button.x():
+                self._toggle_teams_popup()
+                event.accept()
+                return
+
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.solo_requested.emit(self.branch_id)
+                event.accept()
+                return
+
+            self.setChecked(not self.isChecked())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.setChecked(not self.isChecked())
+            event.accept()
+            return
+        elif event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Menu):
+            if self.menu_button:
+                self._toggle_teams_popup(from_keyboard=True)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def _populate_teams_popup(self):
+        if not self.popup:
+            return
+
+        if len(self.team_groups) > 1:
+            header_widget = QWidget()
+            header_widget.setObjectName("menuHeaderWidget")
+            header_widget.setMouseTracking(True)
+            header_widget.installEventFilter(self.popup)
+            self.popup.header_widget = header_widget
+            header_layout = QHBoxLayout(header_widget)
+            header_layout.setContentsMargins(6, 4, 6, 4)
+            header_layout.setSpacing(6)
+
+            self.all_btn = QuickMenuButton("Выбрать все")
+            self.all_btn.clicked.connect(self._select_all_teams)
+            self.all_btn.installEventFilter(self.popup)
+
+            self.none_btn = QuickMenuButton("Снять все")
+            self.none_btn.clicked.connect(self._deselect_all_teams)
+            self.none_btn.installEventFilter(self.popup)
+
+            header_layout.addWidget(self.all_btn)
+            header_layout.addWidget(self.none_btn)
+            header_layout.addStretch()
+
+            self.popup.main_layout.addWidget(header_widget)
+
+            separator = QFrame()
+            separator.setObjectName("menuSeparator")
+            separator.setFixedHeight(1)
+            self.popup.main_layout.addWidget(separator)
+
+        for group_tuple in self.team_groups:
+            display_name = ", ".join(group_tuple)
+            first_team = group_tuple[0] if group_tuple else ""
+            color = self.team_colors.get(first_team, "#e0e0e0")
+
+            name_lbl = QLabel(display_name)
+            orig_style = f"color: {color}; font-style: italic; background: transparent;"
+            name_lbl.setStyleSheet(orig_style)
+
+            team_item = TeamWidgetItem(
+                container=None,
+                name_label=name_lbl,
+                original_stylesheet=orig_style,
+                team_group=tuple(sorted(group_tuple)),
+                is_checked=True,
+                chip=self,
+            )
+
+            row_widget = TeamRowWidget(team_item, self)
+            row_widget.installEventFilter(self.popup)
+            team_item.container = row_widget
+            self.popup.main_layout.addWidget(row_widget)
+            self.teams.append(team_item)
+
+    def _toggle_teams_popup(self, from_keyboard: bool = False):
+        if not self.popup:
+            return
+        if self.popup.isVisible():
+            self.popup.hide()
+            return
+        if time.monotonic() - self._last_popup_close_time < POPUP_DEBOUNCE_DELAY:
+            return
+        self._show_teams_popup(from_keyboard=from_keyboard)
+
+    def _show_teams_popup(self, from_keyboard: bool = False):
+        if not self.popup:
+            return
+
+        chip_pos = self.mapToGlobal(QPoint(0, self.height() + 2))
+
+        screen = self.screen()
+        if screen:
+            screen_geom = screen.availableGeometry()
+            popup_size = self.popup.sizeHint()
+
+            x = chip_pos.x()
+            if x + popup_size.width() > screen_geom.right():
+                x = max(screen_geom.left() + 5, screen_geom.right() - popup_size.width() - 5)
+            if x < screen_geom.left():
+                x = screen_geom.left() + 5
+
+            y = chip_pos.y()
+            if y + popup_size.height() > screen_geom.bottom():
+                y = max(
+                    screen_geom.top() + 5,
+                    chip_pos.y() - self.height() - popup_size.height() - 4,
+                )
+
+            self.popup.move(x, y)
+        else:
+            self.popup.move(chip_pos)
+
+        self.popup.show()
+        self.popup.raise_()
+
+        if from_keyboard and self.teams and isinstance(self.teams[0].container, TeamRowWidget):
+            self.teams[0].container.setFocus(Qt.FocusReason.TabFocusReason)
+
+    def hideEvent(self, event):
+        if self.popup and self.popup.isVisible():
+            self.popup.hide()
+        super().hideEvent(event)
+
+    def _update_menu_button_text(self):
+        if not self.menu_button or not self.teams:
+            return
+        total_count = len(self.teams)
+        checked_count = sum(1 for t in self.teams if t.is_checked)
+        self.menu_button.setText(f"({checked_count}/{total_count}) ▾")
+        self.menu_button.setToolTip(f"Переводчики ветки ({checked_count}/{total_count})")
+
+    def _select_all_teams(self):
+        for team in self.teams:
+            team.is_checked = True
+        self._on_team_checkbox_changed()
+
+    def _deselect_all_teams(self):
+        for team in self.teams:
+            team.is_checked = False
+        self._on_team_checkbox_changed()
+
+    def _on_branch_state_changed(self, is_checked: bool):
+        self.setAccessibleDescription("Включена" if is_checked else "Выключена")
+        if self.all_btn:
+            self.all_btn.setEnabled(is_checked)
+        if self.none_btn:
+            self.none_btn.setEnabled(is_checked)
+
+        for team in self.teams:
+            if team.is_menu_item:
+                team.container.setEnabled(is_checked)
+
+        self._update_active_property(is_checked)
+        self._on_team_checkbox_changed()
+
+    def _on_team_checkbox_changed(self, *args):
+        self._update_menu_button_text()
+
+        branch_is_active = self._is_checked
+        has_active_teams = any(t.is_checked for t in self.teams) if self.teams else True
+        is_empty = branch_is_active and not has_active_teams
+        _update_widget_property(self, "empty", is_empty)
+
+        for team in self.teams:
+            disabled_color = DISABLED_POPUP_TEXT_COLOR if team.is_menu_item else DISABLED_CHIP_TEXT_COLOR
+            is_active = team.is_checked and branch_is_active
+
+            if team.is_menu_item:
+                team.container.setAccessibleDescription("Включен" if is_active else "Выключен")
+
+            target_style = (
+                team.original_stylesheet
+                if is_active
+                else f"color: {disabled_color}; text-decoration: line-through; font-style: italic; background: transparent;"
+            )
+            if team.name_label.styleSheet() != target_style:
+                team.name_label.setStyleSheet(target_style)
+
+        self.filters_changed.emit()
+
+    def _repolish_child(self, child: Optional[QWidget]):
+        if child:
+            style = child.style()
+            if style:
+                style.unpolish(child)
+                style.polish(child)
+            child.update()
+
+    def _set_menu_open(self, is_open: bool):
+        _update_widget_property(self, "menu_open", is_open)
+        self._repolish_child(self.menu_button)
+
+    def _update_active_property(self, active: bool):
+        _update_widget_property(self, "active", active)
+        self._repolish_child(self.name_label)
+        self._repolish_child(self.menu_button)
 
 
 class TranslationFilterWidget(QWidget):
-    """Виджет для отображения и выбора фильтров переводов"""
+    """Виджет для отображения и выбора фильтров веток в виде горизонтальных чипов."""
 
     filters_changed = pyqtSignal()
 
@@ -60,46 +810,117 @@ class TranslationFilterWidget(QWidget):
         super().__init__(parent)
         self._branch_items: Dict[str, BranchWidgetItem] = {}
         self.team_colors: Dict[str, str] = {}
+        self._all_branch_ids: Set[str] = set()
+        self._all_team_groups: Set[Tuple[str, ...]] = set()
         self._setup_ui()
 
     def _setup_ui(self):
-        """Настройка интерфейса виджета"""
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
+        """Настройка интерфейса виджета."""
+        main_layout = QHBoxLayout(self)
+        main_layout.setContentsMargins(5, 2, 5, 2)
+        main_layout.setSpacing(4)
 
-        translations_title_label = QLabel("Переводчики")
-        font = translations_title_label.font()
-        font.setBold(True)
-        translations_title_label.setFont(font)
-        main_layout.addWidget(translations_title_label)
+        self.left_btn = QToolButton(self)
+        self.left_btn.setObjectName("filterNavBtn")
+        self.left_btn.setText("◀")
+        self.left_btn.setToolTip("Прокрутить влево")
+        self.left_btn.setFixedSize(16, 26)
+        self.left_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.left_btn.setVisible(False)
+        self.left_btn.clicked.connect(self._scroll_left)
+        main_layout.addWidget(self.left_btn)
 
-        translations_frame = QFrame()
-        translations_frame.setObjectName("contentFrame")
-        branches_layout = QVBoxLayout(translations_frame)
-        branches_layout.setContentsMargins(5, 3, 3, 3)
+        self.filter_scroll = FilterScrollArea(self)
+        self.filter_scroll.setObjectName("translationFilterScroll")
+        self.filter_scroll.setFixedHeight(FILTER_BAR_HEIGHT)
+        self.filter_scroll.setWidgetResizable(True)
+        self.filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.filter_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        branches_scroll = QScrollArea()
-        branches_scroll.setWidgetResizable(True)
-        branches_content = QWidget()
-        self.branches_layout = QVBoxLayout(branches_content)
-        self.branches_layout.setContentsMargins(0, 0, 0, 5)
-        self.branches_layout.setSpacing(3)
-        branches_scroll.setWidget(branches_content)
-        branches_layout.addWidget(branches_scroll)
+        self.chips_container = QWidget()
+        self.chips_layout = QHBoxLayout(self.chips_container)
+        self.chips_layout.setContentsMargins(0, 0, 0, 0)
+        self.chips_layout.setSpacing(6)
+        self.chips_layout.addStretch()
 
-        self.branches_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.filter_scroll.setWidget(self.chips_container)
+        main_layout.addWidget(self.filter_scroll)
 
-        main_layout.addWidget(translations_frame)
+        self.right_btn = QToolButton(self)
+        self.right_btn.setObjectName("filterNavBtn")
+        self.right_btn.setText("▶")
+        self.right_btn.setToolTip("Прокрутить вправо")
+        self.right_btn.setFixedSize(16, 26)
+        self.right_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.right_btn.setVisible(False)
+        self.right_btn.clicked.connect(self._scroll_right)
+        main_layout.addWidget(self.right_btn)
+
+        h_bar = self.filter_scroll.horizontalScrollBar()
+        if h_bar:
+            h_bar.rangeChanged.connect(self._update_nav_buttons)
+            h_bar.valueChanged.connect(self._update_nav_buttons)
+
+        self.setVisible(False)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_nav_buttons()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_nav_buttons()
+
+    def _update_nav_buttons(self, *args):
+        h_bar = self.filter_scroll.horizontalScrollBar()
+        if not h_bar or h_bar.maximum() <= 0:
+            self.left_btn.setVisible(False)
+            self.right_btn.setVisible(False)
+        else:
+            self.left_btn.setVisible(True)
+            self.right_btn.setVisible(True)
+            self.left_btn.setEnabled(h_bar.value() > 0)
+            self.right_btn.setEnabled(h_bar.value() < h_bar.maximum())
+
+    def _scroll_left(self):
+        h_bar = self.filter_scroll.horizontalScrollBar()
+        if h_bar:
+            h_bar.setValue(max(0, h_bar.value() - SCROLL_STEP))
+
+    def _scroll_right(self):
+        h_bar = self.filter_scroll.horizontalScrollBar()
+        if h_bar:
+            h_bar.setValue(min(h_bar.maximum(), h_bar.value() + SCROLL_STEP))
+
+    def _solo_branch(self, solo_branch_id: str):
+        """Активирует только указанную ветку; если она уже единственная активная — включает все."""
+        other_active = any(
+            item.isChecked() for bid, item in self._branch_items.items() if bid != solo_branch_id
+        )
+        if other_active:
+            for bid, item in self._branch_items.items():
+                item.setChecked(bid == solo_branch_id)
+        else:
+            for item in self._branch_items.values():
+                item.setChecked(True)
 
     def _clear_state(self):
         """Синхронно очищает layout и внутренние ссылки на Qt-виджеты."""
-        self._clear_layout(self.branches_layout)
+        for item in self._branch_items.values():
+            if item.chip_widget and item.chip_widget.popup:
+                item.chip_widget.popup.close()
+                item.chip_widget.popup.deleteLater()
+                item.chip_widget.popup = None
+        self._clear_layout(self.chips_layout)
         self._branch_items.clear()
         self.team_colors = {}
+        self._all_branch_ids = set()
+        self._all_team_groups = set()
 
     def clear(self):
-        """Очищает фильтры."""
+        """Очищает фильтры и скрывает панель."""
         self._clear_state()
+        self.setVisible(False)
 
     def update_filters(
         self,
@@ -109,7 +930,18 @@ class TranslationFilterWidget(QWidget):
         """Обновление фильтров на основе данных о ветках и командах."""
         self._clear_state()
 
-        sorted_branches = sorted(branches.items(), key=lambda item: branch_sort_key(item[0]))
+        if not branches:
+            self.setVisible(False)
+            return
+
+        self._all_branch_ids = set(branches.keys())
+        self._all_team_groups = {
+            tuple(sorted(g))
+            for teams in team_groups_by_branch.values()
+            for g in teams
+            if g
+        }
+
         global_team_groups_ordered = []
         seen_global_keys = set()
 
@@ -140,118 +972,83 @@ class TranslationFilterWidget(QWidget):
             for team_name in cluster:
                 self.team_colors[team_name] = color
 
+        total_teams = sum(len(teams) for teams in team_groups_by_branch.values())
+        if len(branches) <= 1 and total_teams <= 1:
+            self.setVisible(False)
+            return
+
+        self.setVisible(True)
+
+        sorted_branches = sorted(branches.items(), key=lambda item: branch_sort_key(item[0]))
         for branch_id, branch_info in sorted_branches:
-            branch_checkbox = QCheckBox(branch_info["name"])
-            branch_checkbox.setChecked(True)
-
-            font = branch_checkbox.font()
-            font.setUnderline(True)
-            font.setBold(True)
-            branch_checkbox.setFont(font)
-
-            self.branches_layout.addWidget(branch_checkbox)
-
-            branch_item = BranchWidgetItem(branch_id=branch_id, checkbox=branch_checkbox)
-            self._branch_items[branch_id] = branch_item
-
             teams_in_branch = team_groups_by_branch.get(branch_id, [])
-            teams_count = len(teams_in_branch)
 
-            for i, group_tuple in enumerate(teams_in_branch):
-                display_name = ", ".join(group_tuple)
-                prefix = "└─ " if i == teams_count - 1 else "├─ "
-
-                team_container = QWidget()
-                team_layout = QHBoxLayout(team_container)
-                team_layout.setContentsMargins(3, 0, 0, 0)
-                team_layout.setSpacing(0)
-
-                prefix_label = QLabel(prefix)
-                team_checkbox = QCheckBox()
-                team_name_label = QLabel(display_name)
-
-                first_team = group_tuple[0]
-                color = self.team_colors.get(first_team, "#e0e0e0")
-                original_stylesheet = f"color: {color}; font-style: italic;"
-                team_name_label.setStyleSheet(original_stylesheet)
-
-                team_layout.addWidget(prefix_label)
-                team_layout.addWidget(team_checkbox)
-                team_layout.addWidget(team_name_label)
-                team_layout.addStretch()
-
-                team_checkbox.setChecked(True)
-                team_checkbox.stateChanged.connect(self.filters_changed.emit)
-
-                self.branches_layout.addWidget(team_container)
-
-                branch_item.teams.append(
-                    TeamWidgetItem(
-                        container=team_container,
-                        checkbox=team_checkbox,
-                        prefix_label=prefix_label,
-                        name_label=team_name_label,
-                        original_stylesheet=original_stylesheet,
-                        team_group=tuple(sorted(group_tuple)),
-                    )
-                )
-
-            branch_checkbox.stateChanged.connect(
-                lambda state, item=branch_item: self._on_branch_state_changed(state, item)
+            chip = BranchChipWidget(
+                branch_id=branch_id,
+                branch_info=branch_info,
+                team_groups=teams_in_branch,
+                team_colors=self.team_colors,
+                parent=self.chips_container,
             )
 
+            branch_item = BranchWidgetItem(
+                branch_id=branch_id,
+                teams=chip.teams,
+                chip_widget=chip,
+            )
+            self._branch_items[branch_id] = branch_item
+
+            chip.filters_changed.connect(self.filters_changed.emit)
+            chip.solo_requested.connect(self._solo_branch)
+            self.chips_layout.addWidget(chip)
+
+        self.chips_layout.addStretch()
+        self._update_nav_buttons()
+
     def get_selected_branch_ids(self) -> Set[str]:
-        """Возвращает множество выбранных веток перевода"""
+        """Возвращает множество выбранных веток перевода."""
+        if not self._branch_items:
+            return set(self._all_branch_ids)
         return {
             branch_id
             for branch_id, item in self._branch_items.items()
-            if item.checkbox.isChecked()
+            if item.isChecked()
         }
 
     def get_selected_team_groups(self) -> Set[Tuple[str, ...]]:
         """Возвращает множество выбранных групп-команд (в виде кортежей)."""
+        if not self._branch_items:
+            return set(self._all_team_groups)
         selected_groups = set()
         for item in self._branch_items.values():
             for team in item.teams:
-                if team.checkbox.isChecked():
+                if team.isChecked():
                     selected_groups.add(team.team_group)
         return selected_groups
 
     def get_team_colors(self) -> Dict[str, str]:
-        """Возвращает словарь цветов для команд"""
+        """Возвращает словарь цветов для команд."""
         return self.team_colors
 
     def get_focus_chain(self) -> List[QWidget]:
         """Возвращает виджеты (в фокус-цепочке) в порядке их визуального расположения."""
         chain: List[QWidget] = []
+        if hasattr(self, "left_btn") and self.left_btn.isVisible() and self.left_btn.isEnabled():
+            chain.append(self.left_btn)
         sorted_items = sorted(
             self._branch_items.values(), key=lambda item: branch_sort_key(item.branch_id)
         )
         for item in sorted_items:
-            chain.append(item.checkbox)
-            for team in item.teams:
-                chain.append(team.checkbox)
+            if item.chip_widget:
+                chain.append(item.chip_widget)
+                if item.chip_widget.menu_button:
+                    chain.append(item.chip_widget.menu_button)
+        if hasattr(self, "right_btn") and self.right_btn.isVisible() and self.right_btn.isEnabled():
+            chain.append(self.right_btn)
         return chain
 
-    def _on_branch_state_changed(self, state: int, branch_item: BranchWidgetItem):
-        """Обрабатывает изменение состояния чекбокса ветки."""
-        is_enabled = state == Qt.CheckState.Checked.value
-
-        for team in branch_item.teams:
-            team.container.setEnabled(is_enabled)
-
-            if is_enabled:
-                team.prefix_label.setStyleSheet("")
-                team.name_label.setStyleSheet(team.original_stylesheet)
-            else:
-                disabled_style = "color: #888888;"
-                team.prefix_label.setStyleSheet(disabled_style)
-                team.name_label.setStyleSheet(f"{disabled_style} font-style: italic;")
-
-        self.filters_changed.emit()
-
     def _clear_layout(self, layout):
-        """Очищает все элементы из layout"""
+        """Очищает все элементы из layout."""
         while layout.count():
             child = layout.takeAt(0)
             if child.widget():
