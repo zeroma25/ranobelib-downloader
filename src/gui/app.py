@@ -10,6 +10,7 @@ from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from .main_window import MainWindow
+from .utils import load_stylesheet
 
 def _global_exception_handler(exc_type, exc_value, exc_traceback):
     """Глобальный обработчик неперехваченных исключений."""
@@ -70,6 +71,10 @@ def run_gui():
     dark_palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, disabled_color)
 
     app.setPalette(dark_palette)
+
+    stylesheet = load_stylesheet()
+    if stylesheet:
+        app.setStyleSheet(stylesheet)
 
     main_window = MainWindow()
     main_window.show()

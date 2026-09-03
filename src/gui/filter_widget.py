@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branches import branch_sort_key
-from .utils import load_stylesheet
 
 TEAM_COLORS = [
     "#ff6b6b",
@@ -310,10 +309,6 @@ class BranchTeamsPopup(QFrame):
         self.setMouseTracking(True)
         self.setMinimumWidth(POPUP_MIN_WIDTH)
         self.header_widget: Optional[QWidget] = None
-
-        stylesheet = load_stylesheet()
-        if stylesheet:
-            self.setStyleSheet(stylesheet)
 
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 2, 0, 2)

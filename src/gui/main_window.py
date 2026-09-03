@@ -180,9 +180,11 @@ class MainWindow(QMainWindow):
         self._setup_ui()
         self._setup_connections()
 
-        stylesheet = load_stylesheet()
-        if stylesheet:
-            self.setStyleSheet(stylesheet)
+        app = QApplication.instance()
+        if app and not app.styleSheet():
+            stylesheet = load_stylesheet()
+            if stylesheet:
+                app.setStyleSheet(stylesheet)
 
         self.resize(900, 600)
         self.settings = QSettings("RanobeLIB", "Downloader")
