@@ -22,6 +22,7 @@ from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
+from .utils import ask_confirmation, show_info_message, show_warning_message
 
 
 class SettingsWidget(QWidget):
@@ -248,9 +249,7 @@ class SettingsWidget(QWidget):
 
         result = self._apply_save_directory(dir_path)
         if not result.ok:
-            from PyQt6.QtWidgets import QMessageBox
-
-            QMessageBox.warning(
+            show_warning_message(
                 self,
                 "Ошибка каталога",
                 result.error or "Неизвестная ошибка.",
@@ -279,39 +278,33 @@ class SettingsWidget(QWidget):
 
     def _clear_cache(self):
         """Очистка кэша с подтверждением"""
-        from PyQt6.QtWidgets import QMessageBox
-        reply = QMessageBox.question(
+        if ask_confirmation(
             self,
             "Очистка кэша",
             "Вы действительно хотите очистить весь кэш скачанных глав и временные файлы?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            default_no=True,
+        ):
             try:
                 self.cache.clear_all_cache()
-                QMessageBox.information(self, "Успех", "Кэш успешно очищен.")
+                show_info_message(self, "Успех", "Кэш успешно очищен.")
                 self.cache_cleared.emit()
             except Exception as e:
-                QMessageBox.warning(self, "Ошибка", f"Не удалось очистить кэш:\n{e}")
+                show_warning_message(self, "Ошибка", f"Не удалось очистить кэш:\n{e}")
 
     def _clear_novel_cache(self, novel_id: str):
         """Очистка кэша определенной новеллы"""
-        from PyQt6.QtWidgets import QMessageBox
-        reply = QMessageBox.question(
+        if ask_confirmation(
             self,
             "Очистка кэша",
             "Вы действительно хотите очистить кэш скачанных глав для этой новеллы?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            default_no=True,
+        ):
             try:
                 self.cache.clear_novel_cache(novel_id)
-                QMessageBox.information(self, "Успех", "Кэш новеллы успешно очищен.")
+                show_info_message(self, "Успех", "Кэш новеллы успешно очищен.")
                 self.cache_cleared.emit()
             except Exception as e:
-                QMessageBox.warning(self, "Ошибка", f"Не удалось очистить кэш:\n{e}")
+                show_warning_message(self, "Ошибка", f"Не удалось очистить кэш:\n{e}")
 
     def get_selected_formats(self) -> List[str]:
         """Возвращает список выбранных форматов"""

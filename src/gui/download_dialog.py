@@ -51,6 +51,7 @@ from .resources import (
     get_svg_icon,
     get_svg_pixmap,
 )
+from .utils import repolish
 
 
 class StepState(str, Enum):
@@ -300,8 +301,7 @@ class StepWidget(QFrame):
         self.title_label.setProperty("state", state.value)
 
         for w in (self, self.marker_label, self.status_label, self.title_label):
-            w.style().unpolish(w)
-            w.style().polish(w)
+            repolish(w)
 
         if state == StepState.PENDING:
             self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_PENDING, 16, 16))
@@ -348,8 +348,7 @@ class StepWidget(QFrame):
                 self.title_label.hide()
                 self.status_label.hide()
                 self.badge_label.setText(step.file_result.format_id)
-                self.badge_label.style().unpolish(self.badge_label)
-                self.badge_label.style().polish(self.badge_label)
+                repolish(self.badge_label)
                 base_name = os.path.basename(step.file_result.path)
                 self.file_name_label.setText(base_name)
                 self.file_name_label.setToolTip(step.file_result.path)

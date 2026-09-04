@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branches import branch_sort_key
+from .utils import repolish, set_widget_property
 
 TEAM_COLORS = [
     "#ff6b6b",
@@ -52,18 +53,6 @@ FILTER_BAR_HEIGHT = 34
 SCROLL_STEP = 160
 POPUP_DEBOUNCE_DELAY = 0.25
 POPUP_MIN_WIDTH = 160
-
-
-def _update_widget_property(widget: QWidget, prop_name: str, value: Any):
-    """Устанавливает динамическое свойство виджета и выполняет безопасный пересчет стилей."""
-    prop_val = "true" if value is True else ("false" if value is False else str(value))
-    if widget.property(prop_name) != prop_val:
-        widget.setProperty(prop_name, prop_val)
-        style = widget.style()
-        if style:
-            style.unpolish(widget)
-            style.polish(widget)
-        widget.update()
 
 
 @dataclass
@@ -245,7 +234,7 @@ class ChipMenuButton(QToolButton):
     def set_hovered(self, hovered: bool):
         if self._hovered != hovered:
             self._hovered = hovered
-            _update_widget_property(self, "btn_hovered", hovered)
+            set_widget_property(self, "btn_hovered", hovered)
 
     def enterEvent(self, event):
         self.set_hovered(True)
@@ -273,7 +262,7 @@ class QuickMenuButton(QPushButton):
             hovered = False
         if self._hovered != hovered:
             self._hovered = hovered
-            _update_widget_property(self, "btn_hovered", hovered)
+            set_widget_property(self, "btn_hovered", hovered)
 
     def enterEvent(self, event):
         self.set_hovered(True)
@@ -289,11 +278,11 @@ class QuickMenuButton(QPushButton):
             Qt.FocusReason.BacktabFocusReason,
             Qt.FocusReason.ShortcutFocusReason,
         )
-        _update_widget_property(self, "kbd_focus", is_kbd)
+        set_widget_property(self, "kbd_focus", is_kbd)
         super().focusInEvent(event)
 
     def focusOutEvent(self, event):
-        _update_widget_property(self, "kbd_focus", False)
+        set_widget_property(self, "kbd_focus", False)
         super().focusOutEvent(event)
 
 
@@ -570,7 +559,7 @@ class BranchChipWidget(QFrame):
             Qt.FocusReason.BacktabFocusReason,
             Qt.FocusReason.ShortcutFocusReason,
         )
-        _update_widget_property(self, "kbd_focus", is_kbd)
+        set_widget_property(self, "kbd_focus", is_kbd)
 
         if is_kbd:
             p = self.parent()
@@ -583,7 +572,7 @@ class BranchChipWidget(QFrame):
         super().focusInEvent(event)
 
     def focusOutEvent(self, event):
-        _update_widget_property(self, "kbd_focus", False)
+        set_widget_property(self, "kbd_focus", False)
         super().focusOutEvent(event)
 
     def mousePressEvent(self, event):
@@ -759,7 +748,7 @@ class BranchChipWidget(QFrame):
         branch_is_active = self._is_checked
         has_active_teams = any(t.is_checked for t in self.teams) if self.teams else True
         is_empty = branch_is_active and not has_active_teams
-        _update_widget_property(self, "empty", is_empty)
+        set_widget_property(self, "empty", is_empty)
 
         for team in self.teams:
             disabled_color = DISABLED_POPUP_TEXT_COLOR if team.is_menu_item else DISABLED_CHIP_TEXT_COLOR
@@ -778,22 +767,14 @@ class BranchChipWidget(QFrame):
 
         self.filters_changed.emit()
 
-    def _repolish_child(self, child: Optional[QWidget]):
-        if child:
-            style = child.style()
-            if style:
-                style.unpolish(child)
-                style.polish(child)
-            child.update()
-
     def _set_menu_open(self, is_open: bool):
-        _update_widget_property(self, "menu_open", is_open)
-        self._repolish_child(self.menu_button)
+        set_widget_property(self, "menu_open", is_open)
+        repolish(self.menu_button)
 
     def _update_active_property(self, active: bool):
-        _update_widget_property(self, "active", active)
-        self._repolish_child(self.name_label)
-        self._repolish_child(self.menu_button)
+        set_widget_property(self, "active", active)
+        repolish(self.name_label)
+        repolish(self.menu_button)
 
 
 class TranslationFilterWidget(QWidget):
