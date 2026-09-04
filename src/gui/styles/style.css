@@ -277,6 +277,12 @@ QFrame#contentFrame {
     border-radius: 4px;
 } 
 
+/* Тонкий горизонтальный разделитель */
+QFrame#menuSeparator {
+    background-color: #555555;
+    border: none;
+}
+
 /* Стили для разделителя */
 QSplitter::handle {
     border: none;

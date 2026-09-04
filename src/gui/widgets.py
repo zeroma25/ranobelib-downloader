@@ -1,0 +1,123 @@
+"""
+Общие переиспользуемые виджеты и UI-фабрики приложения.
+"""
+
+from typing import Optional
+
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QFontMetrics, QIcon, QPainter
+from PyQt6.QtWidgets import QFrame, QLabel, QPushButton, QSizePolicy, QWidget
+
+
+class ElidedLabel(QLabel):
+    """QLabel, сокращающий длинный текст с многоточием (ElideMiddle или ElideRight)."""
+
+    def __init__(
+        self,
+        text: str = "",
+        parent: Optional[QWidget] = None,
+        elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
+    ) -> None:
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self._full_text: str = text
+        self._elide_mode: Qt.TextElideMode = elide_mode
+        self.setAccessibleName(text)
+        if text:
+            self.setToolTip(text)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(50)
+
+    def setText(self, text: str) -> None:
+        """Установка нового текста с обновлением tooltip и доступности."""
+        super().setText(text)
+        self._full_text = text
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+        self.update()
+
+    def text(self) -> str:
+        """Получение полного (не обрезанного) текста."""
+        return self._full_text
+
+    @property
+    def elide_mode(self) -> Qt.TextElideMode:
+        """Режим сокращения текста."""
+        return self._elide_mode
+
+    @elide_mode.setter
+    def elide_mode(self, mode: Qt.TextElideMode) -> None:
+        if self._elide_mode != mode:
+            self._elide_mode = mode
+            self.update()
+
+    def setElideMode(self, mode: Qt.TextElideMode) -> None:
+        """Установка режима сокращения текста (Qt-style setter)."""
+        self.elide_mode = mode
+
+    def sizeHint(self) -> QSize:
+        metrics = QFontMetrics(self.font())
+        return QSize(self.minimumWidth(), metrics.height())
+
+    def minimumSizeHint(self) -> QSize:
+        metrics = QFontMetrics(self.font())
+        return QSize(self.minimumWidth(), metrics.height())
+
+    def paintEvent(self, event) -> None:
+        """Отрисовка текста с учетом геометрии содержимого contentsRect и выравнивания."""
+        rect = self.contentsRect()
+        if rect.width() <= 0:
+            return
+
+        painter = QPainter(self)
+        metrics = QFontMetrics(self.font())
+        elided = metrics.elidedText(self._full_text, self._elide_mode, rect.width())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(rect, int(self.alignment()), elided)
+
+
+def create_horizontal_separator(object_name: str = "menuSeparator") -> QFrame:
+    """Создание тонкой горизонтальной линии-разделителя высотой 1px."""
+    sep = QFrame()
+    sep.setFixedHeight(1)
+    if object_name:
+        sep.setObjectName(object_name)
+    return sep
+
+
+
+def create_icon_button(
+    icon: QIcon,
+    tooltip: str = "",
+    *,
+    size: int = 16,
+    icon_size: Optional[int] = None,
+    object_name: Optional[str] = None,
+    flat: bool = False,
+    pointing_hand: bool = False,
+) -> QPushButton:
+    """
+    Фабрика для создания компактных кнопок с иконками.
+
+    :param icon: Иконка кнопки.
+    :param tooltip: Всплывающая подсказка.
+    :param size: Размер кнопки (ширина и высота).
+    :param icon_size: Размер иконки. Если None, равен size.
+    :param object_name: Имя объекта для стилей QSS.
+    :param flat: Плоская кнопка без стандартного рельефа.
+    :param pointing_hand: Использовать курсор PointingHandCursor при наведении.
+    """
+    btn = QPushButton()
+    btn.setIcon(icon)
+    btn.setFixedSize(size, size)
+    actual_icon_size = icon_size if icon_size is not None else size
+    btn.setIconSize(QSize(actual_icon_size, actual_icon_size))
+    if tooltip:
+        btn.setToolTip(tooltip)
+    if object_name:
+        btn.setObjectName(object_name)
+    if flat:
+        btn.setFlat(True)
+    if pointing_hand:
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    return btn

@@ -50,6 +50,8 @@ from .resources import (
     get_svg_pixmap,
 )
 from .utils import open_path, repolish, reveal_in_file_manager
+from .widgets import ElidedLabel
+
 
 
 class StepState(str, Enum):
@@ -111,46 +113,6 @@ def format_duration(seconds: float) -> str:
         return f"{h:02d}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
 
-
-class ElidedLabel(QLabel):
-    """QLabel, сокращающий длинный текст (ElideMiddle или ElideRight)."""
-
-    def __init__(
-        self,
-        text: str = "",
-        parent: Optional[QWidget] = None,
-        elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
-    ):
-        super().__init__(parent)
-        self._full_text = text
-        self._elide_mode = elide_mode
-        if text:
-            self.setToolTip(text)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setMinimumWidth(50)
-
-    def setText(self, text: str):
-        self._full_text = text
-        self.setToolTip(text)
-        self.update()
-
-    def text(self) -> str:
-        return self._full_text
-
-    def sizeHint(self) -> QSize:
-        metrics = QFontMetrics(self.font())
-        return QSize(self.minimumWidth(), metrics.height())
-
-    def minimumSizeHint(self) -> QSize:
-        metrics = QFontMetrics(self.font())
-        return QSize(self.minimumWidth(), metrics.height())
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        metrics = QFontMetrics(self.font())
-        elided = metrics.elidedText(self._full_text, self._elide_mode, self.width())
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
 
 
 class StepWidget(QFrame):
