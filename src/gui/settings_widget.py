@@ -23,6 +23,7 @@ from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
+from .widgets import create_horizontal_separator, create_icon_button
 
 
 class SettingsWidget(QWidget):
@@ -78,12 +79,15 @@ class SettingsWidget(QWidget):
         
         cache_layout.addStretch()
 
-        self.clear_cache_button = QPushButton()
-        self.clear_cache_button.setFixedSize(20, 20)
-        self.clear_cache_button.setToolTip("Очистка кэша")
-        self.clear_cache_button.setIcon(get_svg_icon(SVG_CLEAR_CACHE))
-        
-        self.clear_cache_button.setStyleSheet("QPushButton { background-color: #d44637; } QPushButton:hover { background-color: #e74c3c; }")
+        self.clear_cache_button = create_icon_button(
+            get_svg_icon(SVG_CLEAR_CACHE),
+            "Очистка кэша",
+            size=20,
+            icon_size=16,
+        )
+        self.clear_cache_button.setStyleSheet(
+            "QPushButton { background-color: #d44637; } QPushButton:hover { background-color: #e74c3c; }"
+        )
         
         cache_layout.addWidget(self.clear_cache_button)
         settings_layout.addLayout(cache_layout)
@@ -91,9 +95,7 @@ class SettingsWidget(QWidget):
         
         self.clear_cache_button.clicked.connect(self._show_clear_cache_menu)
 
-        separator = QFrame()
-        separator.setFixedHeight(1)
-        separator.setStyleSheet("background-color: #555;")
+        separator = create_horizontal_separator()
         settings_layout.addWidget(separator)
         settings_layout.addSpacing(5)
 

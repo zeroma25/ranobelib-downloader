@@ -5,8 +5,8 @@
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Set, Tuple
 
-from PyQt6.QtCore import QSize, QTimer, Qt
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
 
 from ..branches import (
     branch_sort_key,
@@ -20,6 +20,7 @@ from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
 from .resources import SVG_DESELECT_ALL, SVG_SELECT_ALL, SVG_SELECT_DEFAULT, get_svg_icon
 from .settings_widget import SettingsWidget
+from .widgets import create_icon_button
 
 
 @dataclass
@@ -103,28 +104,28 @@ class ChaptersWidget(QWidget):
         header_layout.addWidget(self.chapters_label)
         header_layout.addStretch()
 
-        self.select_all_button = QPushButton()
-        self.select_all_button.setToolTip("Выбрать все главы")
-        self.select_all_button.setObjectName("selectAllButton")
-        self.select_all_button.setIcon(get_svg_icon(SVG_SELECT_ALL))
-        self.select_all_button.setIconSize(QSize(16, 16))
-        self.select_all_button.setFixedSize(QSize(16, 16))
+        self.select_all_button = create_icon_button(
+            get_svg_icon(SVG_SELECT_ALL),
+            "Выбрать все главы",
+            size=16,
+            object_name="selectAllButton",
+        )
         header_layout.addWidget(self.select_all_button)
 
-        self.select_default_button = QPushButton()
-        self.select_default_button.setToolTip("Выбрать главы по умолчанию")
-        self.select_default_button.setObjectName("selectDefaultButton")
-        self.select_default_button.setIcon(get_svg_icon(SVG_SELECT_DEFAULT))
-        self.select_default_button.setIconSize(QSize(16, 16))
-        self.select_default_button.setFixedSize(QSize(16, 16))
+        self.select_default_button = create_icon_button(
+            get_svg_icon(SVG_SELECT_DEFAULT),
+            "Выбрать главы по умолчанию",
+            size=16,
+            object_name="selectDefaultButton",
+        )
         header_layout.addWidget(self.select_default_button)
 
-        self.deselect_all_button = QPushButton()
-        self.deselect_all_button.setToolTip("Снять выбор со всех глав")
-        self.deselect_all_button.setObjectName("deselectAllButton")
-        self.deselect_all_button.setIcon(get_svg_icon(SVG_DESELECT_ALL))
-        self.deselect_all_button.setIconSize(QSize(16, 16))
-        self.deselect_all_button.setFixedSize(QSize(16, 16))
+        self.deselect_all_button = create_icon_button(
+            get_svg_icon(SVG_DESELECT_ALL),
+            "Снять выбор со всех глав",
+            size=16,
+            object_name="deselectAllButton",
+        )
         header_layout.addWidget(self.deselect_all_button)
 
         chapters_layout.addLayout(header_layout)

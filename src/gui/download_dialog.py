@@ -50,8 +50,7 @@ from .resources import (
     get_svg_pixmap,
 )
 from .utils import open_path, repolish, reveal_in_file_manager
-from .widgets import ElidedLabel
-
+from .widgets import ElidedLabel, create_icon_button
 
 
 class StepState(str, Enum):
@@ -174,25 +173,25 @@ class StepWidget(QFrame):
         self.file_size_label.setObjectName("fileSizeLabel")
         file_layout.addWidget(self.file_size_label)
 
-        self.open_file_btn = QPushButton()
-        self.open_file_btn.setObjectName("openFileBtn")
-        self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FILE))
-        self.open_file_btn.setIconSize(QSize(16, 16))
-        self.open_file_btn.setFixedSize(16, 16)
-        self.open_file_btn.setFlat(True)
-        self.open_file_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_file_btn.setToolTip("Открыть файл")
+        self.open_file_btn = create_icon_button(
+            get_svg_icon(SVG_BTN_OPEN_FILE),
+            "Открыть файл",
+            size=16,
+            object_name="openFileBtn",
+            flat=True,
+            pointing_hand=True,
+        )
         self.open_file_btn.clicked.connect(self._on_open_file_clicked)
         file_layout.addWidget(self.open_file_btn)
 
-        self.open_folder_btn = QPushButton()
-        self.open_folder_btn.setObjectName("openFolderBtn")
-        self.open_folder_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
-        self.open_folder_btn.setIconSize(QSize(16, 16))
-        self.open_folder_btn.setFixedSize(16, 16)
-        self.open_folder_btn.setFlat(True)
-        self.open_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_folder_btn.setToolTip("Показать файл в папке")
+        self.open_folder_btn = create_icon_button(
+            get_svg_icon(SVG_BTN_OPEN_FOLDER),
+            "Показать файл в папке",
+            size=16,
+            object_name="openFolderBtn",
+            flat=True,
+            pointing_hand=True,
+        )
         self.open_folder_btn.clicked.connect(self._on_open_folder_clicked)
         file_layout.addWidget(self.open_folder_btn)
 

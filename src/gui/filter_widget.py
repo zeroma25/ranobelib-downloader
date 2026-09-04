@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 
 from ..branches import branch_sort_key
 from .utils import repolish, set_widget_property
+from .widgets import create_horizontal_separator
 
 TEAM_COLORS = [
     "#ff6b6b",
@@ -632,9 +633,7 @@ class BranchChipWidget(QFrame):
 
             self.popup.main_layout.addWidget(header_widget)
 
-            separator = QFrame()
-            separator.setObjectName("menuSeparator")
-            separator.setFixedHeight(1)
+            separator = create_horizontal_separator()
             self.popup.main_layout.addWidget(separator)
 
         for group_tuple in self.team_groups:
