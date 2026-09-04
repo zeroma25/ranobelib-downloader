@@ -45,6 +45,7 @@ from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
 from .resources import SVG_URL_LOAD, get_svg_icon
 from .utils import load_stylesheet, show_error_message
+from .widgets import ElidedLabel
 
 
 class NovelInfoWorker(QThread):
@@ -247,7 +248,10 @@ class MainWindow(QMainWindow):
         novel_info_layout = QHBoxLayout(self.novel_info_bar)
         novel_info_layout.setContentsMargins(5, 0, 5, 0)
 
-        self.novel_title_label = QLabel("Вставьте ссылку на новеллу и нажмите Enter для загрузки")
+        self.novel_title_label = ElidedLabel(
+            "Вставьте ссылку на новеллу и нажмите Enter для загрузки",
+            elide_mode=Qt.TextElideMode.ElideRight,
+        )
         self.novel_title_label.setObjectName("novelTitleLabel")
         font = self.novel_title_label.font()
         font.setPointSize(11)
@@ -259,8 +263,7 @@ class MainWindow(QMainWindow):
         self.info_icon_label.setVisible(False)
 
         novel_info_layout.addWidget(self.info_icon_label)
-        novel_info_layout.addWidget(self.novel_title_label)
-        novel_info_layout.addStretch()
+        novel_info_layout.addWidget(self.novel_title_label, 1)
 
         main_layout.addWidget(self.novel_info_bar, 0)
 
@@ -430,7 +433,6 @@ class MainWindow(QMainWindow):
             tooltip_html = f'<div style="width: 400px;">{details_html}</div>'
 
         if self.novel_title_label:
-            self.novel_title_label.setTextFormat(Qt.TextFormat.PlainText)
             self.novel_title_label.setText(title)
             self.novel_title_label.setStyleSheet("")
         if self.info_icon_label:
