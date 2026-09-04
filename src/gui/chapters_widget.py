@@ -87,7 +87,7 @@ class ChaptersWidget(QWidget):
         self.filter_widget = TranslationFilterWidget()
         main_layout.addWidget(self.filter_widget)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
 
         chapters_widget = QWidget()
         chapters_layout = QVBoxLayout(chapters_widget)
@@ -140,14 +140,14 @@ class ChaptersWidget(QWidget):
         self.settings_widget = SettingsWidget(self.cache)
         settings_layout.addWidget(self.settings_widget)
 
-        splitter.addWidget(chapters_widget)
-        splitter.addWidget(settings_container)
+        self.splitter.addWidget(chapters_widget)
+        self.splitter.addWidget(settings_container)
 
-        splitter.setSizes([720, 260])
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([720, 260])
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 1)
 
-        main_layout.addWidget(splitter, 1)
+        main_layout.addWidget(self.splitter, 1)
 
         self.select_all_button.clicked.connect(
             lambda: self.chapters_tree.set_check_state_for_all_items(Qt.CheckState.Checked)

@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -261,14 +260,22 @@ class MainWindow(QMainWindow):
         if self.settings.contains("last_url"):
             self.url_input.setText(self.settings.value("last_url"))
 
-        if hasattr(self, "chapters_widget") and hasattr(self.chapters_widget, "settings_widget"):
-            self.chapters_widget.settings_widget._load_settings()
+        if hasattr(self, "chapters_widget"):
+            if hasattr(self.chapters_widget, "settings_widget"):
+                self.chapters_widget.settings_widget._load_settings()
+            if hasattr(self.chapters_widget, "splitter") and self.settings.contains("splitter_state"):
+                splitter_state = self.settings.value("splitter_state")
+                if splitter_state:
+                    self.chapters_widget.splitter.restoreState(splitter_state)
 
     def _save_settings(self):
         """Сохранение настроек приложения"""
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("state", self.saveState())
         self.settings.setValue("last_url", self.url_input.text())
+        
+        if hasattr(self, "chapters_widget") and hasattr(self.chapters_widget, "splitter"):
+            self.settings.setValue("splitter_state", self.chapters_widget.splitter.saveState())
 
     def _show_auth_menu(self):
         """Показ меню авторизации."""
@@ -305,7 +312,7 @@ class MainWindow(QMainWindow):
             return
 
         self.statusbar.showMessage("Загрузка информации о новелле...")
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
 
         if self.novel_info_worker is not None and self.novel_info_worker.isRunning():
             self.statusbar.showMessage("Загрузка уже выполняется...", 3000)
