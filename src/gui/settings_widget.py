@@ -4,7 +4,8 @@
 
 from typing import Any, Dict, List
 
-from PyQt6.QtCore import pyqtSignal, QTimer
+from PyQt6.QtCore import pyqtSignal, QTimer, Qt
+from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -13,6 +14,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -24,6 +26,9 @@ from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
 from .widgets import create_horizontal_separator, create_icon_button
+
+
+MAX_MENU_NOVEL_NAME_WIDTH = 320
 
 
 class SettingsWidget(QWidget):
@@ -257,26 +262,48 @@ class SettingsWidget(QWidget):
                 result.error or "Неизвестная ошибка.",
             )
 
-    def _show_clear_cache_menu(self):
-        from PyQt6.QtWidgets import QMenu
-        
+    def _create_clear_cache_menu(self) -> QMenu:
+        """Создание меню очистки кэша с поддержкой подменю новелл и элидирования."""
         menu = QMenu(self)
-        
+        menu.setToolTipsVisible(True)
+
         action_clear_all = menu.addAction("Очистить весь кэш")
         action_clear_all.triggered.connect(self._clear_cache)
-        
+
         if self.current_novel_id:
             action_clear_current = menu.addAction("Очистить кэш текущей новеллы")
-            action_clear_current.triggered.connect(lambda checked: self._clear_novel_cache(self.current_novel_id))
-            
+            action_clear_current.triggered.connect(
+                lambda checked: self._clear_novel_cache(self.current_novel_id)
+            )
+
         cached_novels = self.cache.get_all_cached_novels()
         if cached_novels:
             menu.addSeparator()
+            novels_submenu = menu.addMenu("Очистить кэш новеллы")
+            novels_submenu.setToolTipsVisible(True)
+            novels_submenu.ensurePolished()
+
+            fm = QFontMetrics(novels_submenu.font())
+
             for novel in cached_novels:
-                action = menu.addAction(f"Очистить: {novel['name']}")
-                action.triggered.connect(lambda checked, nid=novel['id']: self._clear_novel_cache(nid))
-                
-        menu.exec(self.clear_cache_button.mapToGlobal(self.clear_cache_button.rect().bottomLeft()))
+                name = novel.get("name", "")
+                elided_name = fm.elidedText(name, Qt.TextElideMode.ElideRight, MAX_MENU_NOVEL_NAME_WIDTH)
+                action = novels_submenu.addAction(elided_name.replace("&", "&&"))
+                if elided_name != name:
+                    action.setToolTip(name)
+                action.triggered.connect(
+                    lambda checked, nid=novel["id"]: self._clear_novel_cache(nid)
+                )
+
+        return menu
+
+    def _show_clear_cache_menu(self):
+        menu = self._create_clear_cache_menu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        try:
+            menu.exec(self.clear_cache_button.mapToGlobal(self.clear_cache_button.rect().bottomLeft()))
+        finally:
+            menu.deleteLater()
 
     def _clear_cache(self):
         """Очистка кэша с подтверждением"""
