@@ -46,9 +46,10 @@ def split_and_elide_single_line(
 
     min_chapter_w = int(total_w * MIN_CHAPTER_TITLE_RATIO)
     max_team_space = max(0, total_w - min_chapter_w)
+    available_team_space = max(total_w - part1_w, max_team_space)
 
-    if max_team_space >= MIN_TEAM_SUFFIX_WIDTH:
-        team_elided = fm_italic.elidedText(team_str, elide_mode, max_team_space)
+    if available_team_space >= MIN_TEAM_SUFFIX_WIDTH:
+        team_elided = fm_italic.elidedText(team_str, elide_mode, available_team_space)
         actual_team_w = fm_italic.horizontalAdvance(team_elided)
         part1_space = max(0, total_w - actual_team_w)
         part1_elided = fm.elidedText(part1, elide_mode, part1_space)
