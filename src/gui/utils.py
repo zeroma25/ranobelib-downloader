@@ -3,9 +3,13 @@
 """
 
 import os
+import subprocess
+import sys
 from functools import lru_cache
 from typing import Any, Optional
 
+from PyQt6.QtCore import QUrl
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
 
@@ -72,5 +76,63 @@ def set_widget_property(widget: QWidget, prop_name: str, value: Any) -> None:
     if widget.property(prop_name) != prop_val:
         widget.setProperty(prop_name, prop_val)
         repolish(widget)
+
+
+def open_path(path: str) -> bool:
+    """Открытие файла или директории дефолтным системным приложением."""
+    if not path or not os.path.exists(path):
+        return False
+    return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(path))))
+
+
+def reveal_in_file_manager(file_path: str, fallback_dir: Optional[str] = None) -> bool:
+    """Открытие папки с выделением конкретного файла в файловом менеджере."""
+    if not file_path:
+        return open_path(fallback_dir) if fallback_dir else False
+
+    abs_path = os.path.abspath(file_path)
+    if os.path.exists(abs_path):
+        if sys.platform == "win32":
+            try:
+                norm_path = os.path.normpath(abs_path)
+                subprocess.Popen(f'explorer /select,"{norm_path}"')
+                return True
+            except Exception:
+                pass
+        elif sys.platform == "darwin":
+            try:
+                subprocess.Popen(["open", "-R", abs_path])
+                return True
+            except Exception:
+                pass
+        else:
+            try:
+                uri = QUrl.fromLocalFile(abs_path).toString()
+                res = subprocess.run(
+                    [
+                        "dbus-send",
+                        "--session",
+                        "--dest=org.freedesktop.FileManager1",
+                        "--type=method_call",
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        f"array:string:{uri}",
+                        'string:""',
+                    ],
+                    capture_output=True,
+                    timeout=1,
+                )
+                if res.returncode == 0:
+                    return True
+            except Exception:
+                pass
+
+    folder = os.path.dirname(abs_path)
+    if open_path(folder):
+        return True
+    if fallback_dir:
+        return open_path(fallback_dir)
+    return False
+
 
  

@@ -5,8 +5,6 @@
 from dataclasses import dataclass
 from enum import Enum
 import os
-import subprocess
-import sys
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -51,7 +49,7 @@ from .resources import (
     get_svg_icon,
     get_svg_pixmap,
 )
-from .utils import repolish
+from .utils import open_path, repolish, reveal_in_file_manager
 
 
 class StepState(str, Enum):
@@ -867,62 +865,15 @@ class DownloadDialog(QDialog):
 
     def _open_file(self, file_path: str):
         """Открытие созданного файла книги."""
-        if os.path.exists(file_path):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+        open_path(file_path)
 
     def _open_file_folder(self, file_path: str):
         """Открытие папки с выделением конкретного файла в файловом менеджере."""
-        if not file_path:
-            self._open_downloads_folder()
-            return
-
-        abs_path = os.path.abspath(file_path)
-        if os.path.exists(abs_path):
-            if sys.platform == "win32":
-                try:
-                    norm_path = os.path.normpath(abs_path)
-                    subprocess.Popen(f'explorer /select,"{norm_path}"')
-                    return
-                except Exception:
-                    pass
-            elif sys.platform == "darwin":
-                try:
-                    subprocess.Popen(["open", "-R", abs_path])
-                    return
-                except Exception:
-                    pass
-            else:
-                try:
-                    uri = QUrl.fromLocalFile(abs_path).toString()
-                    res = subprocess.run(
-                        [
-                            "dbus-send",
-                            "--session",
-                            "--dest=org.freedesktop.FileManager1",
-                            "--type=method_call",
-                            "/org/freedesktop/FileManager1",
-                            "org.freedesktop.FileManager1.ShowItems",
-                            f"array:string:{uri}",
-                            'string:""',
-                        ],
-                        capture_output=True,
-                        timeout=1,
-                    )
-                    if res.returncode == 0:
-                        return
-                except Exception:
-                    pass
-
-        folder = os.path.dirname(abs_path)
-        if os.path.exists(folder):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
-        elif os.path.exists(self.save_dir):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self.save_dir))
+        reveal_in_file_manager(file_path, fallback_dir=self.save_dir)
 
     def _open_downloads_folder(self):
         """Открытие общей директории сохранения."""
-        if os.path.exists(self.save_dir):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self.save_dir))
+        open_path(self.save_dir)
 
     def _on_action_button_clicked(self):
         """Обработка клика по кнопке Отмена / Закрыть."""
