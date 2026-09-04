@@ -28,7 +28,7 @@ from .events import (
     StatusEvent,
 )
 from .img import ImageHandler
-from .novel_service import format_novel_title
+from .novel_service import get_novel_display_name
 from .parser import RanobeLibParser
 from .processing import ContentProcessor
 from .settings import DownloadOptions, settings
@@ -276,9 +276,7 @@ class DownloadService:
             source_folder = self.cache.get_image_dir(novel_id, is_cached=opts.cache_chapters)
 
             if opts.cache_chapters and novel_id is not None:
-                novel_name = format_novel_title(novel_info_copy)
-                if not novel_name or novel_name == "Без названия":
-                    novel_name = f"Новелла {novel_id}"
+                novel_name = get_novel_display_name(novel_info_copy, fallback_id=novel_id)
                 self.cache.save_novel_info(str(novel_id), str(novel_name))
 
             _, image_folder = processor.file_manager.prepare_dirs(novel_id)

@@ -29,7 +29,7 @@ from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..download_service import DownloadRequest, DownloadService, should_compress_images
 from ..img import ImageHandler
-from ..novel_service import format_novel_title
+from ..novel_service import get_novel_display_name
 from ..parser import RanobeLibParser
 from ..settings import settings
 from .event_sink import QtEventSink
@@ -600,9 +600,7 @@ class DownloadDialog(QDialog):
         info_layout.setSpacing(2)
         info_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        title_text = format_novel_title(self.novel_info)
-        if not title_text or title_text == "Без названия":
-            title_text = f"Новелла {self.novel_info.get('id', '')}"
+        title_text = get_novel_display_name(self.novel_info)
 
         self.novel_title_label = ElidedLabel(title_text, elide_mode=Qt.TextElideMode.ElideRight)
         self.novel_title_label.setObjectName("novelTitleLabel")

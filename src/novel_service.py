@@ -177,6 +177,30 @@ def format_novel_title(
     return rus or eng or clean_novel_title(novel_info.get("name")) or "Без названия"
 
 
+def get_novel_display_name(
+    novel_info: Optional[Mapping[str, Any]] = None,
+    *,
+    fallback_id: Optional[Any] = None,
+    combine_rus_eng: bool = False,
+) -> str:
+    """Получение отображаемого названия новеллы с автоматическим fallback на ID."""
+    title = format_novel_title(novel_info, combine_rus_eng=combine_rus_eng) if novel_info else ""
+    if not title or title == "Без названия":
+        nid = ""
+        if fallback_id is not None and str(fallback_id).strip():
+            nid = str(fallback_id).strip()
+        elif isinstance(novel_info, (dict, Mapping)):
+            raw_id = novel_info.get("id")
+            if raw_id is not None and str(raw_id).strip():
+                nid = str(raw_id).strip()
+
+        if nid:
+            return f"Новелла {nid}"
+        return "Без названия"
+
+    return title
+
+
 SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
 
 
