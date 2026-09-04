@@ -5,8 +5,18 @@
 from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QFontMetrics, QIcon, QPainter
-from PyQt6.QtWidgets import QFrame, QLabel, QPushButton, QSizePolicy, QWidget
+from PyQt6.QtGui import QFontMetrics, QIcon, QPainter, QResizeEvent
+from PyQt6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QWidget,
+)
+
+from .resources import SVG_URL_LOAD, get_svg_icon
 
 
 class ElidedLabel(QLabel):
@@ -76,6 +86,34 @@ class ElidedLabel(QLabel):
         painter.drawText(rect, int(self.alignment()), elided)
 
 
+class UrlLineEdit(QLineEdit):
+    """Поле ввода URL со встроенной кнопкой загрузки и корректным расчетом геометрии."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setPlaceholderText("https://ranobelib.me/ru/book/...")
+
+        self.load_button = QToolButton(self)
+        self.load_button.setIcon(get_svg_icon(SVG_URL_LOAD))
+        self.load_button.setObjectName("loadButton")
+        self.load_button.setToolTip("Загрузить")
+        self.load_button.setVisible(False)
+        self.load_button.setCursor(Qt.CursorShape.ArrowCursor)
+        self.load_button.setFixedSize(22, 22)
+
+        self.setTextMargins(0, 0, 24, 0)
+        self.textChanged.connect(self._on_text_changed)
+
+    def _on_text_changed(self, text: str) -> None:
+        self.load_button.setVisible(bool(text.strip()))
+
+    def resizeEvent(self, event: Optional[QResizeEvent]) -> None:
+        super().resizeEvent(event)
+        button_y = (self.height() - self.load_button.height()) // 2
+        button_x = self.width() - self.load_button.width() - 3
+        self.load_button.move(button_x, button_y)
+
+
 def create_horizontal_separator(object_name: str = "menuSeparator") -> QFrame:
     """Создание тонкой горизонтальной линии-разделителя высотой 1px."""
     sep = QFrame()
@@ -83,7 +121,6 @@ def create_horizontal_separator(object_name: str = "menuSeparator") -> QFrame:
     if object_name:
         sep.setObjectName(object_name)
     return sep
-
 
 
 def create_icon_button(

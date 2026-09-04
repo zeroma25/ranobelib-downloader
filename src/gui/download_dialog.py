@@ -8,8 +8,7 @@ import os
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
-from PyQt6.QtCore import QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QFontMetrics, QMouseEvent, QPainter
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -520,39 +519,14 @@ class DownloadWorker(QThread):
 
 
 class LogViewer(QPlainTextEdit):
-    """Виджет для отображения лога с поддержкой кликабельных ссылок на файлы."""
+    """Виджет для отображения журнала операций."""
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setUndoRedoEnabled(False)
-        self.viewport().setMouseTracking(True)
         self.setMinimumHeight(100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
-    def mouseReleaseEvent(self, event: QMouseEvent):
-        if event.button() == Qt.MouseButton.LeftButton:
-            anchor = self.anchorAt(event.pos())
-            if anchor:
-                url = QUrl(anchor)
-                if url.isLocalFile():
-                    local_path = url.toLocalFile()
-                    if os.path.exists(local_path):
-                        QDesktopServices.openUrl(url)
-                    elif os.path.exists(os.path.dirname(local_path)):
-                        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(local_path)))
-                else:
-                    QDesktopServices.openUrl(url)
-                return
-        super().mouseReleaseEvent(event)
-
-    def mouseMoveEvent(self, event: QMouseEvent):
-        anchor = self.anchorAt(event.pos())
-        if anchor:
-            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
-        else:
-            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
-        super().mouseMoveEvent(event)
 
 
 class DownloadDialog(QDialog):
