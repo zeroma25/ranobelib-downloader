@@ -21,6 +21,7 @@ except ImportError:
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import AuthRestoreStatus, OAuthCallback, RanobeLibAuth, normalize_direct_token, parse_oauth_callback
 from .resources import SVG_AUTH_USER, get_svg_icon
+from .widgets import ElidedLabel
 
 logger = logging.getLogger(__name__)
 
@@ -377,7 +378,10 @@ class AuthManager(QObject):
 
     def _create_authenticated_menu(self, menu: QMenu, button: QPushButton):
         """Создает меню для авторизованного пользователя."""
+        username = self.get_username()
         user_widget = QWidget()
+        if username:
+            user_widget.setToolTip(username)
         user_layout = QVBoxLayout(user_widget)
         user_layout.setContentsMargins(10, 10, 10, 10)
         user_layout.setSpacing(10)
@@ -390,9 +394,13 @@ class AuthManager(QObject):
         self.load_avatar(avatar_label)
         user_layout.addWidget(avatar_label)
 
-        username_label = QLabel(self.get_username())
+        username_label = ElidedLabel(username)
+        username_label.setMaximumWidth(180)
         username_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        username_label.setStyleSheet("font-weight: bold; background-color: transparent;")
+        font = username_label.font()
+        font.setBold(True)
+        username_label.setFont(font)
+        username_label.setStyleSheet("background-color: transparent;")
         user_layout.addWidget(username_label)
 
         user_action = QWidgetAction(menu)

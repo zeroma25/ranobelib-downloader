@@ -4,8 +4,8 @@
 
 from typing import Optional
 
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QFontMetrics, QIcon, QPainter, QResizeEvent
+from PyQt6.QtCore import QEvent, QSize, Qt
+from PyQt6.QtGui import QFontMetrics, QIcon, QPainter, QPalette, QResizeEvent
 from PyQt6.QtWidgets import (
     QFrame,
     QLabel,
@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .resources import SVG_URL_LOAD, get_svg_icon
+
+QWIDGETSIZE_MAX = 16777215
 
 
 class ElidedLabel(QLabel):
@@ -32,9 +34,10 @@ class ElidedLabel(QLabel):
         self.setTextFormat(Qt.TextFormat.PlainText)
         self._full_text: str = text
         self._elide_mode: Qt.TextElideMode = elide_mode
+        self._custom_tooltip: Optional[str] = None
         self.setAccessibleName(text)
         if text:
-            self.setToolTip(text)
+            super().setToolTip(text)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(50)
 
@@ -42,13 +45,19 @@ class ElidedLabel(QLabel):
         """Установка нового текста с обновлением tooltip и доступности."""
         super().setText(text)
         self._full_text = text
-        self.setToolTip(text)
+        self._custom_tooltip = None
+        super().setToolTip(text)
         self.setAccessibleName(text)
         self.update()
 
     def text(self) -> str:
         """Получение полного (не обрезанного) текста."""
         return self._full_text
+
+    def setToolTip(self, tooltip: str) -> None:
+        """Установка пользовательской подсказки."""
+        self._custom_tooltip = tooltip if tooltip else None
+        super().setToolTip(tooltip)
 
     @property
     def elide_mode(self) -> Qt.TextElideMode:
@@ -65,25 +74,54 @@ class ElidedLabel(QLabel):
         """Установка режима сокращения текста (Qt-style setter)."""
         self.elide_mode = mode
 
+    def elided_text(self) -> str:
+        """Возвращает текущую элидированную строку с учётом геометрии contentsRect."""
+        w = self.contentsRect().width()
+        if w <= 0:
+            return self._full_text
+        return QFontMetrics(self.font()).elidedText(self._full_text, self._elide_mode, w)
+
+    def event(self, event: QEvent) -> bool:
+        """Показ tooltip только при реальном сокращении текста (если не задан кастомный tooltip)."""
+        if event.type() == QEvent.Type.ToolTip and self._custom_tooltip is None:
+            if self.elided_text() == self._full_text:
+                event.ignore()
+                return False
+        return super().event(event)
+
     def sizeHint(self) -> QSize:
+        """Расчёт предпочтительного размера."""
         metrics = QFontMetrics(self.font())
-        return QSize(self.minimumWidth(), metrics.height())
+        margins = self.contentsMargins()
+        height = metrics.height() + margins.top() + margins.bottom()
+
+        max_w = self.maximumWidth()
+        if max_w < QWIDGETSIZE_MAX:
+            natural_w = metrics.horizontalAdvance(self._full_text) + margins.left() + margins.right()
+            return QSize(max(self.minimumWidth(), min(natural_w, max_w)), height)
+
+        return QSize(self.minimumWidth(), height)
 
     def minimumSizeHint(self) -> QSize:
         metrics = QFontMetrics(self.font())
-        return QSize(self.minimumWidth(), metrics.height())
+        margins = self.contentsMargins()
+        height = metrics.height() + margins.top() + margins.bottom()
+        return QSize(self.minimumWidth(), height)
 
     def paintEvent(self, event) -> None:
-        """Отрисовка текста с учетом геометрии содержимого contentsRect и выравнивания."""
+        """Отрисовка текста с учетом геометрии содержимого contentsRect, палитры и выравнивания."""
         rect = self.contentsRect()
         if rect.width() <= 0:
             return
 
         painter = QPainter(self)
-        metrics = QFontMetrics(self.font())
-        elided = metrics.elidedText(self._full_text, self._elide_mode, rect.width())
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(rect, int(self.alignment()), elided)
+        color_group = (
+            QPalette.ColorGroup.Disabled
+            if not self.isEnabled()
+            else self.palette().currentColorGroup()
+        )
+        painter.setPen(self.palette().color(color_group, self.foregroundRole()))
+        painter.drawText(rect, int(self.alignment()), self.elided_text())
 
 
 class UrlLineEdit(QLineEdit):
