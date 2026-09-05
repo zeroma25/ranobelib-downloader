@@ -157,7 +157,7 @@ class MainWindow(QMainWindow):
             if stylesheet:
                 app.setStyleSheet(stylesheet)
 
-        self.resize(900, 600)
+        self.resize(900, 620)
         self.settings = QSettings("RanobeLIB", "Downloader")
         self._load_settings()
 
@@ -267,6 +267,9 @@ class MainWindow(QMainWindow):
                 splitter_state = self.settings.value("splitter_state")
                 if splitter_state:
                     self.chapters_widget.splitter.restoreState(splitter_state)
+                    sizes = self.chapters_widget.splitter.sizes()
+                    if len(sizes) >= 2 and sizes[1] < 200:
+                        self.chapters_widget.splitter.setSizes([625, 260])
 
     def _save_settings(self):
         """Сохранение настроек приложения"""

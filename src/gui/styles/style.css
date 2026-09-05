@@ -289,11 +289,11 @@ QSplitter::handle {
 }
 
 QSplitter::handle:horizontal {
-    width: 2px;
+    width: 4px;
 }
 
 QSplitter::handle:vertical {
-    height: 2px;
+    height: 4px;
 }
 
 QSplitter::handle:hover {

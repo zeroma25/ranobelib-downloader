@@ -144,9 +144,13 @@ class ChaptersWidget(QWidget):
         self.splitter.addWidget(chapters_widget)
         self.splitter.addWidget(settings_container)
 
-        self.splitter.setSizes([720, 260])
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setChildrenCollapsible(False)
+        chapters_widget.setMinimumWidth(380)
+        settings_container.setMinimumWidth(260)
+
+        self.splitter.setSizes([625, 260])
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
 
         main_layout.addWidget(self.splitter, 1)
 
