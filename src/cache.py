@@ -301,6 +301,43 @@ class ChapterCache:
         """Сохранение одной главы в кэш."""
         self.save_chapters([(novel_id, branch_id, volume, number, name, raw_html)])
 
+    def delete_chapters(
+        self, novel_id: Any, chapter_keys: Sequence[Tuple[Any, Any, Any]]
+    ) -> None:
+        """Удаление списка глав (branch_id, volume, number) для новеллы из кэша."""
+        if not chapter_keys:
+            return
+        novel_id_str = str(novel_id)
+        has_remaining = False
+        with self._db_lock, self.conn:
+            self.conn.executemany(
+                """
+                DELETE FROM chapters
+                WHERE novel_id = ? AND branch_id = ? AND volume = ? AND number = ?
+                """,
+                [(novel_id_str, str(b), str(v), str(n)) for b, v, n in chapter_keys],
+            )
+            cursor = self.conn.cursor()
+            cursor.execute("SELECT 1 FROM chapters WHERE novel_id = ? LIMIT 1", (novel_id_str,))
+            has_remaining = cursor.fetchone() is not None
+            if not has_remaining:
+                self.conn.execute("DELETE FROM novels WHERE novel_id = ?", (novel_id_str,))
+                folder_basename = self.get_image_folder_basename(novel_id_str, is_cached=True)
+                temp_basename = self.get_image_folder_basename(novel_id_str, is_cached=False)
+                self.conn.execute(
+                    "DELETE FROM images WHERE folder IN (?, ?)",
+                    (folder_basename, temp_basename),
+                )
+
+        if not has_remaining:
+            self._purge_novel_images(novel_id_str)
+
+    def delete_chapter(
+        self, novel_id: Any, branch_id: Any, volume: Any, number: Any
+    ) -> None:
+        """Удаление одной главы из кэша."""
+        self.delete_chapters(novel_id, [(branch_id, volume, number)])
+
     @classmethod
     def get_image_folder_name(cls, novel_id: Any, is_cached: bool = True) -> str:
         """Имя папки картинок (для базы данных и относительных путей)."""
@@ -363,6 +400,16 @@ class ChapterCache:
         except (ValueError, OSError):
             pass
 
+    def _purge_novel_images(self, novel_id: Any) -> None:
+        """Удаление физических папок картинок новеллы с диска."""
+        for is_cached in (True, False):
+            try:
+                target_dir = self.get_image_dir(novel_id, is_cached=is_cached)
+                if os.path.exists(target_dir):
+                    shutil.rmtree(target_dir, ignore_errors=True)
+            except (ValueError, OSError):
+                pass
+
     def clear_novel_cache(self, novel_id: str, clear_images: bool = True):
         """Очистка кэша (и изображений) для конкретной новеллы."""
         folder_basename = self.get_image_folder_basename(novel_id, is_cached=True)
@@ -375,15 +422,9 @@ class ChapterCache:
                     "DELETE FROM images WHERE folder IN (?, ?)",
                     (folder_basename, temp_basename),
                 )
-        
+
         if clear_images:
-            for is_cached in (True, False):
-                try:
-                    target_dir = self.get_image_dir(novel_id, is_cached=is_cached)
-                    if os.path.exists(target_dir):
-                        shutil.rmtree(target_dir, ignore_errors=True)
-                except (ValueError, OSError):
-                    pass
+            self._purge_novel_images(novel_id)
 
     def clear_all_cache(self, clear_images: bool = True):
         """Очистка всего кэша (и папки temp)."""

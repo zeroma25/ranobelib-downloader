@@ -3,11 +3,18 @@
 """
 
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Set, Tuple
+import logging
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from PyQt6.QtCore import QTimer, Qt, QVariant, pyqtSignal, QSignalBlocker
-from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QMenu, QTreeWidgetItem, QTreeWidgetItemIterator, QTreeWidget
+from PyQt6.QtCore import QPoint, QTimer, QUrl, Qt, QVariant, pyqtSignal, QSignalBlocker
+from PyQt6.QtGui import QDesktopServices, QIcon
+from PyQt6.QtWidgets import (
+    QApplication,
+    QMenu,
+    QTreeWidgetItem,
+    QTreeWidgetItemIterator,
+    QTreeWidget,
+)
 
 from ..api import RanobeLibAPI
 from ..branches import (
@@ -17,11 +24,29 @@ from ..branches import (
     parse_volume_number,
 )
 from ..cache import ChapterCache
+from .download_dialog import DownloadDialog
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
+from ..settings import settings
 from .chapter_delegate import TEAM_NAME_ROLE, SINGLE_LINE_ITEM_ROLE, ChapterItemDelegate
 from .preview_dialog import PreviewDialog
 from .resources import SVG_CACHE_SAVED, get_svg_icon
+from .utils import ask_confirmation
+
+logger = logging.getLogger(__name__)
+
+
+def _pluralize_chapters_deletion(count: int) -> str:
+    """Возвращает строку с числом и склонением слова 'глава' в винительном падеже (например, '2 главы', '5 глав')."""
+    c = abs(count) % 100
+    rem = c % 10
+    if 11 <= c <= 19:
+        return f"{count} глав"
+    if rem == 1:
+        return f"{count} главу"
+    if 2 <= rem <= 4:
+        return f"{count} главы"
+    return f"{count} глав"
 
 
 class ChapterTree(QTreeWidget):
@@ -45,6 +70,7 @@ class ChapterTree(QTreeWidget):
         self.parser: Optional[RanobeLibParser] = None
         self.image_handler: Optional[ImageHandler] = None
         self.novel_info: Optional[Dict[str, Any]] = None
+        self.settings_widget: Optional[Any] = None
         
         self._setup_ui()
 
@@ -114,6 +140,14 @@ class ChapterTree(QTreeWidget):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
+        self.novel_info = novel_info
+
+    def set_settings_widget(self, settings_widget: Any) -> None:
+        """Устанавливает ссылку на виджет настроек."""
+        self.settings_widget = settings_widget
+
+    def set_novel_info(self, novel_info: Optional[Dict[str, Any]]) -> None:
+        """Устанавливает информацию о текущей новелле."""
         self.novel_info = novel_info
 
     def set_team_colors(self, colors: Dict[str, str]):
@@ -247,6 +281,7 @@ class ChapterTree(QTreeWidget):
                                 ch_item.flags() | Qt.ItemFlag.ItemIsAutoTristate | Qt.ItemFlag.ItemIsUserCheckable
                             )
                             ch_item.setCheckState(0, Qt.CheckState.Checked)
+                            ch_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
 
                             for trans_info in translations:
                                 branch_id = trans_info["id"]
@@ -490,15 +525,102 @@ class ChapterTree(QTreeWidget):
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int):
         """Обработка двойного клика по элементу"""
-        if not self.api or not self.parser or not self.image_handler or not self.novel_info:
-            return
-        
+        self._open_preview(item)
+
+    def _get_leaf_items(self, items: Sequence[QTreeWidgetItem]) -> List[QTreeWidgetItem]:
+        """Рекурсивно собирает уникальные листовые элементы (переводы) из переданных узлов."""
+        leaves: List[QTreeWidgetItem] = []
+        seen_keys: Set[Tuple[str, str, str]] = set()
+
+        def collect(it: QTreeWidgetItem):
+            if it.childCount() == 0:
+                key = self._get_leaf_key(it)
+                if key is not None and key not in seen_keys:
+                    seen_keys.add(key)
+                    leaves.append(it)
+            else:
+                for i in range(it.childCount()):
+                    child = it.child(i)
+                    if child is not None:
+                        collect(child)
+
+        for item in items:
+            if item is not None:
+                collect(item)
+        return leaves
+
+    def _get_leaf_key(self, leaf: QTreeWidgetItem) -> Optional[Tuple[str, str, str]]:
+        """Возвращает ключ кэша (branch_id, volume, number) для листового элемента."""
+        ch_data = leaf.data(0, Qt.ItemDataRole.UserRole)
+        b_id = leaf.data(1, Qt.ItemDataRole.UserRole)
+        if ch_data is None or b_id is None:
+            return None
+        return (
+            str(b_id),
+            str(ch_data.get("volume", "0")),
+            str(ch_data.get("number", "0")),
+        )
+
+    def _get_chapter_title(self, chapter_data: Optional[Dict[str, Any]]) -> str:
+        """Формирует название главы для отображения и буфера обмена."""
+        if not chapter_data:
+            return ""
+        ch_name = str(chapter_data.get("name", "") or "").strip()
+        ch_number = str(chapter_data.get("number", "?"))
+        return f"Глава {ch_number} - {ch_name}" if ch_name else f"Глава {ch_number}"
+
+    def _get_chapter_url(self, item: QTreeWidgetItem) -> Optional[str]:
+        """Формирует ссылку на главу на сайте ranobelib.me."""
+        if not self.novel_info:
+            return None
         chapter_data = item.data(0, Qt.ItemDataRole.UserRole)
         branch_id = item.data(1, Qt.ItemDataRole.UserRole)
-        
+        if not chapter_data:
+            return None
+
+        slug = (
+            self.novel_info.get("slug_url")
+            or (
+                f"{self.novel_info.get('id')}--{self.novel_info.get('slug')}"
+                if self.novel_info.get("id") and self.novel_info.get("slug")
+                else (self.novel_info.get("slug") or str(self.novel_info.get("id", "")))
+            )
+        )
+        if not slug:
+            return None
+
+        site_url = self.api.site_url if self.api and getattr(self.api, "site_url", None) else "https://ranobelib.me"
+        site_url = site_url.rstrip("/")
+        vol = chapter_data.get("volume", "0")
+        num = chapter_data.get("number", "0")
+        url = f"{site_url}/ru/{slug}/read/v{vol}/c{num}"
+        if branch_id is not None and str(branch_id) not in ("0", "default", ""):
+            url += f"?bid={branch_id}"
+        return url
+
+    def _copy_to_clipboard(self, text: str) -> None:
+        """Копирует текст в системный буфер обмена."""
+        if text:
+            clipboard = QApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(text)
+
+    def _open_url(self, url: str) -> None:
+        """Открывает URL в браузере по умолчанию."""
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def _open_preview(self, item: QTreeWidgetItem) -> None:
+        """Открывает диалог предпросмотра главы."""
+        if not self.api or not self.parser or not self.image_handler or not self.novel_info:
+            return
+
+        chapter_data = item.data(0, Qt.ItemDataRole.UserRole)
+        branch_id = item.data(1, Qt.ItemDataRole.UserRole)
+
         if not chapter_data or branch_id is None:
             return
-        
+
         try:
             preview_dialog = PreviewDialog(
                 novel_info=self.novel_info,
@@ -508,35 +630,342 @@ class ChapterTree(QTreeWidget):
                 parser=self.parser,
                 image_handler=self.image_handler,
                 cache=self.cache,
-                parent=self.window()
+                parent=self.window(),
             )
-            
-            def on_chapter_cached(n_id, b_id, vol, num):
-                if str(b_id) == str(branch_id) and str(vol) == str(chapter_data.get("volume", "0")) and str(num) == str(chapter_data.get("number", "0")):
-                    item.setIcon(0, self.cache_icon)
-                    item.setToolTip(0, "Сохранено в кэш")
-                    self._cached_chapters.add((str(b_id), str(vol), str(num)))
-                    
-            preview_dialog.chapter_cached.connect(on_chapter_cached)
+
+            preview_dialog.chapter_cached.connect(lambda *_: self.refresh_cached_chapters())
             preview_dialog.show()
         except Exception as e:
-            print(f"Ошибка при открытии предпросмотра: {e}")
+            logger.error("Ошибка при открытии предпросмотра: %s", e, exc_info=True)
 
-    def _show_context_menu(self, position):
-        """Показывает контекстное меню для дерева глав."""
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint)
-        
-        expand_action = menu.addAction("Развернуть все")
-        collapse_action = menu.addAction("Свернуть все")
+    def _is_cache_enabled(self) -> bool:
+        """Проверяет, включена ли опция использования локального кэша."""
+        if self.settings_widget is not None and hasattr(self.settings_widget, "option_checkboxes"):
+            chk = self.settings_widget.option_checkboxes.get("cache_chapters")
+            if chk is not None:
+                return chk.isChecked()
+        return bool(settings.get("cache_chapters"))
 
-        viewport = self.viewport()
-        global_pos = (
-            viewport.mapToGlobal(position) if viewport is not None else self.mapToGlobal(position)
+    def _enable_cache_setting(self) -> None:
+        """Включает опцию использования локального кэша в настройках и UI."""
+        if self.settings_widget is not None and hasattr(self.settings_widget, "option_checkboxes"):
+            chk = self.settings_widget.option_checkboxes.get("cache_chapters")
+            if chk is not None:
+                chk.setChecked(True)
+                return
+        settings.update("cache_chapters", True)
+        settings.save()
+
+    def _get_save_directory(self) -> str:
+        """Возвращает каталог сохранения."""
+        if self.settings_widget is not None and hasattr(self.settings_widget, "get_save_directory"):
+            return self.settings_widget.get_save_directory()
+        return str(settings.get("save_directory") or "downloads")
+
+    def _get_download_options(self) -> Dict[str, bool]:
+        """Возвращает словарь опций для DownloadDialog."""
+        if self.settings_widget is not None and hasattr(self.settings_widget, "get_options"):
+            opts = dict(self.settings_widget.get_options())
+        else:
+            opts = {
+                "cache_chapters": True,
+                "download_cover": bool(settings.get("download_cover")),
+                "download_images": bool(settings.get("download_images")),
+                "compress_images": bool(settings.get("compress_images")),
+                "add_translator": bool(settings.get("add_translator")),
+                "group_by_volumes": bool(settings.get("group_by_volumes")),
+            }
+        opts["cache_chapters"] = True
+        return opts
+
+    def _save_leaves_to_cache(self, leaves: Sequence[QTreeWidgetItem]) -> None:
+        """Сохраняет переданные листовые главы в кэш через DownloadDialog."""
+        if not leaves or not self.novel_info or not self.api:
+            return
+
+        if not self._is_cache_enabled():
+            confirmed = ask_confirmation(
+                self.window(),
+                "Использовать локальный кэш",
+                "Опция «Использовать локальный кэш» отключена. Включить её для сохранения в кэш?",
+                default_no=True,
+            )
+            if not confirmed:
+                return
+            self._enable_cache_setting()
+
+        save_chapters_payload: List[Dict[str, Any]] = []
+        for leaf in leaves:
+            ch_data = leaf.data(0, Qt.ItemDataRole.UserRole)
+            b_id = leaf.data(1, Qt.ItemDataRole.UserRole)
+            if ch_data and b_id is not None:
+                save_chapters_payload.append({
+                    "chapter": ch_data,
+                    "branch_ids": [str(b_id)],
+                })
+
+        if not save_chapters_payload:
+            return
+
+        save_dir = self._get_save_directory()
+        options = self._get_download_options()
+
+        dialog = DownloadDialog(
+            novel_info=self.novel_info,
+            selected_chapters=save_chapters_payload,
+            selected_formats=[],
+            api=self.api,
+            parser=self.parser,
+            image_handler=self.image_handler,
+            save_dir=save_dir,
+            options=options,
+            cache=self.cache,
+            all_chapters=self.chapters_data,
+            parent=self.window(),
         )
-        action = menu.exec(global_pos)
-        if action == expand_action:
-            self.expandAll()
-        elif action == collapse_action:
-            self.collapseAll() 
+        dialog.exec()
+        self.refresh_cached_chapters()
+
+    def _delete_leaves_from_cache(
+        self, leaves: Sequence[QTreeWidgetItem], action_title: str
+    ) -> None:
+        """Удаляет указанные главы из кэша после подтверждения пользователем."""
+        if not leaves or not self.novel_info:
+            return
+
+        novel_id = str(self.novel_info.get("id", ""))
+        if not novel_id:
+            return
+
+        count = len(leaves)
+        if count == 1:
+            ch_data = leaves[0].data(0, Qt.ItemDataRole.UserRole)
+            ch_title = self._get_chapter_title(ch_data) if ch_data else leaves[0].text(0)
+            message = f"Удалить из кэша «{ch_title}»?"
+        else:
+            chapters_word = _pluralize_chapters_deletion(count)
+            message = f"Удалить из кэша {chapters_word}?"
+
+        if not ask_confirmation(self.window(), action_title, message, default_no=True):
+            return
+
+        keys_to_delete: List[Tuple[str, str, str]] = []
+        for leaf in leaves:
+            key = self._get_leaf_key(leaf)
+            if key:
+                keys_to_delete.append(key)
+
+        self.cache.delete_chapters(novel_id, keys_to_delete)
+
+        self.refresh_cached_chapters()
+
+    def _set_leaves_checked(
+        self, leaves: Sequence[QTreeWidgetItem], state: Qt.CheckState
+    ) -> None:
+        """Устанавливает состояние выбора для списка листовых элементов."""
+        with QSignalBlocker(self):
+            for leaf in leaves:
+                leaf.setCheckState(0, state)
+                ch_data = leaf.data(0, Qt.ItemDataRole.UserRole)
+                b_id = leaf.data(1, Qt.ItemDataRole.UserRole)
+                if ch_data and b_id is not None:
+                    key = (
+                        str(ch_data.get("volume", "0")),
+                        str(ch_data.get("number", "0")),
+                        str(b_id),
+                    )
+                    self.chapters_state[key] = state
+        self._update_stats()
+
+    def _create_context_menu(self, position: QPoint) -> QMenu:
+        """Создает и настраивает контекстное меню в зависимости от выбранного элемента."""
+        menu = QMenu(self)
+
+        item = self.itemAt(position)
+        selected_items = self.selectedItems()
+
+        if item is not None and len(selected_items) >= 2 and item in selected_items:
+            self._build_multi_selection_menu(menu, selected_items)
+        elif item is not None:
+            if item.parent() is None:
+                self._build_volume_menu(menu, item)
+            elif item.childCount() > 0:
+                self._build_multi_translation_chapter_menu(menu, item)
+            else:
+                self._build_single_chapter_menu(menu, item)
+        else:
+            self._build_empty_space_menu(menu)
+
+        return menu
+
+    def _build_empty_space_menu(self, menu: QMenu) -> None:
+        """Строит контекстное меню для свободного пространства."""
+        menu.addAction("Развернуть все", self.expandAll)
+        menu.addAction("Свернуть все", self.collapseAll)
+
+    def _build_volume_menu(self, menu: QMenu, item: QTreeWidgetItem) -> None:
+        """Строит контекстное меню при клике на том."""
+        can_cache = bool(self.novel_info and self.novel_info.get("id") and self.api)
+        can_delete = bool(self.novel_info and self.novel_info.get("id"))
+
+        leaves = self._get_leaf_items([item])
+        uncached = [l for l in leaves if self._get_leaf_key(l) not in self._cached_chapters]
+        cached = [l for l in leaves if self._get_leaf_key(l) in self._cached_chapters]
+
+        has_cache_actions = False
+        if uncached and can_cache:
+            menu.addAction("Сохранить том в кэш", lambda: self._save_leaves_to_cache(uncached))
+            has_cache_actions = True
+        if cached and can_delete:
+            menu.addAction("Очистить кэш тома", lambda: self._delete_leaves_from_cache(cached, "Очистить кэш тома"))
+            has_cache_actions = True
+
+        if has_cache_actions:
+            menu.addSeparator()
+
+        menu.addAction("Развернуть все", self.expandAll)
+        menu.addAction("Свернуть все", self.collapseAll)
+
+    def _build_multi_translation_chapter_menu(self, menu: QMenu, item: QTreeWidgetItem) -> None:
+        """Строит контекстное меню для узла главы с несколькими переводами."""
+        can_cache = bool(self.novel_info and self.novel_info.get("id") and self.api)
+        can_delete = bool(self.novel_info and self.novel_info.get("id"))
+
+        leaves = self._get_leaf_items([item])
+        uncached = [l for l in leaves if self._get_leaf_key(l) not in self._cached_chapters]
+        cached = [l for l in leaves if self._get_leaf_key(l) in self._cached_chapters]
+
+        has_cache_actions = False
+        if uncached and can_cache:
+            menu.addAction(f"Сохранить в кэш ({len(uncached)})", lambda: self._save_leaves_to_cache(uncached))
+            has_cache_actions = True
+        if cached and can_delete:
+            menu.addAction(f"Удалить из кэша ({len(cached)})", lambda: self._delete_leaves_from_cache(cached, "Удалить переводы главы"))
+            has_cache_actions = True
+
+        if has_cache_actions:
+            menu.addSeparator()
+
+        copy_menu = menu.addMenu("Копировать")
+        first_child_data = leaves[0].data(0, Qt.ItemDataRole.UserRole) if leaves else item.data(0, Qt.ItemDataRole.UserRole)
+        ch_title = self._get_chapter_title(first_child_data) if first_child_data else item.text(0)
+        copy_menu.addAction("Название главы", lambda: self._copy_to_clipboard(ch_title))
+
+        menu.addSeparator()
+        menu.addAction("Развернуть все", self.expandAll)
+        menu.addAction("Свернуть все", self.collapseAll)
+
+    def _build_single_chapter_menu(self, menu: QMenu, item: QTreeWidgetItem) -> None:
+        """Строит контекстное меню для одиночной главы или перевода."""
+        can_cache = bool(self.novel_info and self.novel_info.get("id") and self.api)
+        can_delete = bool(self.novel_info and self.novel_info.get("id"))
+
+        ch_data = item.data(0, Qt.ItemDataRole.UserRole)
+        b_id = item.data(1, Qt.ItemDataRole.UserRole)
+        key = self._get_leaf_key(item)
+        is_cached = key in self._cached_chapters if key else False
+
+        ch_title = self._get_chapter_title(ch_data) if ch_data else item.text(0)
+        chapter_url = self._get_chapter_url(item)
+
+        has_preview = bool(self.api and self.parser and self.image_handler and self.novel_info and ch_data and b_id is not None)
+        if has_preview:
+            menu.addAction("Читать / Предпросмотр", lambda: self._open_preview(item))
+
+        if chapter_url:
+            menu.addAction("Открыть главу на сайте", lambda: self._open_url(chapter_url))
+
+        if has_preview or chapter_url:
+            menu.addSeparator()
+
+        has_cache_action = False
+        if not is_cached:
+            if can_cache:
+                menu.addAction("Сохранить в кэш", lambda: self._save_leaves_to_cache([item]))
+                has_cache_action = True
+        else:
+            if can_delete:
+                menu.addAction("Удалить из кэша", lambda: self._delete_leaves_from_cache([item], "Удалить главу"))
+                has_cache_action = True
+
+        if has_cache_action:
+            menu.addSeparator()
+
+        copy_menu = menu.addMenu("Копировать")
+        copy_menu.addAction("Название главы", lambda: self._copy_to_clipboard(ch_title))
+        if chapter_url:
+            copy_menu.addAction("Ссылку на главу", lambda: self._copy_to_clipboard(chapter_url))
+
+        menu.addSeparator()
+        menu.addAction("Развернуть все", self.expandAll)
+        menu.addAction("Свернуть все", self.collapseAll)
+
+    def _build_multi_selection_menu(self, menu: QMenu, selected_items: Sequence[QTreeWidgetItem]) -> None:
+        """Строит контекстное меню при множественном выделении строк."""
+        can_cache = bool(self.novel_info and self.novel_info.get("id") and self.api)
+        can_delete = bool(self.novel_info and self.novel_info.get("id"))
+
+        leaves = self._get_leaf_items(selected_items)
+        if not leaves:
+            self._build_empty_space_menu(menu)
+            return
+
+        has_unchecked = any(leaf.checkState(0) != Qt.CheckState.Checked for leaf in leaves)
+        has_checked = any(leaf.checkState(0) == Qt.CheckState.Checked for leaf in leaves)
+
+        has_check_actions = False
+        if has_unchecked:
+            menu.addAction("Отметить выделенные", lambda: self._set_leaves_checked(leaves, Qt.CheckState.Checked))
+            has_check_actions = True
+        if has_checked:
+            menu.addAction("Снять отметку с выделенных", lambda: self._set_leaves_checked(leaves, Qt.CheckState.Unchecked))
+            has_check_actions = True
+
+        if has_check_actions:
+            menu.addSeparator()
+
+        uncached = [l for l in leaves if self._get_leaf_key(l) not in self._cached_chapters]
+        cached = [l for l in leaves if self._get_leaf_key(l) in self._cached_chapters]
+
+        has_cache_actions = False
+        if uncached and can_cache:
+            menu.addAction("Сохранить выделенные в кэш", lambda: self._save_leaves_to_cache(uncached))
+            has_cache_actions = True
+        if cached and can_delete:
+            menu.addAction("Удалить выделенные из кэша", lambda: self._delete_leaves_from_cache(cached, "Удалить выделенные главы"))
+            has_cache_actions = True
+
+        if has_cache_actions:
+            menu.addSeparator()
+
+        menu.addAction("Развернуть все", self.expandAll)
+        menu.addAction("Свернуть все", self.collapseAll)
+
+    def _adjust_selection_for_context_menu(self, position: QPoint) -> None:
+        """Нормализует выделение элементов перед показом контекстного меню."""
+        item = self.itemAt(position)
+        selected_items = self.selectedItems()
+
+        if item is not None and len(selected_items) >= 2 and item in selected_items:
+            pass
+        elif item is not None:
+            self.clearSelection()
+            item.setSelected(True)
+            self.setCurrentItem(item)
+        else:
+            self.clearSelection()
+
+    def _show_context_menu(self, position: QPoint):
+        """Показывает контекстное меню для дерева глав."""
+        self._adjust_selection_for_context_menu(position)
+
+        menu = self._create_context_menu(position)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        try:
+            viewport = self.viewport()
+            global_pos = (
+                viewport.mapToGlobal(position) if viewport is not None else self.mapToGlobal(position)
+            )
+            menu.exec(global_pos)
+        finally:
+            menu.deleteLater()

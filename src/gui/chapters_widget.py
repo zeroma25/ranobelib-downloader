@@ -96,7 +96,7 @@ class ChaptersWidget(QWidget):
         header_layout = QHBoxLayout()
 
         self.chapters_label = QLabel(
-            '<b>Главы</b> <span style="font-weight:normal;">(Отображено: 0 | Выбрано: 0)</span>'
+            '<b>Главы</b> <span style="font-weight:normal;">(Отображено: 0 | Отмечено: 0)</span>'
         )
         font = self.chapters_label.font()
         font.setBold(False)
@@ -106,7 +106,7 @@ class ChaptersWidget(QWidget):
 
         self.select_all_button = create_icon_button(
             get_svg_icon(SVG_SELECT_ALL),
-            "Выбрать все главы",
+            "Отметить все главы",
             size=16,
             object_name="selectAllButton",
         )
@@ -114,7 +114,7 @@ class ChaptersWidget(QWidget):
 
         self.select_default_button = create_icon_button(
             get_svg_icon(SVG_SELECT_DEFAULT),
-            "Выбрать главы по умолчанию",
+            "Отметить главы по умолчанию",
             size=16,
             object_name="selectDefaultButton",
         )
@@ -122,7 +122,7 @@ class ChaptersWidget(QWidget):
 
         self.deselect_all_button = create_icon_button(
             get_svg_icon(SVG_DESELECT_ALL),
-            "Снять выбор со всех глав",
+            "Снять отметку со всех глав",
             size=16,
             object_name="deselectAllButton",
         )
@@ -138,6 +138,7 @@ class ChaptersWidget(QWidget):
         settings_layout.setContentsMargins(5, 5, 5, 5)
 
         self.settings_widget = SettingsWidget(self.cache)
+        self.chapters_tree.set_settings_widget(self.settings_widget)
         settings_layout.addWidget(self.settings_widget)
 
         self.splitter.addWidget(chapters_widget)
@@ -172,6 +173,7 @@ class ChaptersWidget(QWidget):
         self.chapters_state = {}
         self.branch_priority = {}
         self.chapters_tree.clear_chapters_data()
+        self.chapters_tree.set_novel_info(None)
         self.filter_widget.clear()
         self._update_stats_label(0, 0)
 
@@ -205,6 +207,7 @@ class ChaptersWidget(QWidget):
         self.chapters_state.clear()
         self._indexed_volumes.clear()
         self.chapters_tree.clear_chapters_data()
+        self.chapters_tree.set_novel_info(novel_info)
         
         novel_id = str(novel_info.get("id", ""))
         novel_name = get_novel_display_name(novel_info, fallback_id=novel_id)
@@ -343,7 +346,7 @@ class ChaptersWidget(QWidget):
     def _update_stats_label(self, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""
         self.chapters_label.setText(
-            f'<b>Главы</b> <span style="font-weight:normal;">(Отображено: {total_translations} | Выбрано: {selected_translations})</span>'
+            f'<b>Главы</b> <span style="font-weight:normal;">(Отображено: {total_translations} | Отмечено: {selected_translations})</span>'
         )
 
         is_visible = total_translations > 0
