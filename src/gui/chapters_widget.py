@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
 
 from ..branches import (
     branch_sort_key,
+    compute_natural_branch_order,
     extract_branch_id,
     extract_team_names,
     get_formatted_branches_with_teams,
@@ -21,6 +22,8 @@ from .filter_widget import TranslationFilterWidget
 from .resources import SVG_DESELECT_ALL, SVG_SELECT_ALL, SVG_SELECT_DEFAULT, get_svg_icon
 from .settings_widget import SettingsWidget
 from .widgets import create_icon_button
+
+BRANCH_PRIORITY_FALLBACK = 999_999
 
 
 @dataclass
@@ -157,11 +160,12 @@ class ChaptersWidget(QWidget):
         self.select_all_button.clicked.connect(
             lambda: self.chapters_tree.set_check_state_for_all_items(Qt.CheckState.Checked)
         )
-        self.select_default_button.clicked.connect(self.chapters_tree.select_default_chapters)
+        self.select_default_button.clicked.connect(self._select_default_chapters)
         self.deselect_all_button.clicked.connect(
             lambda: self.chapters_tree.set_check_state_for_all_items(Qt.CheckState.Unchecked)
         )
         self.filter_widget.filters_changed.connect(self._on_filters_changed)
+        self.filter_widget.branch_order_changed.connect(self._on_branch_order_changed)
         self.settings_widget.cache_cleared.connect(self.refresh_cached_chapters)
         self.chapters_tree.stats_changed.connect(self._update_stats_label)
         self._apply_tab_order()
@@ -226,14 +230,10 @@ class ChaptersWidget(QWidget):
 
         self.chapters_tree.set_cached_chapters(cached_chapters)
         self.branches = get_formatted_branches_with_teams(novel_info, chapters_data)
+        initial_order = compute_natural_branch_order(chapters_data, self.branches)
 
-        sorted_branches = sorted(self.branches.items(), key=lambda item: branch_sort_key(item[0]))
-
-        branch_team_groups_ordered = {bid: [] for bid, _ in sorted_branches}
-        seen_global_keys = set()
-        seen_per_branch = {bid: set() for bid, _ in sorted_branches}
-
-        self.branch_priority = {}
+        branch_team_groups_ordered = {bid: [] for bid in self.branches}
+        seen_per_branch = {bid: set() for bid in self.branches}
 
         for chapter in self.chapters_data or []:
             for branch in chapter.get("branches", []) or []:
@@ -244,19 +244,21 @@ class ChaptersWidget(QWidget):
                 display_group = extract_team_names(branch)
                 key_group = tuple(sorted(display_group))
 
-                if key_group not in seen_global_keys:
-                    seen_global_keys.add(key_group)
-
-                if key_group not in seen_per_branch[branch_id]:
+                if key_group not in seen_per_branch.get(branch_id, set()):
+                    if branch_id not in branch_team_groups_ordered:
+                        branch_team_groups_ordered[branch_id] = []
+                        seen_per_branch[branch_id] = set()
                     branch_team_groups_ordered[branch_id].append(display_group)
                     seen_per_branch[branch_id].add(key_group)
 
-                if branch_id not in self.branch_priority:
-                    self.branch_priority[branch_id] = len(self.branch_priority)
-
-        self.filter_widget.update_filters(self.branches, branch_team_groups_ordered)
+        self.filter_widget.update_filters(
+            self.branches, branch_team_groups_ordered, branch_order=initial_order
+        )
         self.team_colors = self.filter_widget.get_team_colors()
         self.chapters_tree.set_team_colors(self.team_colors)
+
+        current_order = self.filter_widget.get_branch_order() or initial_order
+        self.branch_priority = {str(bid): idx for idx, bid in enumerate(current_order)}
 
         if hasattr(self.chapters_tree, 'set_api_components') and hasattr(self, '_api_components'):
             self.chapters_tree.set_api_components(
@@ -278,7 +280,7 @@ class ChaptersWidget(QWidget):
                 current_group_tuple = tuple(sorted(display_group))
                 teams = list(display_group)
 
-                priority = self.branch_priority.get(str(branch_id), 999999)
+                priority = self.branch_priority.get(str(branch_id), BRANCH_PRIORITY_FALLBACK)
                 key = (vol_str, num_str, str(branch_id))
 
                 precomputed_translations.append(
@@ -291,7 +293,9 @@ class ChaptersWidget(QWidget):
                     )
                 )
 
-            precomputed_translations.sort(key=lambda t: t.priority)
+            precomputed_translations.sort(
+                key=lambda t: (t.priority, branch_sort_key(t.branch_id))
+            )
 
             if vol_str not in self._indexed_volumes:
                 self._indexed_volumes[vol_str] = []
@@ -307,9 +311,27 @@ class ChaptersWidget(QWidget):
 
         self.chapters_tree.set_chapters_data(self.chapters_data)
         self._update_chapters_tree()
-        self.chapters_tree.select_default_chapters()
+        self.chapters_tree.select_default_chapters(branch_priority_order=current_order)
         self._apply_tab_order()
         self.chapters_tree.verticalScrollBar().setValue(0)
+
+    def _select_default_chapters(self):
+        """Отмечает главы по умолчанию с учетом актуального порядка чипов."""
+        order = self.filter_widget.get_branch_order()
+        self.chapters_tree.select_default_chapters(branch_priority_order=order)
+
+    def _on_branch_order_changed(self, new_order: List[str]):
+        """Обработчик изменения порядка чипов веток перевода."""
+        self.branch_priority = {str(bid): idx for idx, bid in enumerate(new_order)}
+
+        for ch_list in self._indexed_volumes.values():
+            for ch in ch_list:
+                for t in ch.translations:
+                    t.priority = self.branch_priority.get(str(t.branch_id), BRANCH_PRIORITY_FALLBACK)
+                ch.translations.sort(key=lambda t: (t.priority, branch_sort_key(t.branch_id)))
+
+        self._filter_timer.start(25)
+        QTimer.singleShot(0, self._apply_tab_order)
 
     def _update_chapters_tree(self):
         """Обновление дерева глав с учетом текущих фильтров"""

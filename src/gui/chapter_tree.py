@@ -62,6 +62,7 @@ class ChapterTree(QTreeWidget):
         self._cached_chapters: Set[Tuple[str, str, str]] = set()
         self._cache_loaded: bool = False
         self._expanded_state: Dict[Tuple[str, ...], bool] = {}
+        self._last_branch_priority_order: List[str] = []
         self._stats_update_timer = QTimer(self)
         self._stats_update_timer.setSingleShot(True)
         self._stats_update_timer.timeout.connect(self._update_stats)
@@ -86,6 +87,7 @@ class ChapterTree(QTreeWidget):
         self._cached_chapters.clear()
         self._cache_loaded = False
         self._expanded_state.clear()
+        self._last_branch_priority_order.clear()
 
     def _capture_expanded_state(self) -> None:
         """Сохраняет состояние раскрытия томов и глав перед перестройкой."""
@@ -409,8 +411,15 @@ class ChapterTree(QTreeWidget):
 
         self._update_stats()
 
-    def select_default_chapters(self):
-        """Выбирает по одному переводу для каждой главы по умолчанию."""
+    def select_default_chapters(
+        self, branch_priority_order: Optional[Sequence[str]] = None
+    ):
+        """Выбирает по одному переводу для каждой главы по умолчанию с учетом порядка приоритета веток."""
+        if branch_priority_order is not None:
+            self._last_branch_priority_order = list(branch_priority_order)
+        else:
+            branch_priority_order = self._last_branch_priority_order
+
         allowed_branch_ids: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
         leaf_items: List[Tuple[Tuple[str, str, str], QTreeWidgetItem]] = []
         fallback_chapters_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -446,7 +455,9 @@ class ChapterTree(QTreeWidget):
         )
 
         default_chapters = get_default_branch_chapters(
-            source_chapters, allowed_branch_ids=allowed_branch_ids
+            source_chapters,
+            allowed_branch_ids=allowed_branch_ids,
+            branch_priority_order=branch_priority_order,
         )
 
         canonical_selected_keys = set()

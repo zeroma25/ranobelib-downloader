@@ -6,8 +6,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QDrag, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branches import branch_sort_key
+from .resources import SVG_RESET_ORDER, get_svg_icon
 from .utils import repolish, set_widget_property
 from .widgets import create_horizontal_separator
 
@@ -54,6 +55,7 @@ FILTER_BAR_HEIGHT = 34
 SCROLL_STEP = 160
 POPUP_DEBOUNCE_DELAY = 0.25
 POPUP_MIN_WIDTH = 160
+MIME_BRANCH_CHIP = "application/x-branch-chip-id"
 
 
 @dataclass
@@ -427,6 +429,9 @@ class BranchChipWidget(QFrame):
         self.none_btn: Optional[QuickMenuButton] = None
         self._last_popup_close_time = 0.0
         self._is_checked: bool = True
+        self._drag_start_pos: Optional[QPoint] = None
+        self._press_modifiers = Qt.KeyboardModifier.NoModifier
+        self._is_dragging: bool = False
 
         self._is_single_matching_team = False
         self._single_team_color = ""
@@ -469,7 +474,11 @@ class BranchChipWidget(QFrame):
         self.setAccessibleDescription("Включена" if self._is_checked else "Выключена")
 
         chapter_count = self.branch_info.get("chapter_count", 0)
-        team_names = self.branch_info.get("team_names", [])
+        if self.team_groups:
+            team_names = list(dict.fromkeys(t for group in self.team_groups for t in group if t))
+        else:
+            team_names = self.branch_info.get("team_names", [])
+
         tooltip_lines = [f"Ветка: {branch_name}"]
         if team_names:
             tooltip_lines.append(f"Переводчики: {', '.join(team_names)}")
@@ -546,6 +555,17 @@ class BranchChipWidget(QFrame):
                 self.setCursor(Qt.CursorShape.ArrowCursor)
             else:
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        if (
+            event.buttons() & Qt.MouseButton.LeftButton
+            and self._drag_start_pos is not None
+            and not self._is_dragging
+        ):
+            threshold = QApplication.startDragDistance()
+            if (event.pos() - self._drag_start_pos).manhattanLength() >= threshold:
+                self._start_drag()
+                return
+
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
@@ -583,17 +603,94 @@ class BranchChipWidget(QFrame):
                 event.accept()
                 return
 
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self.solo_requested.emit(self.branch_id)
-                event.accept()
-                return
-
-            self.setChecked(not self.isChecked())
+            self._drag_start_pos = event.pos()
+            self._press_modifiers = event.modifiers()
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            was_pressed = self._drag_start_pos is not None
+            self._drag_start_pos = None
+            press_modifiers = self._press_modifiers
+            self._press_modifiers = Qt.KeyboardModifier.NoModifier
+            if was_pressed and not self._is_dragging:
+                if self.rect().isEmpty() or self.rect().contains(event.pos()):
+                    if press_modifiers & Qt.KeyboardModifier.ControlModifier:
+                        self.solo_requested.emit(self.branch_id)
+                    else:
+                        self.setChecked(not self.isChecked())
+                    event.accept()
+                    return
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _start_drag(self):
+        self._is_dragging = True
+        set_widget_property(self, "dragging", True)
+        repolish(self)
+
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(MIME_BRANCH_CHIP, self.branch_id.encode("utf-8"))
+        drag.setMimeData(mime)
+
+        pixmap = self.grab()
+        transparent_pixmap = QPixmap(pixmap.size())
+        transparent_pixmap.setDevicePixelRatio(pixmap.devicePixelRatio())
+        transparent_pixmap.fill(Qt.GlobalColor.transparent)
+        p = QPainter(transparent_pixmap)
+        p.setOpacity(0.7)
+        p.drawPixmap(0, 0, pixmap)
+        p.end()
+
+        drag.setPixmap(transparent_pixmap)
+        hotspot = (
+            self._drag_start_pos
+            if self._drag_start_pos is not None
+            else self.rect().center()
+        )
+        drag.setHotSpot(hotspot)
+
+        try:
+            drag.exec(
+                Qt.DropAction.MoveAction | Qt.DropAction.CopyAction,
+                Qt.DropAction.MoveAction,
+            )
+        finally:
+            self._is_dragging = False
+            self._drag_start_pos = None
+            self._press_modifiers = Qt.KeyboardModifier.NoModifier
+            set_widget_property(self, "dragging", False)
+            repolish(self)
+
+    def _get_filter_widget(self) -> Optional["TranslationFilterWidget"]:
+        p = self.parent()
+        if isinstance(p, ChipsContainerWidget):
+            return p.filter_widget
+        while p:
+            if isinstance(p, TranslationFilterWidget):
+                return p
+            p = p.parent()
+        return None
+
     def keyPressEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if event.key() == Qt.Key.Key_Left:
+                filter_widget = self._get_filter_widget()
+                if filter_widget and filter_widget.move_chip_relative(self.branch_id, -1):
+                    self.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                    event.accept()
+                    return
+            elif event.key() == Qt.Key.Key_Right:
+                filter_widget = self._get_filter_widget()
+                if filter_widget and filter_widget.move_chip_relative(self.branch_id, 1):
+                    self.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                    event.accept()
+                    return
+
         if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.setChecked(not self.isChecked())
             event.accept()
@@ -776,10 +873,161 @@ class BranchChipWidget(QFrame):
         repolish(self.menu_button)
 
 
+class ChipsContainerWidget(QWidget):
+    """Контейнер для чипов веток с поддержкой Drag-and-Drop перетаскивания и индикатора вставки."""
+
+    def __init__(self, filter_widget: "TranslationFilterWidget", parent=None):
+        super().__init__(parent)
+        self.filter_widget = filter_widget
+        self.setAcceptDrops(True)
+        self._drop_indicator_x: Optional[int] = None
+        self._drag_global_pos: Optional[QPoint] = None
+        self._autoscroll_timer = QTimer(self)
+        self._autoscroll_timer.setInterval(25)
+        self._autoscroll_timer.timeout.connect(self._on_autoscroll_timeout)
+        self._autoscroll_delta: int = 0
+
+    def _get_drag_source(self, event) -> Optional[BranchChipWidget]:
+        """Проверяет источник перетаскивания и корректность MIME-типа."""
+        source = event.source()
+        if (
+            isinstance(source, BranchChipWidget)
+            and source.parentWidget() is self
+            and event.mimeData().hasFormat(MIME_BRANCH_CHIP)
+        ):
+            return source
+        return None
+
+    def _stop_autoscroll(self):
+        self._autoscroll_timer.stop()
+        self._autoscroll_delta = 0
+
+    def reset_drag_state(self):
+        """Сбрасывает состояние перетаскивания и останавливает автоскролл."""
+        self._stop_autoscroll()
+        self._drag_global_pos = None
+        self._drop_indicator_x = None
+        self.update()
+
+    def dragEnterEvent(self, event):
+        if self._get_drag_source(event) is not None:
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        source = self._get_drag_source(event)
+        if source is not None:
+            local_pos = event.position().toPoint()
+            self._drag_global_pos = self.mapToGlobal(local_pos)
+            _, self._drop_indicator_x = self._calc_drop_target(local_pos.x())
+
+            scroll_area = self.filter_widget.filter_scroll
+            h_bar = scroll_area.horizontalScrollBar()
+            if h_bar and h_bar.maximum() > 0:
+                vp = scroll_area.viewport()
+                pos_in_vp = vp.mapFromGlobal(self._drag_global_pos)
+                vp_width = vp.width()
+                margin = 30
+                if pos_in_vp.x() < margin:
+                    depth = max(1, margin - pos_in_vp.x())
+                    self._autoscroll_delta = -int(depth * 0.4) - 2
+                    if not self._autoscroll_timer.isActive():
+                        self._autoscroll_timer.start()
+                elif pos_in_vp.x() > vp_width - margin:
+                    depth = max(1, pos_in_vp.x() - (vp_width - margin))
+                    self._autoscroll_delta = int(depth * 0.4) + 2
+                    if not self._autoscroll_timer.isActive():
+                        self._autoscroll_timer.start()
+                else:
+                    self._stop_autoscroll()
+
+            self.update()
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def _on_autoscroll_timeout(self):
+        scroll_area = self.filter_widget.filter_scroll
+        h_bar = scroll_area.horizontalScrollBar()
+        if not h_bar or self._autoscroll_delta == 0:
+            self._stop_autoscroll()
+            return
+        old_val = h_bar.value()
+        new_val = max(0, min(h_bar.maximum(), old_val + self._autoscroll_delta))
+        if new_val == old_val:
+            self._stop_autoscroll()
+            return
+        h_bar.setValue(new_val)
+
+        if self._drag_global_pos is not None:
+            cursor_x = self.mapFromGlobal(self._drag_global_pos).x()
+            _, self._drop_indicator_x = self._calc_drop_target(cursor_x)
+            self.update()
+
+    def dragLeaveEvent(self, event):
+        self.reset_drag_state()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._stop_autoscroll()
+        source = self._get_drag_source(event)
+        if source is None:
+            self.reset_drag_state()
+            event.ignore()
+            return
+
+        try:
+            branch_id = bytes(event.mimeData().data(MIME_BRANCH_CHIP)).decode("utf-8")
+        except UnicodeDecodeError:
+            self.reset_drag_state()
+            event.ignore()
+            return
+
+        if branch_id != source.branch_id:
+            self.reset_drag_state()
+            event.ignore()
+            return
+
+        target_index, _ = self._calc_drop_target(int(event.position().x()))
+        self.reset_drag_state()
+        self.filter_widget.handle_chip_drop(branch_id, target_index)
+        event.acceptProposedAction()
+
+    def _calc_drop_target(self, cursor_x: int) -> Tuple[int, int]:
+        chips = self.filter_widget.get_chips()
+        if not chips:
+            return 0, 0
+
+        for idx, chip in enumerate(chips):
+            geom = chip.geometry()
+            mid_x = geom.x() + geom.width() // 2
+            if cursor_x < mid_x:
+                indicator_x = max(2, geom.x() - 3)
+                return idx, indicator_x
+
+        last_geom = chips[-1].geometry()
+        indicator_x = last_geom.x() + last_geom.width() + 3
+        return len(chips), indicator_x
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._drop_indicator_x is not None:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pen = QPen(QColor("#4da6ff"), 3)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            x = self._drop_indicator_x
+            painter.drawLine(x, 2, x, self.height() - 2)
+            painter.end()
+
+
 class TranslationFilterWidget(QWidget):
     """Виджет для отображения и выбора фильтров веток в виде горизонтальных чипов."""
 
     filters_changed = pyqtSignal()
+    branch_order_changed = pyqtSignal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -787,6 +1035,8 @@ class TranslationFilterWidget(QWidget):
         self.team_colors: Dict[str, str] = {}
         self._all_branch_ids: Set[str] = set()
         self._all_team_groups: Set[Tuple[str, ...]] = set()
+        self._default_branch_order: List[str] = []
+        self._current_branch_order: List[str] = []
         self._setup_ui()
 
     def _setup_ui(self):
@@ -812,9 +1062,9 @@ class TranslationFilterWidget(QWidget):
         self.filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.filter_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        self.chips_container = QWidget()
+        self.chips_container = ChipsContainerWidget(self)
         self.chips_layout = QHBoxLayout(self.chips_container)
-        self.chips_layout.setContentsMargins(0, 0, 0, 0)
+        self.chips_layout.setContentsMargins(4, 0, 4, 0)
         self.chips_layout.setSpacing(6)
         self.chips_layout.addStretch()
 
@@ -830,6 +1080,18 @@ class TranslationFilterWidget(QWidget):
         self.right_btn.setVisible(False)
         self.right_btn.clicked.connect(self._scroll_right)
         main_layout.addWidget(self.right_btn)
+
+        self.reset_btn = QToolButton(self)
+        self.reset_btn.setObjectName("filterResetOrderBtn")
+        self.reset_btn.setIcon(get_svg_icon(SVG_RESET_ORDER))
+        self.reset_btn.setToolTip("Сбросить порядок веток по умолчанию")
+        self.reset_btn.setAccessibleName("Сбросить порядок веток по умолчанию")
+        self.reset_btn.setFixedSize(26, 26)
+        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_btn.setVisible(False)
+        self.reset_btn.setEnabled(False)
+        self.reset_btn.clicked.connect(self.reset_branch_order)
+        main_layout.addWidget(self.reset_btn)
 
         h_bar = self.filter_scroll.horizontalScrollBar()
         if h_bar:
@@ -881,6 +1143,8 @@ class TranslationFilterWidget(QWidget):
 
     def _clear_state(self):
         """Синхронно очищает layout и внутренние ссылки на Qt-виджеты."""
+        if hasattr(self, "chips_container") and self.chips_container:
+            self.chips_container.reset_drag_state()
         for item in self._branch_items.values():
             if item.chip_widget and item.chip_widget.popup:
                 item.chip_widget.popup.close()
@@ -891,6 +1155,11 @@ class TranslationFilterWidget(QWidget):
         self.team_colors = {}
         self._all_branch_ids = set()
         self._all_team_groups = set()
+        self._default_branch_order = []
+        self._current_branch_order = []
+        if hasattr(self, "reset_btn"):
+            self.reset_btn.setVisible(False)
+            self.reset_btn.setEnabled(False)
 
     def clear(self):
         """Очищает фильтры и скрывает панель."""
@@ -901,6 +1170,7 @@ class TranslationFilterWidget(QWidget):
         self,
         branches: Dict[str, Dict[str, Any]],
         team_groups_by_branch: Dict[str, List[Tuple[str, ...]]],
+        branch_order: Optional[List[str]] = None,
     ):
         """Обновление фильтров на основе данных о ветках и командах."""
         self._clear_state()
@@ -947,6 +1217,20 @@ class TranslationFilterWidget(QWidget):
             for team_name in cluster:
                 self.team_colors[team_name] = color
 
+        if branch_order:
+            ordered_keys = [bid for bid in branch_order if bid in branches]
+            remaining = [bid for bid in branches if bid not in ordered_keys]
+            remaining.sort(key=branch_sort_key)
+            effective_order = ordered_keys + remaining
+        else:
+            effective_order = [
+                item[0]
+                for item in sorted(branches.items(), key=lambda item: branch_sort_key(item[0]))
+            ]
+
+        self._default_branch_order = list(effective_order)
+        self._current_branch_order = list(effective_order)
+
         total_teams = sum(len(teams) for teams in team_groups_by_branch.values())
         if len(branches) <= 1 and total_teams <= 1:
             self.setVisible(False)
@@ -954,8 +1238,8 @@ class TranslationFilterWidget(QWidget):
 
         self.setVisible(True)
 
-        sorted_branches = sorted(branches.items(), key=lambda item: branch_sort_key(item[0]))
-        for branch_id, branch_info in sorted_branches:
+        for branch_id in effective_order:
+            branch_info = branches[branch_id]
             teams_in_branch = team_groups_by_branch.get(branch_id, [])
 
             chip = BranchChipWidget(
@@ -978,7 +1262,91 @@ class TranslationFilterWidget(QWidget):
             self.chips_layout.addWidget(chip)
 
         self.chips_layout.addStretch()
+        self._update_reset_button_state()
         self._update_nav_buttons()
+
+    def get_chips(self) -> List[BranchChipWidget]:
+        """Возвращает список чипов в текущем визуальном порядке в layout."""
+        chips = []
+        for i in range(self.chips_layout.count()):
+            item = self.chips_layout.itemAt(i)
+            if item and item.widget() and isinstance(item.widget(), BranchChipWidget):
+                chips.append(item.widget())
+        return chips
+
+    def get_branch_order(self) -> List[str]:
+        """Возвращает текущий список ID веток в порядке следования чипов слева направо."""
+        chips = self.get_chips()
+        if chips:
+            return [c.branch_id for c in chips]
+        return list(self._current_branch_order)
+
+    def reorder_branches(self, new_order: List[str]):
+        """Переставляет чипы в layout в соответствии с новым порядком new_order."""
+        if new_order == self._current_branch_order:
+            return
+
+        self._current_branch_order = list(new_order)
+        self.chips_container.setUpdatesEnabled(False)
+        try:
+            for idx, bid in enumerate(new_order):
+                item = self._branch_items.get(bid)
+                if item and item.chip_widget:
+                    self.chips_layout.removeWidget(item.chip_widget)
+                    self.chips_layout.insertWidget(idx, item.chip_widget)
+        finally:
+            self.chips_container.setUpdatesEnabled(True)
+
+        self._current_branch_order = [c.branch_id for c in self.get_chips()]
+        self._update_reset_button_state()
+        self._update_nav_buttons()
+        self.branch_order_changed.emit(list(self._current_branch_order))
+
+    def move_chip_relative(self, branch_id: str, delta: int) -> bool:
+        """Смещает чип с branch_id на delta позиций (например, -1 влево, +1 вправо)."""
+        chips = self.get_chips()
+        order = [c.branch_id for c in chips]
+        if branch_id not in order:
+            return False
+        curr_idx = order.index(branch_id)
+        new_idx = max(0, min(len(order) - 1, curr_idx + delta))
+        if new_idx == curr_idx:
+            return False
+        order.pop(curr_idx)
+        order.insert(new_idx, branch_id)
+        self.reorder_branches(order)
+        item = self._branch_items.get(branch_id)
+        if item and item.chip_widget:
+            self.filter_scroll.ensureWidgetVisible(item.chip_widget, 20, 0)
+        return True
+
+    def reset_branch_order(self):
+        """Сбрасывает порядок чипов к исходному по умолчанию."""
+        if self._default_branch_order and self._current_branch_order != self._default_branch_order:
+            self.reorder_branches(list(self._default_branch_order))
+
+    def handle_chip_drop(self, branch_id: str, target_index: int):
+        """Обработчик завершения перетаскивания чипа на позицию target_index."""
+        chips = self.get_chips()
+        order = [c.branch_id for c in chips]
+        if branch_id not in order:
+            return
+        old_idx = order.index(branch_id)
+        if target_index > old_idx:
+            target_index -= 1
+        target_index = max(0, min(len(order) - 1, target_index))
+        if target_index == old_idx:
+            return
+        order.pop(old_idx)
+        order.insert(target_index, branch_id)
+        self.reorder_branches(order)
+
+    def _update_reset_button_state(self):
+        if hasattr(self, "reset_btn"):
+            has_multiple = len(self._current_branch_order) > 1
+            self.reset_btn.setVisible(has_multiple)
+            is_modified = self._current_branch_order != self._default_branch_order
+            self.reset_btn.setEnabled(is_modified)
 
     def get_selected_branch_ids(self) -> Set[str]:
         """Возвращает множество выбранных веток перевода."""
@@ -1010,16 +1378,14 @@ class TranslationFilterWidget(QWidget):
         chain: List[QWidget] = []
         if hasattr(self, "left_btn") and self.left_btn.isVisible() and self.left_btn.isEnabled():
             chain.append(self.left_btn)
-        sorted_items = sorted(
-            self._branch_items.values(), key=lambda item: branch_sort_key(item.branch_id)
-        )
-        for item in sorted_items:
-            if item.chip_widget:
-                chain.append(item.chip_widget)
-                if item.chip_widget.menu_button:
-                    chain.append(item.chip_widget.menu_button)
+        for chip in self.get_chips():
+            chain.append(chip)
+            if chip.menu_button:
+                chain.append(chip.menu_button)
         if hasattr(self, "right_btn") and self.right_btn.isVisible() and self.right_btn.isEnabled():
             chain.append(self.right_btn)
+        if hasattr(self, "reset_btn") and self.reset_btn.isVisible() and self.reset_btn.isEnabled():
+            chain.append(self.reset_btn)
         return chain
 
     def _clear_layout(self, layout):

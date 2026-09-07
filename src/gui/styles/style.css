@@ -679,6 +679,23 @@ QFrame#branchChip[empty="true"][menu_open="true"] {
     background-color: #2a2a2a;
 }
 
+QFrame#branchChip[dragging="true"],
+QFrame#branchChip[dragging="true"]:hover,
+QFrame#branchChip[active="true"][dragging="true"]:hover,
+QFrame#branchChip[active="false"][dragging="true"]:hover {
+    border: 1px solid #4da6ff;
+    background-color: #1a2736;
+}
+
+QFrame#branchChip[dragging="true"] QLabel#branchChipTitle {
+    color: #90b6e2;
+}
+
+QFrame#branchChip[dragging="true"] QToolButton#branchChipMenuBtn {
+    border-left-color: #2b4566;
+    color: #729bc7;
+}
+
 QFrame#branchChip[kbd_focus="true"],
 QFrame#branchChip[kbd_focus="true"]:hover,
 QFrame#branchChip[active="true"][kbd_focus="true"]:hover,
@@ -814,4 +831,25 @@ QPushButton#menuQuickBtn:disabled {
     background-color: #262626;
     border-color: #383838;
     color: #555555;
+}
+
+QToolButton#filterResetOrderBtn {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px;
+}
+
+QToolButton#filterResetOrderBtn:hover {
+    background-color: #383838;
+    border-color: #555555;
+}
+
+QToolButton#filterResetOrderBtn:pressed {
+    background-color: #2a2a2a;
+}
+
+QToolButton#filterResetOrderBtn:disabled {
+    background-color: transparent;
+    border-color: transparent;
 }

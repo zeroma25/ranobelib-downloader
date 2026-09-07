@@ -152,7 +152,7 @@ def get_formatted_branches_with_teams(
     formatted_branches = {}
     all_branch_ids = set(base_branches.keys()) | set(chapter_counts.keys())
 
-    for branch_id in all_branch_ids:
+    for branch_id in sorted(all_branch_ids, key=branch_sort_key):
         if chapter_counts.get(branch_id, 0) == 0:
             continue
 
@@ -194,8 +194,9 @@ def get_unique_chapters_count(chapters_data: List[Dict[str, Any]]) -> int:
 def get_default_branch_chapters(
     chapters_data: Sequence[Mapping[str, Any]],
     allowed_branch_ids: Optional[Mapping[Tuple[str, str], Set[str]]] = None,
+    branch_priority_order: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Выбирает набор глав по умолчанию, по одному переводу на главу."""
+    """Выбирает набор глав по умолчанию, по одному переводу на главу с учетом опционального порядка приоритета веток."""
     sorted_chapters_list = sorted(
         chapters_data,
         key=lambda x: (
@@ -232,27 +233,44 @@ def get_default_branch_chapters(
     selected_chapter_keys = set()
     final_list = []
 
-    while len(selected_chapter_keys) < len(unique_chapter_keys):
-        first_unselected_key = None
-        prioritized_branch_id = None
+    if branch_priority_order:
+        ranked = list(dict.fromkeys(str(b) for b in branch_priority_order))
+        known = set(ranked)
+        all_bids = {bid for m in chapter_branch_map.values() for bid in m}
+        ordered_bids = ranked + sorted(all_bids - known, key=branch_sort_key)
 
-        for key in unique_chapter_keys:
-            if key not in selected_chapter_keys:
-                available_branches = chapter_branch_map.get(key, {})
-                if available_branches:
-                    first_unselected_key = key
-                    prioritized_branch_id = next(iter(available_branches))
-                    break
-
-        if not first_unselected_key or not prioritized_branch_id:
-            break
-
-        for key in unique_chapter_keys:
-            if key not in selected_chapter_keys:
-                available_branches = chapter_branch_map.get(key, {})
-                if prioritized_branch_id in available_branches:
-                    final_list.append(available_branches[prioritized_branch_id])
+        for bid in ordered_bids:
+            if len(selected_chapter_keys) == len(unique_chapter_keys):
+                break
+            for key in unique_chapter_keys:
+                if key in selected_chapter_keys:
+                    continue
+                entry = chapter_branch_map.get(key, {}).get(bid)
+                if entry is not None:
+                    final_list.append(entry)
                     selected_chapter_keys.add(key)
+    else:
+        while len(selected_chapter_keys) < len(unique_chapter_keys):
+            first_unselected_key = None
+            prioritized_branch_id = None
+
+            for key in unique_chapter_keys:
+                if key not in selected_chapter_keys:
+                    available_branches = chapter_branch_map.get(key, {})
+                    if available_branches:
+                        first_unselected_key = key
+                        prioritized_branch_id = next(iter(available_branches))
+                        break
+
+            if not first_unselected_key or not prioritized_branch_id:
+                break
+
+            for key in unique_chapter_keys:
+                if key not in selected_chapter_keys:
+                    available_branches = chapter_branch_map.get(key, {})
+                    if prioritized_branch_id in available_branches:
+                        final_list.append(available_branches[prioritized_branch_id])
+                        selected_chapter_keys.add(key)
 
     final_list.sort(
         key=lambda x: (
@@ -263,6 +281,35 @@ def get_default_branch_chapters(
     )
 
     return final_list
+
+
+def compute_natural_branch_order(
+    chapters_data: Optional[Sequence[Mapping[str, Any]]],
+    branches: Mapping[str, Mapping[str, Any]],
+) -> List[str]:
+    """Вычисляет естественный порядок веток: сначала те, которые покрывают новеллу с начала, затем остальные."""
+    if not branches:
+        return []
+    if not chapters_data:
+        return sorted(branches.keys(), key=branch_sort_key)
+
+    default_chapters = get_default_branch_chapters(chapters_data)
+    ordered_used = []
+    seen = set()
+
+    for item in default_chapters:
+        if isinstance(item, dict) and "branch" in item and item["branch"] is not None:
+            bid = extract_branch_id(item["branch"])
+            if bid in branches and bid not in seen:
+                ordered_used.append(bid)
+                seen.add(bid)
+
+    remaining = [bid for bid in branches.keys() if bid not in seen]
+    remaining.sort(
+        key=lambda bid: (-int(branches[bid].get("chapter_count") or 0), branch_sort_key(bid))
+    )
+
+    return ordered_used + remaining
 
 
 def _get_base_branches_from_novel_info(novel_info: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
