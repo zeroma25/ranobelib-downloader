@@ -4,8 +4,17 @@
 
 from typing import Optional
 
-from PyQt6.QtCore import QEvent, QSize, Qt
-from PyQt6.QtGui import QFontMetrics, QIcon, QPainter, QPalette, QResizeEvent
+from PyQt6.QtCore import QByteArray, QEvent, QRectF, QSize, QTimer, Qt
+from PyQt6.QtGui import (
+    QEnterEvent,
+    QFontMetrics,
+    QIcon,
+    QMouseEvent,
+    QPainter,
+    QPalette,
+    QResizeEvent,
+)
+from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
     QFrame,
     QLabel,
@@ -16,7 +25,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .resources import SVG_URL_LOAD, get_svg_icon
+from .resources import (
+    SVG_URL_CANCEL,
+    SVG_URL_GLOBE,
+    SVG_URL_LOAD,
+    SVG_URL_SPINNER,
+    get_svg_icon,
+)
 
 QWIDGETSIZE_MAX = 16777215
 
@@ -124,29 +139,173 @@ class ElidedLabel(QLabel):
         painter.drawText(rect, int(self.alignment()), self.elided_text())
 
 
+class _UrlIndicatorWidget(QWidget):
+    """Встроенный индикатор: SVG-глобус в idle, вращающийся SVG-спиннер в loading/cancelling."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(16, 16)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._state: str = "idle"
+        self._angle: float = 0.0
+        self._globe_renderer = QSvgRenderer(QByteArray(SVG_URL_GLOBE.encode("utf-8")))
+        self._spinner_renderer = QSvgRenderer(QByteArray(SVG_URL_SPINNER.encode("utf-8")))
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._on_timer_tick)
+
+    def mousePressEvent(self, event: Optional[QMouseEvent]) -> None:
+        parent = self.parent()
+        if isinstance(parent, QLineEdit) and not parent.isReadOnly():
+            parent.setFocus()
+            parent.setCursorPosition(0)
+        if event is not None:
+            event.accept()
+
+    def _on_timer_tick(self) -> None:
+        self._angle = (self._angle + 30.0) % 360.0
+        self.update()
+
+    def set_state(self, state: str) -> None:
+        if self._state == state:
+            return
+        self._state = state
+        if state in ("loading", "cancelling"):
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            if self._timer.isActive():
+                self._timer.stop()
+            self._angle = 0.0
+        self.update()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._state in ("loading", "cancelling") and not self._timer.isActive():
+            self._timer.start()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        w, h = float(self.width()), float(self.height())
+
+        if self._state in ("loading", "cancelling"):
+            if self._spinner_renderer.isValid():
+                painter.save()
+                painter.translate(w / 2.0, h / 2.0)
+                painter.rotate(self._angle)
+                self._spinner_renderer.render(painter, QRectF(-w / 2.0, -h / 2.0, w, h))
+                painter.restore()
+        else:
+            if self._globe_renderer.isValid():
+                self._globe_renderer.render(painter, QRectF(0.0, 0.0, w, h))
+
+
 class UrlLineEdit(QLineEdit):
-    """Поле ввода URL со встроенной кнопкой загрузки и корректным расчетом геометрии."""
+    """Поле ввода URL со встроенным индикатором состояния и кнопкой действия."""
+
+    TEXT_MARGIN_LEFT: int = 19
+    TEXT_MARGIN_RIGHT: int = 26
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setPlaceholderText("https://ranobelib.me/ru/book/...")
+        self._state: str = "idle"
+        self.setMouseTracking(True)
+
+        self.indicator = _UrlIndicatorWidget(self)
 
         self.load_button = QToolButton(self)
         self.load_button.setIcon(get_svg_icon(SVG_URL_LOAD))
         self.load_button.setObjectName("loadButton")
         self.load_button.setToolTip("Загрузить")
+        self.load_button.setAccessibleName("Загрузить")
         self.load_button.setVisible(False)
         self.load_button.setCursor(Qt.CursorShape.ArrowCursor)
         self.load_button.setFixedSize(22, 22)
 
-        self.setTextMargins(0, 0, 24, 0)
+        self.setTextMargins(self.TEXT_MARGIN_LEFT, 0, self.TEXT_MARGIN_RIGHT, 0)
         self.textChanged.connect(self._on_text_changed)
 
+    def _get_text_start_x(self) -> int:
+        """Координата X фактического начала области ввода текста."""
+        return self.indicator.x() + self.indicator.width() + 2
+
+    def _update_mouse_cursor(self, x: float) -> None:
+        """Переключение формы курсора мыши: стрелка над иконками/отступами, I-beam над текстом."""
+        if x < self._get_text_start_x() or x >= (self.width() - self.TEXT_MARGIN_RIGHT):
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        else:
+            self.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def mouseMoveEvent(self, event: Optional[QMouseEvent]) -> None:
+        if event is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._update_mouse_cursor(event.position().x())
+            super().mouseMoveEvent(event)
+
+    def enterEvent(self, event: Optional[QEnterEvent]) -> None:
+        if event is not None:
+            self._update_mouse_cursor(event.position().x())
+            super().enterEvent(event)
+
+    def leaveEvent(self, event: Optional[QEvent]) -> None:
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+        if event is not None:
+            super().leaveEvent(event)
+
+    @property
+    def state(self) -> str:
+        """Текущее состояние поля: idle, loading, cancelling."""
+        return self._state
+
+    def set_state(self, state: str) -> None:
+        """Переключение состояния URL-поля: idle, loading, cancelling."""
+        if state not in ("idle", "loading", "cancelling"):
+            raise ValueError(f"Unknown UrlLineEdit state: {state}")
+
+        self._state = state
+        self.indicator.set_state(state)
+
+        if state == "idle":
+            self.setReadOnly(False)
+            self.load_button.setEnabled(True)
+            self.load_button.setIcon(get_svg_icon(SVG_URL_LOAD))
+            self.load_button.setToolTip("Загрузить")
+            self.load_button.setAccessibleName("Загрузить")
+            self.load_button.setVisible(bool(self.text().strip()))
+        elif state == "loading":
+            self.setReadOnly(True)
+            self.load_button.setEnabled(True)
+            self.load_button.setIcon(get_svg_icon(SVG_URL_CANCEL))
+            self.load_button.setToolTip("Отменить загрузку")
+            self.load_button.setAccessibleName("Отменить загрузку")
+            self.load_button.setVisible(True)
+        elif state == "cancelling":
+            self.setReadOnly(True)
+            self.load_button.setEnabled(False)
+            self.load_button.setIcon(get_svg_icon(SVG_URL_CANCEL))
+            self.load_button.setToolTip("Отмена загрузки...")
+            self.load_button.setAccessibleName("Отмена загрузки...")
+            self.load_button.setVisible(True)
+
     def _on_text_changed(self, text: str) -> None:
-        self.load_button.setVisible(bool(text.strip()))
+        if self._state == "idle":
+            self.load_button.setVisible(bool(text.strip()))
 
     def resizeEvent(self, event: Optional[QResizeEvent]) -> None:
         super().resizeEvent(event)
+        indicator_y = (self.height() - self.indicator.height()) // 2
+        indicator_x = 6
+        self.indicator.move(indicator_x, indicator_y)
+
         button_y = (self.height() - self.load_button.height()) // 2
         button_x = self.width() - self.load_button.width() - 3
         self.load_button.move(button_x, button_y)

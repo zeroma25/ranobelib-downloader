@@ -6,7 +6,8 @@ from dataclasses import dataclass
 import hashlib
 import html as html_lib
 import re
-from typing import Any, Mapping, Optional, Tuple
+import threading
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 import requests
 
@@ -81,15 +82,22 @@ class NovelService:
     def __init__(self, api: RanobeLibAPI):
         self.api = api
 
-    def load(self, slug: str) -> NovelLoadResult:
+    def load(self, slug: str, cancel_event: Optional[threading.Event] = None) -> NovelLoadResult:
         """Загрузка метаданных и списка глав новеллы по slug."""
         if not isinstance(slug, str) or not slug.strip():
             raise ValueError("slug must not be empty")
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelledError("Операция отменена")
+
         clean_slug = slug.strip()
 
+        kwargs: Dict[str, Any] = {"raise_on_error": True}
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
+
         try:
-            novel_info = self.api.get_novel_info(clean_slug, raise_on_error=True)
+            novel_info = self.api.get_novel_info(clean_slug, **kwargs)
         except OperationCancelledError:
             raise
         except requests.exceptions.HTTPError as e:
@@ -104,6 +112,9 @@ class NovelService:
         except Exception as e:
             raise NovelLoadError(clean_slug, f"Непредвиденная ошибка при загрузке метаданных '{clean_slug}': {e}") from e
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelledError("Операция отменена")
+
         if not isinstance(novel_info, Mapping):
             raise NovelLoadError(clean_slug, f"Некорректный формат ответа метаданных для '{clean_slug}'")
 
@@ -114,7 +125,7 @@ class NovelService:
             raise NovelLoadError(clean_slug, f"Ответ метаданных для '{clean_slug}' не содержит идентификатора новеллы")
 
         try:
-            chapters = self.api.get_novel_chapters(clean_slug, raise_on_error=True)
+            chapters = self.api.get_novel_chapters(clean_slug, **kwargs)
         except OperationCancelledError:
             raise
         except requests.exceptions.HTTPError as e:
@@ -128,6 +139,9 @@ class NovelService:
             raise NovelLoadError(clean_slug, f"Сетевая ошибка при загрузке глав новеллы '{clean_slug}': {e}") from e
         except Exception as e:
             raise NovelLoadError(clean_slug, f"Непредвиденная ошибка при загрузке глав '{clean_slug}': {e}") from e
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelledError("Операция отменена")
 
         if not isinstance(chapters, (list, tuple)):
             raise NovelLoadError(clean_slug, f"Некорректный формат списка глав для '{clean_slug}'")

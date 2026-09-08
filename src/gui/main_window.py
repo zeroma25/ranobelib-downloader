@@ -4,6 +4,7 @@
 
 import base64
 import html as html_lib
+import threading
 from typing import Any, Dict, List, Optional
 from collections import OrderedDict
 
@@ -61,6 +62,7 @@ class NovelInfoWorker(QThread):
         is_authenticated: bool,
         thumb_cache: dict,
         novel_service: Optional[NovelService] = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
         super().__init__()
         self.api = api
@@ -69,11 +71,25 @@ class NovelInfoWorker(QThread):
         self.is_authenticated = is_authenticated
         self.thumb_cache = thumb_cache
         self.novel_service = novel_service if novel_service is not None else NovelService(api)
+        self.cancel_event = cancel_event if cancel_event is not None else threading.Event()
+
+    def cancel(self) -> None:
+        """Идемпотентный запрос отмены операции."""
+        self.cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Проверка, была ли запрошена отмена операции."""
+        return self.cancel_event.is_set()
+
+    def _check_cancelled(self) -> None:
+        if self.cancel_event.is_set():
+            raise OperationCancelledError("Операция отменена")
 
     def run(self):
         try:
+            self._check_cancelled()
             try:
-                load_result = self.novel_service.load(self.slug)
+                load_result = self.novel_service.load(self.slug, cancel_event=self.cancel_event)
             except NovelNotFoundError:
                 if not self.is_authenticated:
                     raise ValueError(
@@ -89,6 +105,8 @@ class NovelInfoWorker(QThread):
             except NovelLoadError as e:
                 raise ValueError(f"Ошибка загрузки данных новеллы: {e}")
 
+            self._check_cancelled()
+
             novel_info = dict(load_result.novel_info)
             chapters_data = list(load_result.chapters)
 
@@ -97,13 +115,19 @@ class NovelInfoWorker(QThread):
             if cover_url:
                 thumb_b64 = self.thumb_cache.get(cover_url)
                 if thumb_b64 is None:
+                    self._check_cancelled()
                     try:
                         response = self.api.session.get(cover_url, timeout=10)
+                        self._check_cancelled()
                         response.raise_for_status()
+                        self._check_cancelled()
                         thumb_b64 = base64.b64encode(response.content).decode("ascii")
+                    except OperationCancelledError:
+                        raise
                     except Exception as e:
                         print(f"⚠️ Не удалось загрузить миниатюру обложки: {e}")
 
+            self._check_cancelled()
             self.info_loaded.emit(novel_info, chapters_data, thumb_b64)
         except OperationCancelledError:
             self.cancelled.emit()
@@ -139,6 +163,7 @@ class MainWindow(QMainWindow):
         self._cover_thumb_cache: "OrderedDict[str, str]" = OrderedDict()
         self._MAX_CACHED_THUMBS = 50
         self._initial_layout_done = False
+        self._close_requested = False
         self.novel_info_worker = None
 
         self.setWindowTitle(f"RanobeLIB Downloader v{__version__}")
@@ -242,14 +267,29 @@ class MainWindow(QMainWindow):
 
     def _setup_connections(self):
         """Настройка сигналов и слотов"""
-        self.url_input.returnPressed.connect(self._load_novel)
+        self.url_input.returnPressed.connect(self._on_url_return_pressed)
         if self.load_button:
-            self.load_button.clicked.connect(self._load_novel)
+            self.load_button.clicked.connect(self._on_load_button_clicked)
         if self.auth_button:
             self.auth_button.clicked.connect(self._show_auth_menu)
         if self.about_button:
             self.about_button.clicked.connect(self._show_about)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
+
+    def _on_url_return_pressed(self):
+        """Обработка нажатия Enter в поле ввода URL."""
+        if self.url_input and self.url_input.state != "idle":
+            return
+        if self.novel_info_worker is not None:
+            return
+        self._load_novel()
+
+    def _on_load_button_clicked(self):
+        """Обработка клика по встроенной кнопке поля URL."""
+        if self.novel_info_worker is not None:
+            self._cancel_novel_loading()
+        else:
+            self._load_novel()
 
     def _load_settings(self):
         """Загрузка настроек приложения"""
@@ -302,9 +342,25 @@ class MainWindow(QMainWindow):
             "<p><a href='https://github.com/zeroma25/ranobelib-downloader'>GitHub</a></p>",
         )
 
+    def _cancel_novel_loading(self):
+        """Запрос отмены загрузки информации о новелле."""
+        if self.novel_info_worker is not None:
+            if self.novel_info_worker.is_cancelled():
+                return
+            url_input = self.__dict__.get("url_input")
+            if url_input:
+                url_input.set_state("cancelling")
+            self.statusbar.showMessage("Отмена загрузки...")
+            self.novel_info_worker.cancel()
+
     def _load_novel(self):
         """Загрузка информации о новелле по URL"""
-        url = self.url_input.text().strip()
+        if self.novel_info_worker is not None:
+            self.statusbar.showMessage("Загрузка уже выполняется...", 3000)
+            return
+
+        url_input = self.__dict__.get("url_input")
+        url = url_input.text().strip() if url_input else ""
         if not url:
             show_error_message(self, "Ошибка", "Введите URL новеллы")
             return
@@ -314,36 +370,66 @@ class MainWindow(QMainWindow):
             show_error_message(self, "Ошибка", "Неверный формат ссылки на новеллу")
             return
 
+        if url_input:
+            url_input.set_state("loading")
         self.statusbar.showMessage("Загрузка информации о новелле...")
-        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
 
-        if self.novel_info_worker is not None and self.novel_info_worker.isRunning():
-            self.statusbar.showMessage("Загрузка уже выполняется...", 3000)
-            QApplication.restoreOverrideCursor()
-            return
+        chapters_widget = self.__dict__.get("chapters_widget")
+        if chapters_widget and hasattr(chapters_widget, "settings_widget"):
+            chapters_widget.settings_widget.download_button.setEnabled(False)
 
-        self.api.reset_cancellation()
         is_authenticated = self.auth_manager.is_authenticated()
         self.novel_info_worker = NovelInfoWorker(
             self.api, self.parser, slug, is_authenticated, self._cover_thumb_cache
         )
-        self.novel_info_worker.info_loaded.connect(self._on_novel_info_loaded)
-        self.novel_info_worker.error.connect(self._on_novel_info_error)
-        self.novel_info_worker.cancelled.connect(self._on_novel_info_cancelled)
-        self.novel_info_worker.finished.connect(self._on_novel_info_worker_finished)
-        self.novel_info_worker.start()
+        worker = self.novel_info_worker
+        worker.info_loaded.connect(
+            lambda info, chs, thumb, w=worker: self._on_novel_info_loaded(info, chs, thumb, worker=w)
+        )
+        worker.error.connect(
+            lambda err, w=worker: self._on_novel_info_error(err, worker=w)
+        )
+        worker.cancelled.connect(
+            lambda w=worker: self._on_novel_info_cancelled(worker=w)
+        )
+        worker.finished.connect(
+            lambda w=worker: self._on_novel_info_worker_finished(worker=w)
+        )
+        worker.start()
 
-    def _on_novel_info_cancelled(self):
+    def _on_novel_info_cancelled(self, worker=None):
         """Обработчик отмены загрузки информации о новелле."""
+        if worker is not None and worker is not self.novel_info_worker:
+            return
         self.statusbar.showMessage("Загрузка отменена", 3000)
 
-    def _on_novel_info_worker_finished(self):
-        """Очистка состояния и сброс курсора после завершения потока загрузки новеллы."""
-        QApplication.restoreOverrideCursor()
+    def _on_novel_info_worker_finished(self, worker=None):
+        """Очистка состояния после завершения потока загрузки новеллы."""
+        if worker is not None and worker is not self.novel_info_worker:
+            return
         self.novel_info_worker = None
+        url_input = self.__dict__.get("url_input")
+        if url_input:
+            url_input.set_state("idle")
 
-    def _on_novel_info_loaded(self, novel_info, chapters_data, thumb_b64):
+        novel_info = self.__dict__.get("novel_info")
+        chapters_data = self.__dict__.get("chapters_data")
+        has_valid_novel = bool(novel_info and chapters_data)
+
+        chapters_widget = self.__dict__.get("chapters_widget")
+        if chapters_widget and hasattr(chapters_widget, "settings_widget"):
+            chapters_widget.settings_widget.download_button.setEnabled(has_valid_novel)
+
+        if self.__dict__.get("_close_requested"):
+            self.close()
+
+    def _on_novel_info_loaded(self, novel_info, chapters_data, thumb_b64, worker=None):
         """Обработчик успешной загрузки информации о новелле"""
+        if worker is not None and (worker is not self.novel_info_worker or worker.is_cancelled()):
+            return
+        if self.novel_info_worker is not None and self.novel_info_worker.is_cancelled():
+            return
+
         self.novel_info = novel_info
         self.chapters_data = chapters_data
 
@@ -427,16 +513,28 @@ class MainWindow(QMainWindow):
             f"Информация о новелле загружена", 5000
         )
 
-    def _on_novel_info_error(self, error_message):
+    def _on_novel_info_error(self, error_message, worker=None):
         """Обработчик ошибки при загрузке информации о новелле"""
-        self.statusbar.showMessage("Ошибка загрузки информации о новелле", 5000)
-        if self.novel_title_label:
-            self.novel_title_label.setText(error_message)
-            self.novel_title_label.setStyleSheet("color: #e74c3c;")
-        if self.info_icon_label:
-            self.info_icon_label.setVisible(False)
+        if worker is not None and worker is not self.novel_info_worker:
+            return
+        self.statusbar.showMessage(f"Ошибка загрузки: {error_message}", 5000)
 
-        self.chapters_widget.clear()
+        if self.__dict__.get("novel_info") is not None:
+            return
+
+        novel_title_label = self.__dict__.get("novel_title_label")
+        if novel_title_label:
+            novel_title_label.setText(error_message)
+            novel_title_label.setStyleSheet("color: #e74c3c;")
+        info_icon_label = self.__dict__.get("info_icon_label")
+        if info_icon_label:
+            info_icon_label.setVisible(False)
+
+        chapters_widget = self.__dict__.get("chapters_widget")
+        if chapters_widget:
+            chapters_widget.clear()
+        self.novel_info = None
+        self.chapters_data = []
 
     def _start_download(self):
         """Начало процесса загрузки выбранных глав"""
@@ -487,9 +585,17 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """Обработка закрытия приложения"""
-        if hasattr(self, "chapters_widget") and hasattr(self.chapters_widget, "settings_widget"):
-            self.chapters_widget.settings_widget.flush_pending_settings()
+        if self.novel_info_worker is not None:
+            self._close_requested = True
+            self._cancel_novel_loading()
+            event.ignore()
+            return
+
+        chapters_widget = self.__dict__.get("chapters_widget")
+        if chapters_widget and hasattr(chapters_widget, "settings_widget"):
+            chapters_widget.settings_widget.flush_pending_settings()
         self._save_settings()
-        if hasattr(self, "cache"):
-            self.cache.close()
+        cache = self.__dict__.get("cache")
+        if cache:
+            cache.close()
         super().closeEvent(event) 

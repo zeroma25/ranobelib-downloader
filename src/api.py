@@ -2,6 +2,7 @@
 Модуль для работы с API RanobeLIB
 """
 
+import inspect
 import logging
 import random
 import threading
@@ -407,18 +408,24 @@ class RanobeLibAPI:
         raise_on_error: bool = False,
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         """Выполнение запроса к API с контролем частоты, обработкой ошибок и повторными попытками."""
-        if self.cancellation_event.is_set():
+        event = cancel_event if cancel_event is not None else self.cancellation_event
+        if event.is_set():
             raise OperationCancelledError("Операция отменена")
 
         if event_sink is not None:
             from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
 
+        kwargs: Dict[str, Any] = {}
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
+
         if raise_on_error:
             if not retry:
-                return self._perform_request(url, params, raise_on_404=True)
+                return self._perform_request(url, params, raise_on_404=True, **kwargs)
             res = self._retry_request(
                 self._perform_request,
                 url,
@@ -426,12 +433,13 @@ class RanobeLibAPI:
                 event_sink=event_sink,
                 operation_id=operation_id,
                 raise_on_404=True,
+                **kwargs,
             )
             return res if res is not None else {}
 
         if not retry:
             try:
-                return self._perform_request(url, params)
+                return self._perform_request(url, params, **kwargs)
             except requests.exceptions.RequestException:
                 return {}
 
@@ -441,6 +449,7 @@ class RanobeLibAPI:
             params,
             event_sink=event_sink,
             operation_id=operation_id,
+            **kwargs,
         )
         return res if res is not None else {}
 
@@ -459,6 +468,7 @@ class RanobeLibAPI:
         raise_on_error: bool = False,
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         """Получение информации о новелле."""
         if event_sink is not None:
@@ -480,12 +490,15 @@ class RanobeLibAPI:
         url_params = "&".join([f"fields[]={field}" for field in fields])
         url = f"{self.api_url}{slug}?{url_params}"
 
-        data = self.make_request(
-            url,
-            raise_on_error=raise_on_error,
-            event_sink=event_sink,
-            operation_id=operation_id,
-        )
+        kwargs: Dict[str, Any] = {
+            "raise_on_error": raise_on_error,
+            "event_sink": event_sink,
+            "operation_id": operation_id,
+        }
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
+
+        data = self.make_request(url, **kwargs)
         return data.get("data", {})
 
     def get_novel_covers(
@@ -509,6 +522,7 @@ class RanobeLibAPI:
         raise_on_error: bool = False,
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """Получение списка глав новеллы."""
         if event_sink is not None:
@@ -516,12 +530,19 @@ class RanobeLibAPI:
             operation_id = ensure_operation_id(operation_id)
 
         url = f"{self.api_url}{slug}/chapters"
-        data = self.make_request(
-            url,
-            raise_on_error=raise_on_error,
-            event_sink=event_sink,
-            operation_id=operation_id,
-        )
+        kwargs: Dict[str, Any] = {
+            "raise_on_error": raise_on_error,
+            "event_sink": event_sink,
+            "operation_id": operation_id,
+        }
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
+
+        data = self.make_request(url, **kwargs)
+
+        event = cancel_event if cancel_event is not None else self.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
 
         chapters: List[Dict[str, Any]] = data.get("data", [])
         if not isinstance(chapters, list):
@@ -553,6 +574,9 @@ class RanobeLibAPI:
             if valid_branches:
                 chapter["branches"] = valid_branches
                 filtered_chapters.append(chapter)
+
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
 
         return filtered_chapters
 
@@ -592,14 +616,15 @@ class RanobeLibAPI:
         data = self.make_request(url, retry=False)
         return data.get("data", {})
 
-    def _interruptible_sleep(self, duration: float):
+    def _interruptible_sleep(self, duration: float, cancel_event: Optional[threading.Event] = None):
         """Приостанавливает выполнение на заданное время, но может быть прервано событием отмены."""
         if duration <= 0:
             return
 
+        event = cancel_event if cancel_event is not None else self.cancellation_event
         end_time = time.monotonic() + duration
         while time.monotonic() < end_time:
-            if self.cancellation_event.wait(timeout=0.1):
+            if event.wait(timeout=0.1):
                 raise OperationCancelledError("Операция отменена")
 
     def _retry_request(
@@ -608,9 +633,11 @@ class RanobeLibAPI:
         *args,
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
         **kwargs,
     ) -> Any:
         """Выполнение функции с экспоненциальным backoff и джиттером."""
+        event = cancel_event if cancel_event is not None else self.cancellation_event
         if event_sink is not None:
             from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
@@ -619,10 +646,23 @@ class RanobeLibAPI:
         BASE_DELAY = 2.0
         BASE_DELAY_429 = 4.0
 
-        for attempt in range(MAX_ATTEMPTS):
+        call_kwargs = kwargs
+        if cancel_event is not None and "cancel_event" not in kwargs:
             try:
-                return func(*args, **kwargs)
+                sig = inspect.signature(func)
+                if "cancel_event" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                    call_kwargs = {**kwargs, "cancel_event": cancel_event}
+            except (ValueError, TypeError):
+                call_kwargs = kwargs
+
+        for attempt in range(MAX_ATTEMPTS):
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            try:
+                return func(*args, **call_kwargs)
             except requests.exceptions.HTTPError as e:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 status = e.response.status_code if e.response is not None else 0
                 if 400 <= status < 500 and status not in (408, 429):
                     raise
@@ -655,8 +695,10 @@ class RanobeLibAPI:
                         MAX_ATTEMPTS,
                         delay,
                     )
-                self._interruptible_sleep(delay)
+                self._interruptible_sleep(delay, cancel_event=cancel_event)
             except requests.exceptions.RequestException as e:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 if attempt == MAX_ATTEMPTS - 1:
                     logger.error("Соединение не установлено: %s. Проверьте подключение к сети или попробуйте позже.", e)
                     raise
@@ -685,7 +727,7 @@ class RanobeLibAPI:
                         MAX_ATTEMPTS,
                         delay,
                     )
-                self._interruptible_sleep(delay)
+                self._interruptible_sleep(delay, cancel_event=cancel_event)
 
         return None
 
@@ -695,23 +737,39 @@ class RanobeLibAPI:
         params: Optional[Dict[str, Any]] = None,
         auto_refresh: bool = True,
         raise_on_404: bool = False,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
-        req_id = self.rate_limiter.acquire(self.cancellation_event)
+        event = cancel_event if cancel_event is not None else self.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
+
+        req_id = self.rate_limiter.acquire(event)
         try:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+
             session, request_generation = self._get_session_and_generation()
 
             response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
             self.rate_limiter.observe(response, req_id)
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
 
             if response.status_code == 401 and self.token_refresh_callback and auto_refresh:
                 logger.info("Токен недействителен. Попытка обновления...")
                 if self._refresh_token_once(request_generation):
                     logger.info("Токен обновлен. Повторяем запрос...")
-                    req_id = self.rate_limiter.acquire(self.cancellation_event)
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
+                    req_id = self.rate_limiter.acquire(event)
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
                     session, _ = self._get_session_and_generation()
                     response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
                     self.rate_limiter.observe(response, req_id)
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
                 else:
                     logger.warning("Не удалось обновить токен.")
 
@@ -719,12 +777,20 @@ class RanobeLibAPI:
                 if raise_on_404:
                     response.raise_for_status()
                 try:
-                    return response.json()
+                    data = response.json()
                 except requests.exceptions.JSONDecodeError:
-                    return {}
+                    data = {}
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                return data
 
             response.raise_for_status()
-            return response.json()
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            data = response.json()
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            return data
         except requests.exceptions.JSONDecodeError:
             logger.warning("Ошибка декодирования JSON ответа для URL: %s", url)
             raise 

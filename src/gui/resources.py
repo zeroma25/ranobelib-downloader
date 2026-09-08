@@ -128,6 +128,29 @@ SVG_URL_LOAD = (
     '</svg>'
 )
 
+SVG_URL_CANCEL = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.3" '
+    'd="M6 6l12 12m0-12L6 18"/>'
+    '</svg>'
+)
+
+SVG_URL_GLOBE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<circle cx="12" cy="12" r="9" fill="none" stroke="#888888" stroke-width="1.8"/>'
+    '<ellipse cx="12" cy="12" rx="4.5" ry="9" fill="none" stroke="#888888" stroke-width="1.8"/>'
+    '<path fill="none" stroke="#888888" stroke-width="1.8" stroke-linecap="round" d="M3.5 12h17"/>'
+    '</svg>'
+)
+
+SVG_URL_SPINNER = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<circle cx="12" cy="12" r="9" fill="none" stroke="#333333" stroke-width="2.2"/>'
+    '<path fill="none" stroke="#2a82da" stroke-linecap="round" stroke-width="2.2" '
+    'd="M12 3a9 9 0 0 1 9 9"/>'
+    '</svg>'
+)
+
 SVG_AUTH_USER = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" '
