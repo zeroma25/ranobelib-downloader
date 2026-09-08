@@ -22,9 +22,19 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branches import branch_sort_key
-from .resources import SVG_RESET_ORDER, get_svg_icon
+from .resources import SVG_RESET_ORDER, SVG_TAG, get_svg_icon
 from .utils import repolish, set_widget_property
 from .widgets import create_horizontal_separator
+
+TOOLTIP_CHIPS_HELP = (
+    "Ветки перевода\n"
+    "• ЛКМ — включить/выключить ветку\n"
+    "• Drag & Drop — перетаскивание для изменения приоритета ветки\n"
+    "• Ctrl + ← / → — переместить выбранную ветку влево/вправо\n"
+    "• Ctrl + ЛКМ — выбрать только эту ветку (solo-режим)\n"
+    "• Меню чипа (▾) или ↓ — меню фильтрация переводчиков ветки"
+)
+TOOLTIP_RESET_ORDER = "Сбросить порядок веток по умолчанию"
 
 TEAM_COLORS = [
     "#ff6b6b",
@@ -523,7 +533,7 @@ class BranchChipWidget(QToolButton):
             team_names = self.branch_info.get("team_names", [])
 
         tooltip_lines = [f"Ветка: {branch_name}"]
-        if team_names:
+        if team_names and not self._is_single_matching_team:
             tooltip_lines.append(f"Переводчики: {', '.join(team_names)}")
         if chapter_count > 0:
             tooltip_lines.append(f"Глав: {chapter_count}")
@@ -1128,6 +1138,20 @@ class TranslationFilterWidget(QWidget):
         main_layout.setContentsMargins(5, 2, 5, 2)
         main_layout.setSpacing(4)
 
+        self.reset_btn = QToolButton(self)
+        self.reset_btn.setObjectName("filterResetOrderBtn")
+        self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
+        self.reset_btn.setIconSize(QSize(22, 22))
+        self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
+        self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
+        self.reset_btn.setFixedSize(26, 26)
+        self.reset_btn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
+        self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
+        self.reset_btn.setVisible(False)
+        self.reset_btn.setEnabled(False)
+        self.reset_btn.clicked.connect(self.reset_branch_order)
+        main_layout.addWidget(self.reset_btn)
+
         self.left_btn = QToolButton(self)
         self.left_btn.setObjectName("filterNavBtn")
         self.left_btn.setText("◀")
@@ -1163,18 +1187,6 @@ class TranslationFilterWidget(QWidget):
         self.right_btn.setVisible(False)
         self.right_btn.clicked.connect(self._scroll_right)
         main_layout.addWidget(self.right_btn)
-
-        self.reset_btn = QToolButton(self)
-        self.reset_btn.setObjectName("filterResetOrderBtn")
-        self.reset_btn.setIcon(get_svg_icon(SVG_RESET_ORDER))
-        self.reset_btn.setToolTip("Сбросить порядок веток по умолчанию")
-        self.reset_btn.setAccessibleName("Сбросить порядок веток по умолчанию")
-        self.reset_btn.setFixedSize(26, 26)
-        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.reset_btn.setVisible(False)
-        self.reset_btn.setEnabled(False)
-        self.reset_btn.clicked.connect(self.reset_branch_order)
-        main_layout.addWidget(self.reset_btn)
 
         h_bar = self.filter_scroll.horizontalScrollBar()
         if h_bar:
@@ -1243,6 +1255,10 @@ class TranslationFilterWidget(QWidget):
         if hasattr(self, "reset_btn"):
             self.reset_btn.setVisible(False)
             self.reset_btn.setEnabled(False)
+            self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
+            self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
+            self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
+            self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
 
     def clear(self):
         """Очищает фильтры и скрывает панель."""
@@ -1428,8 +1444,22 @@ class TranslationFilterWidget(QWidget):
         if hasattr(self, "reset_btn"):
             has_multiple = len(self._current_branch_order) > 1
             self.reset_btn.setVisible(has_multiple)
-            is_modified = self._current_branch_order != self._default_branch_order
-            self.reset_btn.setEnabled(is_modified)
+            is_modified = (
+                bool(self._default_branch_order)
+                and self._current_branch_order != self._default_branch_order
+            )
+            if is_modified:
+                self.reset_btn.setIcon(get_svg_icon(SVG_RESET_ORDER))
+                self.reset_btn.setToolTip(TOOLTIP_RESET_ORDER)
+                self.reset_btn.setAccessibleName("Сбросить порядок веток по умолчанию")
+                self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.reset_btn.setEnabled(True)
+            else:
+                self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
+                self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
+                self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
+                self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
+                self.reset_btn.setEnabled(False)
 
     def get_selected_branch_ids(self) -> Set[str]:
         """Возвращает множество выбранных веток перевода."""
@@ -1459,6 +1489,8 @@ class TranslationFilterWidget(QWidget):
     def get_focus_chain(self) -> List[QWidget]:
         """Возвращает виджеты (в фокус-цепочке) в порядке их визуального расположения."""
         chain: List[QWidget] = []
+        if hasattr(self, "reset_btn") and self.reset_btn.isVisible() and self.reset_btn.isEnabled():
+            chain.append(self.reset_btn)
         if hasattr(self, "left_btn") and self.left_btn.isVisible() and self.left_btn.isEnabled():
             chain.append(self.left_btn)
         for chip in self.get_chips():
@@ -1467,8 +1499,6 @@ class TranslationFilterWidget(QWidget):
                 chain.append(chip.menu_button)
         if hasattr(self, "right_btn") and self.right_btn.isVisible() and self.right_btn.isEnabled():
             chain.append(self.right_btn)
-        if hasattr(self, "reset_btn") and self.reset_btn.isVisible() and self.reset_btn.isEnabled():
-            chain.append(self.reset_btn)
         return chain
 
     def _clear_layout(self, layout):

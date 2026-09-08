@@ -3,7 +3,7 @@
 """
 
 from collections import OrderedDict
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from PyQt6.QtCore import QByteArray, QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import QGuiApplication, QIcon, QIconEngine, QImage, QPainter, QPixmap
@@ -158,10 +158,15 @@ SVG_AUTH_USER = (
     '</svg>'
 )
 
+SVG_TAG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="#fff" d="M19.75 2A2.25 2.25 0 0 1 22 4.25v5.462a3.25 3.25 0 0 1-.952 2.298l-8.5 8.503a3.255 3.255 0 0 1-4.597.001L3.489 16.06a3.25 3.25 0 0 1-.004-4.596l8.5-8.51a3.25 3.25 0 0 1 2.3-.953zm0 1.5h-5.466c-.464 0-.91.185-1.238.513l-8.512 8.523a1.75 1.75 0 0 0 .015 2.462l4.461 4.454a1.755 1.755 0 0 0 2.477 0l8.5-8.503a1.75 1.75 0 0 0 .513-1.237V4.25a.75.75 0 0 0-.75-.75M17 5.502a1.5 1.5 0 1 1 0 3a1.5 1.5 0 0 1 0-3"/>'
+    '</svg>'
+)
+
 SVG_RESET_ORDER = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" '
-    'd="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5"/>'
+    '<path fill="#fff" d="M22 4.25A2.25 2.25 0 0 0 19.75 2h-5.466a3.25 3.25 0 0 0-2.299.953l-8.5 8.51a3.25 3.25 0 0 0 .004 4.596l4.462 4.455a3.255 3.255 0 0 0 4.596-.001l.003-.003a6 6 0 0 1-.486-1.636l-.577.578a1.755 1.755 0 0 1-2.477 0l-4.46-4.454a1.75 1.75 0 0 1-.015-2.462l8.512-8.523a1.75 1.75 0 0 1 1.239-.513h5.465a.75.75 0 0 1 .75.75v5.462c0 .464-.184.91-.513 1.237l-1.114 1.115a6 6 0 0 1 1.636.486l.54-.54A3.25 3.25 0 0 0 22 9.712zm-3.5 2.752a1.5 1.5 0 1 0-3 0a1.5 1.5 0 0 0 3 0m-3.72 5.278a.75.75 0 1 0-1.06-1.06l-2 2a.75.75 0 0 0 0 1.06l2 2a.75.75 0 1 0 1.06-1.06l-.72-.72H18a3.5 3.5 0 1 1-3.5 3.5a.75.75 0 0 0-1.5 0a5 5 0 1 0 5-5h-3.94z"/>'
     '</svg>'
 )
 
@@ -191,10 +196,11 @@ def _fit_in_rect(renderer: QSvgRenderer, target_rect: QRect | QRectF) -> QRectF:
 class SvgIconEngine(QIconEngine):
     """Векторный IconEngine для динамического рендеринга SVG под любой размер и DPI."""
 
-    def __init__(self, svg_str: str):
+    def __init__(self, svg_str: str, disabled_opacity: float = 0.35):
         super().__init__()
         self._svg_str = svg_str
         self._svg_bytes = svg_str.encode("utf-8")
+        self._disabled_opacity = disabled_opacity
 
     def actualSize(self, size: QSize, mode: QIcon.Mode, state: QIcon.State) -> QSize:
         if size.isEmpty() or size.width() <= 0 or size.height() <= 0:
@@ -215,7 +221,7 @@ class SvgIconEngine(QIconEngine):
 
         if mode == QIcon.Mode.Disabled:
             painter.save()
-            painter.setOpacity(0.35)
+            painter.setOpacity(self._disabled_opacity)
             renderer.render(painter, target_rect)
             painter.restore()
         else:
@@ -235,12 +241,12 @@ class SvgIconEngine(QIconEngine):
         return QPixmap.fromImage(image)
 
     def clone(self) -> QIconEngine:
-        return SvgIconEngine(self._svg_str)
+        return SvgIconEngine(self._svg_str, disabled_opacity=self._disabled_opacity)
 
 
 MAX_CACHE_SIZE = 128
 _PIXMAP_CACHE: OrderedDict[Tuple[str, int, int, float], QPixmap] = OrderedDict()
-_ICON_CACHE: OrderedDict[str, QIcon] = OrderedDict()
+_ICON_CACHE: OrderedDict[Any, QIcon] = OrderedDict()
 
 
 def _get_current_dpr(explicit_dpr: Optional[float] = None) -> float:
@@ -307,16 +313,17 @@ def get_svg_pixmap(
     return pixmap
 
 
-def get_svg_icon(svg_str: str) -> QIcon:
+def get_svg_icon(svg_str: str, disabled_opacity: float = 0.35) -> QIcon:
     """Создание и кэширование QIcon из SVG-строки."""
-    if svg_str in _ICON_CACHE:
-        _ICON_CACHE.move_to_end(svg_str)
-        return _ICON_CACHE[svg_str]
+    cache_key = svg_str if disabled_opacity == 0.35 else (svg_str, disabled_opacity)
+    if cache_key in _ICON_CACHE:
+        _ICON_CACHE.move_to_end(cache_key)
+        return _ICON_CACHE[cache_key]
 
-    icon = QIcon(SvgIconEngine(svg_str))
+    icon = QIcon(SvgIconEngine(svg_str, disabled_opacity=disabled_opacity))
     if len(_ICON_CACHE) >= MAX_CACHE_SIZE:
         _ICON_CACHE.popitem(last=False)
-    _ICON_CACHE[svg_str] = icon
+    _ICON_CACHE[cache_key] = icon
     return icon
 
 
