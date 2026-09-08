@@ -640,75 +640,82 @@ QToolButton#filterNavBtn:disabled {
 }
 
 /* Виджет чипа ветки */
-QFrame#branchChip {
+QToolButton#branchChip {
     border: 1px solid #505050;
     border-radius: 4px;
     padding: 0px;
+    margin: 0px;
+    background: transparent;
 }
 
-QFrame#branchChip[active="true"] {
+QToolButton#branchChip::menu-indicator {
+    image: none;
+    width: 0px;
+}
+
+QToolButton#branchChip[active="true"] {
     border-color: #505050;
     background-color: #383838;
 }
 
-QFrame#branchChip[active="true"]:hover,
-QFrame#branchChip[active="true"][menu_open="true"] {
+QToolButton#branchChip[active="true"]:hover,
+QToolButton#branchChip[active="true"][menu_open="true"] {
     border-color: #686868;
     background-color: #424242;
 }
 
-QFrame#branchChip[active="false"] {
+QToolButton#branchChip[active="false"] {
     border-color: #2a2a2a;
     background-color: #1e1e1e;
 }
 
-QFrame#branchChip[active="false"]:hover,
-QFrame#branchChip[active="false"][menu_open="true"] {
+QToolButton#branchChip[active="false"]:hover,
+QToolButton#branchChip[active="false"][menu_open="true"] {
     border-color: #383838;
     background-color: #242424;
 }
 
-QFrame#branchChip[empty="true"] {
+QToolButton#branchChip[empty="true"] {
     border-color: #383838;
     background-color: #222222;
 }
 
-QFrame#branchChip[empty="true"]:hover,
-QFrame#branchChip[empty="true"][menu_open="true"] {
+QToolButton#branchChip[empty="true"]:hover,
+QToolButton#branchChip[empty="true"][menu_open="true"] {
     border-color: #4a4a4a;
     background-color: #2a2a2a;
 }
 
-QFrame#branchChip[dragging="true"],
-QFrame#branchChip[dragging="true"]:hover,
-QFrame#branchChip[active="true"][dragging="true"]:hover,
-QFrame#branchChip[active="false"][dragging="true"]:hover {
+QToolButton#branchChip[dragging="true"],
+QToolButton#branchChip[dragging="true"]:hover,
+QToolButton#branchChip[active="true"][dragging="true"]:hover,
+QToolButton#branchChip[active="false"][dragging="true"]:hover {
     border: 1px solid #4da6ff;
     background-color: #1a2736;
 }
 
-QFrame#branchChip[dragging="true"] QLabel#branchChipTitle {
+QToolButton#branchChip[dragging="true"] QLabel#branchChipTitle {
     color: #90b6e2;
 }
 
-QFrame#branchChip[dragging="true"] QToolButton#branchChipMenuBtn {
+QToolButton#branchChip[dragging="true"] QToolButton#branchChipMenuBtn {
     border-left-color: #2b4566;
     color: #729bc7;
 }
 
-QFrame#branchChip[kbd_focus="true"],
-QFrame#branchChip[kbd_focus="true"]:hover,
-QFrame#branchChip[active="true"][kbd_focus="true"]:hover,
-QFrame#branchChip[active="false"][kbd_focus="true"]:hover,
-QFrame#branchChip[kbd_focus="true"][menu_open="true"],
-QFrame#branchChip[active="true"][kbd_focus="true"][menu_open="true"],
-QFrame#branchChip[active="false"][kbd_focus="true"][menu_open="true"] {
+QToolButton#branchChip[kbd_focus="true"],
+QToolButton#branchChip[kbd_focus="true"]:hover,
+QToolButton#branchChip[active="true"][kbd_focus="true"]:hover,
+QToolButton#branchChip[active="false"][kbd_focus="true"]:hover,
+QToolButton#branchChip[kbd_focus="true"][menu_open="true"],
+QToolButton#branchChip[active="true"][kbd_focus="true"][menu_open="true"],
+QToolButton#branchChip[active="false"][kbd_focus="true"][menu_open="true"] {
     border-color: #4da6ff;
     outline: none;
 }
 
 /* Прозрачный фон для внутренних элементов чипа */
-QFrame#branchChip QLabel {
+QToolButton#branchChip QLabel {
     background: transparent;
     background-color: transparent;
 }
@@ -723,8 +730,8 @@ QLabel#branchChipTitle {
     padding: 0px;
 }
 
-QFrame#branchChip[active="false"] QLabel#branchChipTitle,
-QFrame#branchChip[empty="true"] QLabel#branchChipTitle {
+QToolButton#branchChip[active="false"] QLabel#branchChipTitle,
+QToolButton#branchChip[empty="true"] QLabel#branchChipTitle {
     color: #8a8a8a;
     text-decoration: line-through;
 }
@@ -745,19 +752,19 @@ QToolButton#branchChipMenuBtn {
     font-size: 11px;
 }
 
-QFrame#branchChip:hover QToolButton#branchChipMenuBtn,
-QFrame#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
+QToolButton#branchChip:hover QToolButton#branchChipMenuBtn,
+QToolButton#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
     border-left-color: #686868;
 }
 
 QToolButton#branchChipMenuBtn:hover,
 QToolButton#branchChipMenuBtn[btn_hovered="true"],
-QFrame#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
+QToolButton#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
     background-color: #484848;
     color: #ffffff;
 }
 
-QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn {
+QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn {
     background: transparent;
     background-color: transparent;
     border: none;
@@ -769,9 +776,9 @@ QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn {
     color: #8a8a8a;
 }
 
-QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn:hover,
-QFrame#branchChip[active="false"] QToolButton#branchChipMenuBtn[btn_hovered="true"],
-QFrame#branchChip[active="false"][menu_open="true"] QToolButton#branchChipMenuBtn {
+QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn:hover,
+QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn[btn_hovered="true"],
+QToolButton#branchChip[active="false"][menu_open="true"] QToolButton#branchChipMenuBtn {
     background-color: #2a2a2a;
     border-left-color: #444444;
     color: #a0a0a0;
@@ -796,12 +803,21 @@ QFrame#branchTeamsMenu QLabel {
     background-color: transparent;
 }
 
-QFrame#teamMenuItem {
+QToolButton#teamMenuItem {
     background: transparent;
     background-color: transparent;
+    border: none;
+    border-radius: 3px;
+    margin: 0px;
+    padding: 0px;
 }
 
-QFrame#teamMenuItem QLabel {
+QToolButton#teamMenuItem::menu-indicator {
+    image: none;
+    width: 0px;
+}
+
+QToolButton#teamMenuItem QLabel {
     background: transparent;
     background-color: transparent;
 }

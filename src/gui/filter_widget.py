@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QEvent, QMimeData, QPoint, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QDrag, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -80,8 +80,11 @@ class TeamWidgetItem:
     def setChecked(self, checked: bool):
         if self.is_checked != checked:
             self.is_checked = checked
-            if self.chip:
-                self.chip._on_team_checkbox_changed()
+            if self.container and self.container.isChecked() != checked:
+                self.container.setChecked(checked)
+            else:
+                if self.chip:
+                    self.chip._on_team_checkbox_changed()
 
 
 @dataclass
@@ -131,7 +134,7 @@ class FilterScrollArea(QScrollArea):
         event.ignore()
 
 
-class TeamRowWidget(QFrame):
+class TeamRowWidget(QToolButton):
     """Строка команды переводчиков внутри выпадающего окна, кликабельная целиком."""
 
     def __init__(self, team_item: TeamWidgetItem, chip: "BranchChipWidget", parent=None):
@@ -141,13 +144,16 @@ class TeamRowWidget(QFrame):
         self._hovered = False
         self._kbd_focused = False
         self.setObjectName("teamMenuItem")
+        self.setCheckable(True)
+        self.setChecked(team_item.is_checked)
+        self.toggled.connect(self._on_toggled)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         team_name = ", ".join(team_item.team_group) if team_item.team_group else "Команда"
         self.setAccessibleName(f"Переводчик {team_name}")
-        self.setAccessibleDescription("Включен" if team_item.is_checked else "Выключен")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 4, 8, 4)
@@ -158,13 +164,27 @@ class TeamRowWidget(QFrame):
             layout.addWidget(team_item.name_label)
         layout.addStretch()
 
+    def _on_toggled(self, checked: bool):
+        self.team_item.is_checked = checked
+        self.chip._on_team_checkbox_changed()
+
     def isChecked(self) -> bool:
-        return self.team_item.is_checked
+        return super().isChecked()
 
     def setChecked(self, checked: bool):
-        if self.team_item.is_checked != checked:
-            self.team_item.is_checked = checked
-            self.chip._on_team_checkbox_changed()
+        super().setChecked(checked)
+
+    def sizeHint(self) -> QSize:
+        layout = self.layout()
+        if layout:
+            return layout.sizeHint()
+        return super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        layout = self.layout()
+        if layout:
+            return layout.minimumSize()
+        return super().minimumSizeHint()
 
     def set_hovered(self, hovered: bool):
         if self._hovered != hovered:
@@ -194,8 +214,16 @@ class TeamRowWidget(QFrame):
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.setChecked(not self.isChecked())
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            event.accept()
+            return
+        elif event.key() == Qt.Key.Key_Down:
+            self.focusNextChild()
+            event.accept()
+            return
+        elif event.key() == Qt.Key.Key_Up:
+            self.focusPreviousChild()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -214,13 +242,6 @@ class TeamRowWidget(QFrame):
                 painter.drawRoundedRect(hover_rect, 3, 3)
             painter.end()
         super().paintEvent(event)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.setChecked(not self.isChecked())
-            event.accept()
-            return
-        super().mousePressEvent(event)
 
 
 class ChipMenuButton(QToolButton):
@@ -305,6 +326,16 @@ class BranchTeamsPopup(QFrame):
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 2, 0, 2)
         self.main_layout.setSpacing(0)
+
+    def sizeHint(self) -> QSize:
+        base_size = super().sizeHint()
+        min_w = self.minimumWidth() if self.minimumWidth() > 0 else POPUP_MIN_WIDTH
+        return QSize(max(min_w, base_size.width()), base_size.height())
+
+    def minimumSizeHint(self) -> QSize:
+        base_size = super().minimumSizeHint()
+        min_w = self.minimumWidth() if self.minimumWidth() > 0 else POPUP_MIN_WIDTH
+        return QSize(max(min_w, base_size.width()), base_size.height())
 
     def showEvent(self, event):
         self.chip._set_menu_open(True)
@@ -401,7 +432,7 @@ class BranchTeamsPopup(QFrame):
         super().hideEvent(event)
 
 
-class BranchChipWidget(QFrame):
+class BranchChipWidget(QToolButton):
     """Виджет чипа ветки перевода с выпадающим меню переводчиков."""
 
     filters_changed = pyqtSignal()
@@ -417,6 +448,9 @@ class BranchChipWidget(QFrame):
     ):
         super().__init__(parent)
         self.setObjectName("branchChip")
+        self.setCheckable(True)
+        self.setChecked(True)
+        self.toggled.connect(self._on_branch_state_changed)
         self.setProperty("active", "true")
         self.setProperty("menu_open", "false")
         self.branch_id = branch_id
@@ -428,7 +462,6 @@ class BranchChipWidget(QFrame):
         self.all_btn: Optional[QuickMenuButton] = None
         self.none_btn: Optional[QuickMenuButton] = None
         self._last_popup_close_time = 0.0
-        self._is_checked: bool = True
         self._drag_start_pos: Optional[QPoint] = None
         self._press_modifiers = Qt.KeyboardModifier.NoModifier
         self._is_dragging: bool = False
@@ -453,16 +486,27 @@ class BranchChipWidget(QFrame):
                 self._single_team_color = self.team_colors.get(first_team, "#e0e0e0")
 
         self.setFixedHeight(CHIP_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._setup_ui()
 
     def isChecked(self) -> bool:
-        return self._is_checked
+        return super().isChecked()
 
     def setChecked(self, checked: bool):
-        if self._is_checked != checked:
-            self._is_checked = checked
-            self._on_branch_state_changed(checked)
+        super().setChecked(checked)
+
+    def sizeHint(self) -> QSize:
+        layout = self.layout()
+        if layout:
+            return layout.sizeHint()
+        return super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        layout = self.layout()
+        if layout:
+            return layout.minimumSize()
+        return super().minimumSizeHint()
 
     def _setup_ui(self):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -471,7 +515,6 @@ class BranchChipWidget(QFrame):
 
         branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
         self.setAccessibleName(f"Ветка {branch_name}")
-        self.setAccessibleDescription("Включена" if self._is_checked else "Выключена")
 
         chapter_count = self.branch_info.get("chapter_count", 0)
         if self.team_groups:
@@ -525,7 +568,7 @@ class BranchChipWidget(QFrame):
             self.name_label.setFont(font)
 
             if self.team_groups:
-                layout.setContentsMargins(6, 0, 0, 0)
+                layout.setContentsMargins(6, 1, 1, 1)
                 layout.setSpacing(0)
                 self.name_label.setContentsMargins(0, 0, 4, 0)
                 layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -563,6 +606,7 @@ class BranchChipWidget(QFrame):
         ):
             threshold = QApplication.startDragDistance()
             if (event.pos() - self._drag_start_pos).manhattanLength() >= threshold:
+                self.setDown(False)
                 self._start_drag()
                 return
 
@@ -598,32 +642,47 @@ class BranchChipWidget(QFrame):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            if self.menu_button and self.menu_button.width() > 0 and event.pos().x() >= self.menu_button.x():
+            if (
+                self.menu_button
+                and self.menu_button.width() > 0
+                and event.pos().x() >= self.menu_button.x()
+            ):
                 self._toggle_teams_popup()
+                event.accept()
+                return
+
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self._press_modifiers = event.modifiers()
+                self._drag_start_pos = None
                 event.accept()
                 return
 
             self._drag_start_pos = event.pos()
             self._press_modifiers = event.modifiers()
-            event.accept()
+            super().mousePressEvent(event)
             return
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            was_pressed = self._drag_start_pos is not None
+            if self._is_dragging:
+                self.setDown(False)
+                self._drag_start_pos = None
+                self._press_modifiers = Qt.KeyboardModifier.NoModifier
+                event.accept()
+                return
+
+            if self._press_modifiers & Qt.KeyboardModifier.ControlModifier:
+                self._drag_start_pos = None
+                self._press_modifiers = Qt.KeyboardModifier.NoModifier
+                if self.rect().contains(event.pos()):
+                    self.solo_requested.emit(self.branch_id)
+                event.accept()
+                return
+
             self._drag_start_pos = None
-            press_modifiers = self._press_modifiers
             self._press_modifiers = Qt.KeyboardModifier.NoModifier
-            if was_pressed and not self._is_dragging:
-                if self.rect().isEmpty() or self.rect().contains(event.pos()):
-                    if press_modifiers & Qt.KeyboardModifier.ControlModifier:
-                        self.solo_requested.emit(self.branch_id)
-                    else:
-                        self.setChecked(not self.isChecked())
-                    event.accept()
-                    return
-            event.accept()
+            super().mouseReleaseEvent(event)
             return
         super().mouseReleaseEvent(event)
 
@@ -663,6 +722,7 @@ class BranchChipWidget(QFrame):
             self._is_dragging = False
             self._drag_start_pos = None
             self._press_modifiers = Qt.KeyboardModifier.NoModifier
+            self.setDown(False)
             set_widget_property(self, "dragging", False)
             repolish(self)
 
@@ -691,8 +751,8 @@ class BranchChipWidget(QFrame):
                     event.accept()
                     return
 
-        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.setChecked(not self.isChecked())
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
             event.accept()
             return
         elif event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Menu):
@@ -776,19 +836,28 @@ class BranchChipWidget(QFrame):
         screen = self.screen()
         if screen:
             screen_geom = screen.availableGeometry()
+            popup_max_width = max(1, screen_geom.width() - 20)
+            popup_max_height = max(1, screen_geom.height() - 40)
+            popup_min_width = min(POPUP_MIN_WIDTH, popup_max_width)
+            self.popup.setMinimumWidth(popup_min_width)
+            self.popup.setMaximumWidth(popup_max_width)
+            self.popup.setMaximumHeight(popup_max_height)
             popup_size = self.popup.sizeHint()
+            popup_width = min(max(popup_min_width, popup_size.width()), popup_max_width)
+            popup_height = min(popup_size.height(), popup_max_height)
+            self.popup.resize(popup_width, popup_height)
 
             x = chip_pos.x()
-            if x + popup_size.width() > screen_geom.right():
-                x = max(screen_geom.left() + 5, screen_geom.right() - popup_size.width() - 5)
+            if x + popup_width > screen_geom.right():
+                x = max(screen_geom.left() + 5, screen_geom.right() - popup_width - 5)
             if x < screen_geom.left():
                 x = screen_geom.left() + 5
 
             y = chip_pos.y()
-            if y + popup_size.height() > screen_geom.bottom():
+            if y + popup_height > screen_geom.bottom():
                 y = max(
                     screen_geom.top() + 5,
-                    chip_pos.y() - self.height() - popup_size.height() - 4,
+                    chip_pos.y() - self.height() - popup_height - 4,
                 )
 
             self.popup.move(x, y)
@@ -813,26 +882,43 @@ class BranchChipWidget(QFrame):
         checked_count = sum(1 for t in self.teams if t.is_checked)
         self.menu_button.setText(f"({checked_count}/{total_count}) ▾")
         self.menu_button.setToolTip(f"Переводчики ветки ({checked_count}/{total_count})")
+        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
+        self.menu_button.setAccessibleName(
+            f"Переводчики ветки {branch_name}, выбрано {checked_count} из {total_count}"
+        )
 
     def _select_all_teams(self):
+        changed = False
         for team in self.teams:
-            team.is_checked = True
-        self._on_team_checkbox_changed()
+            if not team.is_checked:
+                if team.container:
+                    with QSignalBlocker(team.container):
+                        team.container.setChecked(True)
+                team.is_checked = True
+                changed = True
+        if changed:
+            self._on_team_checkbox_changed()
 
     def _deselect_all_teams(self):
+        changed = False
         for team in self.teams:
-            team.is_checked = False
-        self._on_team_checkbox_changed()
+            if team.is_checked:
+                if team.container:
+                    with QSignalBlocker(team.container):
+                        team.container.setChecked(False)
+                team.is_checked = False
+                changed = True
+        if changed:
+            self._on_team_checkbox_changed()
 
     def _on_branch_state_changed(self, is_checked: bool):
-        self.setAccessibleDescription("Включена" if is_checked else "Выключена")
         if self.all_btn:
             self.all_btn.setEnabled(is_checked)
         if self.none_btn:
             self.none_btn.setEnabled(is_checked)
 
         for team in self.teams:
-            if team.is_menu_item:
+            if team.is_menu_item and team.container:
                 team.container.setEnabled(is_checked)
 
         self._update_active_property(is_checked)
@@ -841,7 +927,7 @@ class BranchChipWidget(QFrame):
     def _on_team_checkbox_changed(self, *args):
         self._update_menu_button_text()
 
-        branch_is_active = self._is_checked
+        branch_is_active = self.isChecked()
         has_active_teams = any(t.is_checked for t in self.teams) if self.teams else True
         is_empty = branch_is_active and not has_active_teams
         set_widget_property(self, "empty", is_empty)
@@ -849,9 +935,6 @@ class BranchChipWidget(QFrame):
         for team in self.teams:
             disabled_color = DISABLED_POPUP_TEXT_COLOR if team.is_menu_item else DISABLED_CHIP_TEXT_COLOR
             is_active = team.is_checked and branch_is_active
-
-            if team.is_menu_item:
-                team.container.setAccessibleDescription("Включен" if is_active else "Выключен")
 
             target_style = (
                 team.original_stylesheet
