@@ -4,9 +4,10 @@
 
 from typing import Any, Dict, List
 
-from PyQt6.QtCore import pyqtSignal, QTimer, Qt
+from PyQt6.QtCore import pyqtSignal, QSize, QTimer, Qt
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
+    QAbstractButton,
     QCheckBox,
     QFileDialog,
     QFrame,
@@ -16,6 +17,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -31,18 +33,36 @@ from .widgets import create_horizontal_separator, create_icon_button
 MAX_MENU_NOVEL_NAME_WIDTH = 320
 
 
+def format_chapter_count(count: int) -> str:
+    """Форматирует число глав с правильным склонением на русском языке."""
+    rem100 = count % 100
+    rem10 = count % 10
+    if 11 <= rem100 <= 19:
+        word = "глав"
+    elif rem10 == 1:
+        word = "глава"
+    elif 2 <= rem10 <= 4:
+        word = "главы"
+    else:
+        word = "глав"
+    return f"{count} {word}"
+
+
 class SettingsWidget(QWidget):
     """Виджет с настройками для скачивания"""
 
     settings_changed = pyqtSignal()
     cache_cleared = pyqtSignal()
+    formats_changed = pyqtSignal()
 
     def __init__(self, cache: ChapterCache):
         super().__init__()
         self.cache = cache
-        self.format_checkboxes = {}
+        self.format_checkboxes: Dict[str, QAbstractButton] = {}
         self.option_checkboxes = {}
         self.current_novel_id = None
+        self.download_panel = None
+        self.summary_label = None
         
         self._pending_updates = {}
         self._loading = False
@@ -72,11 +92,16 @@ class SettingsWidget(QWidget):
         content_frame = QFrame()
         content_frame.setObjectName("contentFrame")
         settings_layout = QVBoxLayout(content_frame)
+        settings_layout.setSpacing(4)
+
+        cache_header = QLabel("КЭШ")
+        cache_header.setObjectName("settingsSectionHeader")
+        settings_layout.addWidget(cache_header)
 
         cache_layout = QHBoxLayout()
         cache_layout.setContentsMargins(0, 0, 0, 0)
         
-        self.option_checkboxes["cache_chapters"] = QCheckBox("Использовать локальный кэш")
+        self.option_checkboxes["cache_chapters"] = QCheckBox("Локальный кэш")
         self.option_checkboxes["cache_chapters"].setToolTip(
             "Сохранять главы на устройстве и использовать их при повторных запросах"
         )
@@ -88,98 +113,201 @@ class SettingsWidget(QWidget):
             get_svg_icon(SVG_CLEAR_CACHE),
             "Очистка кэша",
             size=20,
-            icon_size=16,
+            icon_size=18,
+            object_name="clearCacheButton",
+            flat=True,
+            pointing_hand=True,
         )
-        self.clear_cache_button.setStyleSheet(
-            "QPushButton { background-color: #d44637; } QPushButton:hover { background-color: #e74c3c; }"
-        )
+        self.clear_cache_button.setAccessibleName("Очистить кэш")
+        self.clear_cache_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         
         cache_layout.addWidget(self.clear_cache_button)
         settings_layout.addLayout(cache_layout)
-        settings_layout.addSpacing(5)
+        settings_layout.addSpacing(6)
         
         self.clear_cache_button.clicked.connect(self._show_clear_cache_menu)
 
-        separator = create_horizontal_separator()
-        settings_layout.addWidget(separator)
-        settings_layout.addSpacing(5)
+        separator1 = create_horizontal_separator()
+        settings_layout.addWidget(separator1)
+        settings_layout.addSpacing(4)
 
-        self.option_checkboxes["download_cover"] = QCheckBox("Скачивать обложку")
-        self.option_checkboxes["download_cover"].setToolTip("Включает скачивание обложки новеллы")
+        content_header = QLabel("СОДЕРЖИМОЕ")
+        content_header.setObjectName("settingsSectionHeader")
+        settings_layout.addWidget(content_header)
+
+        self.option_checkboxes["download_cover"] = QCheckBox("Обложка")
+        self.option_checkboxes["download_cover"].setToolTip("Скачивать обложку новеллы")
         settings_layout.addWidget(self.option_checkboxes["download_cover"])
 
-        self.option_checkboxes["download_images"] = QCheckBox("Скачивать изображения из глав")
+        self.option_checkboxes["download_images"] = QCheckBox("Изображения в главах")
         self.option_checkboxes["download_images"].setToolTip(
-            "Включает скачивание изображений из глав"
+            "Скачивать изображения из глав"
         )
         settings_layout.addWidget(self.option_checkboxes["download_images"])
 
-        self.option_checkboxes["compress_images"] = QCheckBox("Сжимать изображения")
+        self.option_checkboxes["compress_images"] = QCheckBox("Сжатие изображений")
         self.option_checkboxes["compress_images"].setToolTip(
-            "Ограничение высоты/ширины изображений до 800px"
+            "Ограничивать высоту/ширину изображений до 800px"
         )
         settings_layout.addWidget(self.option_checkboxes["compress_images"])
+        settings_layout.addSpacing(6)
 
-        self.option_checkboxes["add_translator"] = QCheckBox("Добавлять данные о переводчике")
+        separator2 = create_horizontal_separator()
+        settings_layout.addWidget(separator2)
+        settings_layout.addSpacing(4)
+
+        style_header = QLabel("ОФОРМЛЕНИЕ")
+        style_header.setObjectName("settingsSectionHeader")
+        settings_layout.addWidget(style_header)
+
+        self.option_checkboxes["add_translator"] = QCheckBox("Данные о переводчике")
         self.option_checkboxes["add_translator"].setToolTip(
-            "Добавляет строку с переводчиком после названия главы"
+            "Добавлять строку с переводчиком после названия главы"
         )
         settings_layout.addWidget(self.option_checkboxes["add_translator"])
 
-        self.option_checkboxes["group_by_volumes"] = QCheckBox("Группировать главы по томам")
+        self.option_checkboxes["group_by_volumes"] = QCheckBox("Группировка глав по томам")
         self.option_checkboxes["group_by_volumes"].setToolTip(
-            "Группировка по томам вместо указания тома в названии главы"
+            "Группировать по томам вместо указания тома в названии главы"
         )
         settings_layout.addWidget(self.option_checkboxes["group_by_volumes"])
 
-        settings_layout.setSpacing(3)
-        formats_label = QLabel("Формат книги:")
-        formats_label.setStyleSheet("margin-top: 5px;")
-        settings_layout.addWidget(formats_label)
-
-        formats_layout = QGridLayout()
-        formats_layout.setSpacing(5)
-
-        for i, (format_name, creator_cls) in enumerate(CREATORS.items()):
-            checkbox = QCheckBox(format_name)
-            checkbox.setToolTip(creator_cls.description or format_name)
-
-            row = i // 4
-            col = i % 4
-            formats_layout.addWidget(checkbox, row, col)
-
-            self.format_checkboxes[format_name] = checkbox
-
-        settings_layout.addLayout(formats_layout)
-
-        path_label = QLabel("Каталог для сохранения:")
-        path_label.setStyleSheet("margin-top: 5px;")
-        settings_layout.addWidget(path_label)
-
-        path_layout = QHBoxLayout()
-        self.path_edit = QLineEdit()
-        self.path_edit.setMinimumHeight(28)
-        self.path_edit.setText("downloads")
-        self.path_edit.setReadOnly(True)
-        path_layout.addWidget(self.path_edit)
-
-        self.browse_button = QPushButton("...")
-        self.browse_button.setFixedWidth(30)
-        self.browse_button.setMinimumHeight(28)
-        self.browse_button.setToolTip("Выбрать каталог")
-        self.browse_button.clicked.connect(self._browse_directory)
-        path_layout.addWidget(self.browse_button)
-
-        settings_layout.addLayout(path_layout)
         settings_layout.addStretch()
         main_layout.addWidget(content_frame)
 
+        self.download_panel = self._create_download_panel()
+
+    def _create_download_panel(self) -> QFrame:
+        """Создает нижнюю панель с выбором форматов, каталогом и кнопкой скачивания."""
+        panel = QFrame()
+        panel.setObjectName("downloadPanel")
+
+        main_panel_layout = QHBoxLayout(panel)
+        main_panel_layout.setContentsMargins(10, 8, 10, 8)
+        main_panel_layout.setSpacing(14)
+
+        left_layout = QGridLayout()
+        left_layout.setSpacing(8)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+
+        formats_label = QLabel("ФОРМАТЫ")
+        formats_label.setObjectName("downloadSectionHeader")
+        left_layout.addWidget(formats_label, 0, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        formats_hbox = QHBoxLayout()
+        formats_hbox.setSpacing(8)
+        formats_hbox.setContentsMargins(0, 0, 0, 0)
+
+        for format_name, creator_cls in CREATORS.items():
+            btn = QPushButton(format_name)
+            btn.setObjectName("formatChip")
+            btn.setCheckable(True)
+            btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(creator_cls.description or format_name)
+            btn.setFixedSize(70, 28)
+            formats_hbox.addWidget(btn)
+            self.format_checkboxes[format_name] = btn
+
+        formats_hbox.addStretch()
+        left_layout.addLayout(formats_hbox, 0, 1)
+
+        path_label = QLabel("КАТАЛОГ")
+        path_label.setObjectName("downloadSectionHeader")
+        left_layout.addWidget(path_label, 1, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        path_hbox = QHBoxLayout()
+        path_hbox.setSpacing(6)
+        path_hbox.setContentsMargins(0, 0, 0, 0)
+
+        self.path_edit = QLineEdit()
+        self.path_edit.setFixedHeight(28)
+        self.path_edit.setText("downloads")
+        self.path_edit.setReadOnly(True)
+        self.path_edit.setAccessibleName("Каталог сохранения")
+        path_hbox.addWidget(self.path_edit, 1)
+
+        self.browse_button = QPushButton("...")
+        self.browse_button.setFixedWidth(32)
+        self.browse_button.setFixedHeight(28)
+        self.browse_button.setToolTip("Выбрать каталог")
+        self.browse_button.setAccessibleName("Выбрать каталог сохранения")
+        self.browse_button.clicked.connect(self._browse_directory)
+        path_hbox.addWidget(self.browse_button, 0)
+
+        left_layout.addLayout(path_hbox, 1, 1)
+        left_layout.setColumnStretch(0, 0)
+        left_layout.setColumnStretch(1, 1)
+
+        main_panel_layout.addLayout(left_layout, 1)
+
+        right_layout = QVBoxLayout()
+        right_layout.setSpacing(4)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.summary_label = QLabel("Новелла не загружена")
+        self.summary_label.setObjectName("downloadSummaryLabel")
+        self.summary_label.setProperty("state", "idle")
+        self.summary_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right_layout.addWidget(self.summary_label)
+
         self.download_button = QPushButton(" Скачать")
-        self.download_button.setMinimumHeight(40)
         self.download_button.setObjectName("downloadButton")
         self.download_button.setIcon(get_svg_icon(SVG_DOWNLOAD))
+        self.download_button.setIconSize(QSize(18, 18))
+        self.download_button.setMinimumSize(230, 46)
+        self.download_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        right_layout.addWidget(self.download_button)
 
-        main_layout.addWidget(self.download_button)
+        main_panel_layout.addLayout(right_layout, 0)
+
+        self.update_download_summary(novel_loaded=False, selected_chapters_count=0)
+
+        return panel
+
+    def update_download_summary(self, novel_loaded: bool, selected_chapters_count: int) -> None:
+        """Обновляет строку-сводку над кнопкой скачивания и доступность кнопки."""
+        if not hasattr(self, "summary_label") or self.summary_label is None:
+            return
+        if not hasattr(self, "download_button") or self.download_button is None:
+            return
+
+        selected_formats = self.get_selected_formats()
+        cache_only = (
+            self.option_checkboxes.get("cache_chapters") is not None
+            and self.option_checkboxes["cache_chapters"].isChecked()
+        )
+
+        if not novel_loaded:
+            self.summary_label.setText("Новелла не загружена")
+            self.summary_label.setProperty("state", "idle")
+            self.download_button.setEnabled(False)
+        elif selected_chapters_count == 0:
+            self.summary_label.setText("Не выбраны главы")
+            self.summary_label.setProperty("state", "warning")
+            self.download_button.setEnabled(False)
+        elif not selected_formats and not cache_only:
+            count_str = format_chapter_count(selected_chapters_count)
+            self.summary_label.setText(f"{count_str} → выберите формат")
+            self.summary_label.setProperty("state", "warning")
+            self.download_button.setEnabled(False)
+        else:
+            count_str = format_chapter_count(selected_chapters_count)
+            if selected_formats:
+                formats_str = ", ".join(selected_formats)
+            else:
+                formats_str = "только кэш"
+            self.summary_label.setText(f"{count_str} → {formats_str}")
+            self.summary_label.setProperty("state", "ready")
+            self.download_button.setEnabled(True)
+
+        self.summary_label.style().unpolish(self.summary_label)
+        self.summary_label.style().polish(self.summary_label)
+
+    def closeEvent(self, event):
+        if hasattr(self, "download_panel") and self.download_panel is not None and self.download_panel.parent() is None:
+            self.download_panel.close()
+        super().closeEvent(event)
 
     def _load_settings(self):
         """Загрузка настроек из модуля settings"""
@@ -195,14 +323,33 @@ class SettingsWidget(QWidget):
                 checkbox.setChecked(format_name in selected_formats)
         finally:
             self._loading = False
+        self._update_compress_enabled()
 
     def _connect_signals(self):
         """Подключение сигналов к слотам"""
         for key, checkbox in self.option_checkboxes.items():
             checkbox.stateChanged.connect(lambda state, k=key: self._save_option(k, bool(state)))
 
-        for checkbox in self.format_checkboxes.values():
-            checkbox.stateChanged.connect(self._save_formats)
+        if "download_cover" in self.option_checkboxes:
+            self.option_checkboxes["download_cover"].stateChanged.connect(lambda: self._update_compress_enabled())
+        if "download_images" in self.option_checkboxes:
+            self.option_checkboxes["download_images"].stateChanged.connect(lambda: self._update_compress_enabled())
+
+        for btn in self.format_checkboxes.values():
+            btn.toggled.connect(self._save_formats)
+
+    def _update_compress_enabled(self):
+        """Включает или выключает чекбокс сжатия в зависимости от выбора картинок/обложки."""
+        has_images = (
+            self.option_checkboxes.get("download_cover", None) is not None
+            and self.option_checkboxes.get("download_images", None) is not None
+            and (
+                self.option_checkboxes["download_cover"].isChecked()
+                or self.option_checkboxes["download_images"].isChecked()
+            )
+        )
+        if "compress_images" in self.option_checkboxes:
+            self.option_checkboxes["compress_images"].setEnabled(has_images)
 
     def _save_option(self, key: str, value: Any):
         """Сохранение отдельной настройки"""
@@ -211,6 +358,8 @@ class SettingsWidget(QWidget):
         settings.update(key, value)
         self._pending_updates[key] = value
         self._save_timer.start()
+        if key == "cache_chapters":
+            self.formats_changed.emit()
 
     def _save_formats(self):
         """Сохранение выбранных форматов"""
@@ -220,6 +369,7 @@ class SettingsWidget(QWidget):
         settings.update("selected_formats", selected)
         self._pending_updates["selected_formats"] = selected
         self._save_timer.start()
+        self.formats_changed.emit()
 
     def flush_pending_settings(self) -> None:
         """Принудительное сохранение настроек (например, при закрытии)"""

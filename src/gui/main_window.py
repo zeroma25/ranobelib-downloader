@@ -377,6 +377,11 @@ class MainWindow(QMainWindow):
         chapters_widget = self.__dict__.get("chapters_widget")
         if chapters_widget and hasattr(chapters_widget, "settings_widget"):
             chapters_widget.settings_widget.download_button.setEnabled(False)
+            if hasattr(chapters_widget.settings_widget, "summary_label") and chapters_widget.settings_widget.summary_label:
+                chapters_widget.settings_widget.summary_label.setText("Загрузка новеллы...")
+                chapters_widget.settings_widget.summary_label.setProperty("state", "idle")
+                chapters_widget.settings_widget.summary_label.style().unpolish(chapters_widget.settings_widget.summary_label)
+                chapters_widget.settings_widget.summary_label.style().polish(chapters_widget.settings_widget.summary_label)
 
         is_authenticated = self.auth_manager.is_authenticated()
         self.novel_info_worker = NovelInfoWorker(
@@ -417,8 +422,11 @@ class MainWindow(QMainWindow):
         has_valid_novel = bool(novel_info and chapters_data)
 
         chapters_widget = self.__dict__.get("chapters_widget")
-        if chapters_widget and hasattr(chapters_widget, "settings_widget"):
-            chapters_widget.settings_widget.download_button.setEnabled(has_valid_novel)
+        if chapters_widget:
+            if hasattr(chapters_widget, "_update_download_summary"):
+                chapters_widget._update_download_summary()
+            elif hasattr(chapters_widget, "settings_widget"):
+                chapters_widget.settings_widget.download_button.setEnabled(has_valid_novel)
 
         if self.__dict__.get("_close_requested"):
             self.close()
@@ -539,12 +547,10 @@ class MainWindow(QMainWindow):
     def _start_download(self):
         """Начало процесса загрузки выбранных глав"""
         if not self.novel_info or not self.chapters_data:
-            show_error_message(self, "Ошибка", "Сначала загрузите информацию о новелле")
             return
 
         selected_chapters = self.chapters_widget.get_selected_chapters()
         if not selected_chapters:
-            show_error_message(self, "Ошибка", "Не выбрано ни одной главы для загрузки")
             return
 
         settings_widget = self.chapters_widget.settings_widget
@@ -552,7 +558,6 @@ class MainWindow(QMainWindow):
         options = settings_widget.get_options()
         
         if not selected_formats and not options["cache_chapters"]:
-            show_error_message(self, "Ошибка", "Не выбран ни один формат для скачивания")
             return
 
         save_dir = settings_widget.get_save_directory()

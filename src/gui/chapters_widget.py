@@ -58,6 +58,7 @@ class ChaptersWidget(QWidget):
         self.team_colors = {}
         self.chapters_state = {}
         self.branch_priority: Dict[str, int] = {}
+        self._selected_chapters_count = 0
 
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
@@ -99,7 +100,7 @@ class ChaptersWidget(QWidget):
         header_layout = QHBoxLayout()
 
         self.chapters_label = QLabel(
-            '<b>Главы</b> <span style="font-weight:normal;">(Отображено: 0 | Отмечено: 0)</span>'
+            '<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Отображено: 0 · Отмечено: 0</span>'
         )
         font = self.chapters_label.font()
         font.setBold(False)
@@ -157,6 +158,15 @@ class ChaptersWidget(QWidget):
 
         main_layout.addWidget(self.splitter, 1)
 
+        bottom_container = QWidget()
+        bottom_layout = QVBoxLayout(bottom_container)
+        bottom_layout.setContentsMargins(5, 2, 5, 5)
+        bottom_layout.addWidget(self.settings_widget.download_panel)
+        main_layout.addWidget(bottom_container, 0)
+
+        self.download_panel = self.settings_widget.download_panel
+        self.download_button = self.settings_widget.download_button
+
         self.select_all_button.clicked.connect(
             lambda: self.chapters_tree.set_check_state_for_all_items(Qt.CheckState.Checked)
         )
@@ -167,8 +177,11 @@ class ChaptersWidget(QWidget):
         self.filter_widget.filters_changed.connect(self._on_filters_changed)
         self.filter_widget.branch_order_changed.connect(self._on_branch_order_changed)
         self.settings_widget.cache_cleared.connect(self.refresh_cached_chapters)
+        self.settings_widget.settings_changed.connect(self._update_download_summary)
+        self.settings_widget.formats_changed.connect(self._update_download_summary)
         self.chapters_tree.stats_changed.connect(self._update_stats_label)
         self._apply_tab_order()
+        self._update_download_summary()
 
     def clear(self):
         """Очищает виджет от информации о новелле."""
@@ -180,10 +193,12 @@ class ChaptersWidget(QWidget):
         self.branches = {}
         self.chapters_state = {}
         self.branch_priority = {}
+        self._selected_chapters_count = 0
         self.chapters_tree.clear_chapters_data()
         self.chapters_tree.set_novel_info(None)
         self.filter_widget.clear()
         self._update_stats_label(0, 0)
+        self._update_download_summary()
 
     def refresh_cached_chapters(self):
         """Публичный метод для обновления статуса кэширования глав."""
@@ -364,21 +379,34 @@ class ChaptersWidget(QWidget):
 
         self.chapters_tree.update_chapters_tree(filtered_volumes, self.chapters_state)
 
+    def flush_stats_updates(self) -> None:
+        """Сбрасывает отложенную фильтрацию и таймер пересчета статистики."""
+        self.flush_filter_updates()
+        self.chapters_tree.flush_stats_updates()
+
     def get_selected_chapters(self) -> List[Dict[str, Any]]:
         """Возвращает список выбранных для скачивания глав-переводов"""
-        self.flush_filter_updates()
+        self.flush_stats_updates()
         return self.chapters_tree.get_selected_chapters()
 
     def _update_stats_label(self, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""
+        self._selected_chapters_count = selected_translations
         self.chapters_label.setText(
-            f'<b>Главы</b> <span style="font-weight:normal;">(Отображено: {total_translations} | Отмечено: {selected_translations})</span>'
+            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Отображено: {total_translations} · Отмечено: {selected_translations}</span>'
         )
 
         is_visible = total_translations > 0
         self.select_all_button.setVisible(is_visible)
         self.select_default_button.setVisible(is_visible)
         self.deselect_all_button.setVisible(is_visible)
+        self._update_download_summary()
+
+    def _update_download_summary(self):
+        """Синхронизирует строку-сводку и доступность кнопки скачивания."""
+        novel_loaded = bool(self.novel_info and self.chapters_data)
+        if hasattr(self, "settings_widget") and hasattr(self.settings_widget, "update_download_summary"):
+            self.settings_widget.update_download_summary(novel_loaded, self._selected_chapters_count)
 
     def _apply_tab_order(self) -> None:
         """Устанавливает явный порядок перехода по Tab."""
@@ -386,12 +414,12 @@ class ChaptersWidget(QWidget):
             current = self.chapters_tree
 
             for w in self.filter_widget.get_focus_chain():
-                if w and w.isEnabled() and current.window() == w.window():
+                if w and current.window() == w.window():
                     QWidget.setTabOrder(current, w)
                     current = w
 
             for w in self.settings_widget.get_focus_chain():
-                if w and w.isEnabled() and current.window() == w.window():
+                if w and current.window() == w.window():
                     QWidget.setTabOrder(current, w)
                     current = w
         except Exception:

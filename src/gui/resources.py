@@ -117,7 +117,8 @@ SVG_DOWNLOAD = (
 
 SVG_CLEAR_CACHE = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="none" stroke="#fff" stroke-linecap="square" stroke-width="1.5" d="M3.265 16.43a3.79 3.79 0 0 1 3.696-2.948a3.79 3.79 0 0 1 3.79 3.79v.516a4 4 0 0 0 .84 2.45l1.244 1.606H2.03zm4.133-3.086 4.066-11.188m5.766 19.687h4.74m-6.35-3.638h4.74m-6.752-3.832h4.74"/>'
+    '<path fill="none" stroke="#e07a72" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" '
+    'd="M4 7h16m-10 4v6m4-6v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>'
     '</svg>'
 )
 

@@ -102,6 +102,10 @@ QCheckBox::indicator:hover {
     border-color: #2a82da;
 }
 
+QCheckBox:disabled {
+    color: #707070;
+}
+
 QCheckBox::indicator:disabled {
     background-color: #353535;
     border-color: #404040;
@@ -261,8 +265,105 @@ QProgressBar::chunk {
     background-color: #3a92ea;
 }
 
+#downloadButton:pressed {
+    background-color: #1b6cb8;
+}
+
 #downloadButton:disabled {
-    background-color: #555555;
+    background-color: #404040;
+    color: #888888;
+}
+
+/* Строка-сводка над кнопкой скачивания */
+QLabel#downloadSummaryLabel {
+    font-size: 11px;
+    color: #888888;
+    background: transparent;
+}
+
+QLabel#downloadSummaryLabel[state="ready"] {
+    color: #b0b0b0;
+    font-weight: 500;
+}
+
+QLabel#downloadSummaryLabel[state="warning"] {
+    color: #e07a72;
+}
+
+QLabel#downloadSummaryLabel[state="idle"] {
+    color: #888888;
+}
+
+/* Подзаголовки смысловых блоков настроек и панели скачивания */
+QLabel#settingsSectionHeader,
+QLabel#downloadSectionHeader {
+    color: #888888;
+    font-size: 10px;
+    font-weight: bold;
+}
+
+QLabel#settingsSectionHeader {
+    margin-top: 4px;
+    margin-bottom: 2px;
+}
+
+/* Переключатели-чипы форматов книги */
+QPushButton#formatChip {
+    background-color: #262626;
+    border: 1px solid #444444;
+    border-radius: 6px;
+    color: #b0b0b0;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 0;
+    text-align: center;
+}
+
+QPushButton#formatChip:hover {
+    border-color: #5a5a5a;
+    background-color: #2d2d2d;
+    color: #e0e0e0;
+}
+
+QPushButton#formatChip:focus {
+    border-color: #666666;
+}
+
+QPushButton#formatChip:checked {
+    background-color: #19354d;
+    border: 1px solid #2a82da;
+    color: #4ea1f5;
+    font-weight: bold;
+}
+
+QPushButton#formatChip:checked:hover {
+    background-color: #204260;
+    border-color: #3a92ea;
+    color: #64b5f6;
+}
+
+QPushButton#formatChip:checked:focus {
+    border-color: #4ea1f5;
+}
+
+/* Плоская кнопка очистки кэша */
+QPushButton#clearCacheButton {
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 0px;
+}
+
+QPushButton#clearCacheButton:hover {
+    background-color: rgba(224, 122, 114, 0.18);
+}
+
+QPushButton#clearCacheButton:focus {
+    background-color: rgba(224, 122, 114, 0.18);
+}
+
+QPushButton#clearCacheButton:pressed {
+    background-color: rgba(224, 122, 114, 0.35);
 }
 
 /* Стили для диалогов */
@@ -271,16 +372,19 @@ QDialog {
     color: #e0e0e0;
 }
 
-/* Стили для рамки контента */
-QFrame#contentFrame {
+/* Стили для рамки контента и нижней панели скачивания */
+QFrame#contentFrame,
+QFrame#downloadPanel {
     border: 1px solid #555555;
     border-radius: 4px;
 } 
 
 /* Тонкий горизонтальный разделитель */
 QFrame#menuSeparator {
-    background-color: #555555;
     border: none;
+    border-top: 1px solid #555555;
+    background: transparent;
+    max-height: 1px;
 }
 
 /* Стили для разделителя */

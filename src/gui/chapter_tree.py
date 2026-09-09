@@ -497,6 +497,11 @@ class ChapterTree(QTreeWidget):
 
             self._stats_update_timer.start(75)
 
+    def flush_stats_updates(self) -> None:
+        """Принудительно завершает отложенное обновление статистики глав."""
+        if self._stats_update_timer.isActive():
+            self._update_stats()
+
     def _update_stats(self):
         """Обновляет статистику выбранных глав"""
         self._stats_update_timer.stop()
