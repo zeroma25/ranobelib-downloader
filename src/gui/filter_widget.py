@@ -1178,7 +1178,7 @@ class ChipsContainerWidget(QWidget):
             painter.end()
 
 
-class TranslationFilterWidget(QWidget):
+class TranslationFilterWidget(QFrame):
     """Виджет для отображения и выбора фильтров веток в виде горизонтальных чипов."""
 
     filters_changed = pyqtSignal()
@@ -1186,6 +1186,7 @@ class TranslationFilterWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("translationFilterBar")
         self._branch_items: Dict[str, BranchWidgetItem] = {}
         self.team_colors: Dict[str, str] = {}
         self._all_branch_ids: Set[str] = set()
@@ -1198,7 +1199,7 @@ class TranslationFilterWidget(QWidget):
     def _setup_ui(self):
         """Настройка интерфейса виджета."""
         main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(5, 2, 5, 2)
+        main_layout.setContentsMargins(6, 4, 6, 4)
         main_layout.setSpacing(4)
 
         self.reset_btn = QToolButton(self)

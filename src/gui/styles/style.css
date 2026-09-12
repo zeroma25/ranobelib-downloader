@@ -1,9 +1,34 @@
-/* Темная тема для RanobeLIB Downloader */
+/* =========================================================================
+   Справочная таблица дизайн-токенов поверхностей (Surface Hierarchy):
+   surface-0     = #202020  (Корневой холст MainWindow, статус-бар)
+   surface-1     = #272727  (Панели первого уровня: mainToolBar, novelInfoBar, translationFilterBar, chapterTree, downloadPanel)
+   surface-2     = #2e2e2e  (Приподнятые карточки настроек settingsCard, активные блоки)
+   surface-inset = #1a1a1a  (Углубленные поля ввода QLineEdit)
+   row-alternate = #2e2e2e  (Чередующаяся строка дерева глав)
+   border-subtle = #383838  (Тонкие границы панелей surface-1)
+   border-card   = #3e3e3e  (Границы карточек surface-2)
+   accent-blue   = #2a82da  (Акцентный цвет действий и фокуса)
+   ========================================================================= */
 
 /* Основные стили для всего приложения */
 QWidget {
-    background-color: #2d2d2d;
     color: #e0e0e0;
+}
+
+QMainWindow,
+QMainWindow > QWidget#centralWidget {
+    background-color: #202020;
+}
+
+/* Прозрачный фон для внутренних контейнеров главного окна */
+QWidget#addressWidget {
+    background: transparent;
+    padding: 0px;
+    margin: 0px;
+}
+
+ChaptersWidget {
+    background: transparent;
 }
 
 /* Стили для кнопок */
@@ -48,10 +73,10 @@ QToolButton#loadButton:pressed {
 
 /* Стили для полей ввода */
 QLineEdit {
-    background-color: #1e1e1e;
-    border: 1px solid #555555;
+    background-color: #1a1a1a;
+    border: 1px solid #3e3e3e;
     border-radius: 4px;
-    padding: 4px;
+    padding: 4px 6px;
     color: #e0e0e0;
     selection-background-color: #2a82da;
 }
@@ -61,7 +86,8 @@ QLineEdit:focus {
 }
 
 QLineEdit:disabled {
-    background-color: #2a2a2a;
+    background-color: #222222;
+    border-color: #333333;
     color: #707070;
 }
 
@@ -193,39 +219,44 @@ QMenu#authMenu::item {
 
 /* Стили для строки состояния */
 QStatusBar {
-    background-color: #2d2d2d;
-    color: #e0e0e0;
+    background-color: #202020;
+    border-top: 1px solid #303030;
+    color: #a0a0a0;
 }
 
-/* Стили для панели инструментов */
-QToolBar {
-    background-color: #2d2d2d;
-    spacing: 2px;
+/* Стили для панели инструментов главного окна */
+QToolBar#mainToolBar {
+    background-color: #272727;
+    border: none;
+    border-bottom: 1px solid #333333;
+    padding: 0px;
+    margin: 0px;
+    spacing: 0px;
 }
 
-/* Стили для дерева */
-QTreeView {
-    background-color: #2a2a2a;
-    alternate-background-color: #353535;
-    border: 1px solid #555555;
-    border-radius: 4px;
+/* Стили для дерева глав */
+QTreeView#chapterTree {
+    background-color: #272727;
+    alternate-background-color: #2e2e2e;
+    border: 1px solid #383838;
+    border-radius: 6px;
 }
 
-QTreeView::item {
+QTreeView#chapterTree::item {
     height: 25px;
     color: #e0e0e0;
 }
 
-QTreeView::item:selected {
+QTreeView#chapterTree::item:selected {
     background-color: #314d68;
     color: #ffffff;
 }
 
-QHeaderView::section {
-    background-color: #3a3a3a;
+QTreeView#chapterTree QHeaderView::section {
+    background-color: #2f2f2f;
     color: #e0e0e0;
     padding: 4px;
-    border: 1px solid #555555;
+    border: 1px solid #383838;
 }
 
 /* Стили для текстовых полей */
@@ -303,7 +334,7 @@ QLabel#downloadSectionHeader {
 }
 
 QLabel#settingsSectionHeader {
-    margin-top: 4px;
+    margin-top: 0px;
     margin-bottom: 2px;
 }
 
@@ -372,17 +403,42 @@ QDialog {
     color: #e0e0e0;
 }
 
-/* Стили для рамки контента и нижней панели скачивания */
-QFrame#contentFrame,
+/* Стили для контейнера настроек и карточек */
+QFrame#contentFrame {
+    border: none;
+    background: transparent;
+}
+
+/* Карточки настроек (SettingsWidget) */
+QFrame#settingsCard {
+    background-color: #2e2e2e;
+    border: 1px solid #3e3e3e;
+    border-radius: 6px;
+}
+
+QFrame#settingsCard QLabel {
+    background: transparent;
+}
+
+QFrame#settingsCard QCheckBox {
+    background: transparent;
+}
+
+/* Стили для нижней панели скачивания */
 QFrame#downloadPanel {
-    border: 1px solid #555555;
-    border-radius: 4px;
-} 
+    background-color: #272727;
+    border: 1px solid #383838;
+    border-radius: 6px;
+}
+
+QFrame#downloadPanel QLabel {
+    background: transparent;
+}
 
 /* Тонкий горизонтальный разделитель */
 QFrame#menuSeparator {
     border: none;
-    border-top: 1px solid #555555;
+    border-top: 1px solid #383838;
     background: transparent;
     max-height: 1px;
 }
@@ -390,6 +446,7 @@ QFrame#menuSeparator {
 /* Стили для разделителя */
 QSplitter::handle {
     border: none;
+    background: transparent;
 }
 
 QSplitter::handle:horizontal {
@@ -404,7 +461,20 @@ QSplitter::handle:hover {
     background-color: #2a82da;
 } 
 
-/* Стили для информационной панели новеллы */
+/* ========================================================================= */
+/* Стили для информационной панели новеллы (novelInfoBar)                   */
+/* ========================================================================= */
+
+QFrame#novelInfoBar {
+    background-color: #272727;
+    border: 1px solid #383838;
+    border-radius: 6px;
+}
+
+QFrame#novelInfoBar QLabel {
+    background: transparent;
+}
+
 #novelTitleLabel {
     color: #e0e0e0;
 }
@@ -725,17 +795,22 @@ QDialog#downloadDialog QPlainTextEdit#dialogLogViewer {
    Стили для панели чипов фильтрации веток (TranslationFilterWidget)
    ========================================================================= */
 
+QFrame#translationFilterBar {
+    background-color: #272727;
+    border: 1px solid #383838;
+    border-radius: 6px;
+}
+
 /* Контейнер горизонтальной прокрутки чипов */
 QScrollArea#translationFilterScroll {
     background: transparent;
-    background-color: transparent;
     border: none;
     padding: 0px;
 }
 
+QScrollArea#translationFilterScroll > QWidget,
 QScrollArea#translationFilterScroll > QWidget > QWidget {
     background: transparent;
-    background-color: transparent;
 }
 
 /* Кнопки навигации влево/вправо при переполнении */

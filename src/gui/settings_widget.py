@@ -2,7 +2,7 @@
 Виджет с настройками для выбора формата скачивания и пути сохранения
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from PyQt6.QtCore import pyqtSignal, QSize, QTimer, Qt
 from PyQt6.QtGui import QFontMetrics
@@ -27,7 +27,7 @@ from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
-from .widgets import create_horizontal_separator, create_icon_button
+from .widgets import create_icon_button
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
@@ -78,12 +78,27 @@ class SettingsWidget(QWidget):
     def set_current_novel_id(self, novel_id: str):
         self.current_novel_id = novel_id
 
+    def _create_settings_card(self, title: str) -> Tuple[QFrame, QVBoxLayout]:
+        """Создает и настраивает отдельную карточку секции настроек."""
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(4)
+
+        header = QLabel(title)
+        header.setObjectName("settingsSectionHeader")
+        layout.addWidget(header)
+        return card, layout
+
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(4)
 
         settings_title_label = QLabel("Настройки")
+        settings_title_label.setObjectName("settingsTitleLabel")
         font = settings_title_label.font()
         font.setBold(True)
         settings_title_label.setFont(font)
@@ -92,11 +107,10 @@ class SettingsWidget(QWidget):
         content_frame = QFrame()
         content_frame.setObjectName("contentFrame")
         settings_layout = QVBoxLayout(content_frame)
-        settings_layout.setSpacing(4)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_layout.setSpacing(8)
 
-        cache_header = QLabel("КЭШ")
-        cache_header.setObjectName("settingsSectionHeader")
-        settings_layout.addWidget(cache_header)
+        cache_card, cache_card_layout = self._create_settings_card("КЭШ")
 
         cache_layout = QHBoxLayout()
         cache_layout.setContentsMargins(0, 0, 0, 0)
@@ -106,7 +120,6 @@ class SettingsWidget(QWidget):
             "Сохранять главы на устройстве и использовать их при повторных запросах"
         )
         cache_layout.addWidget(self.option_checkboxes["cache_chapters"])
-        
         cache_layout.addStretch()
 
         self.clear_cache_button = create_icon_button(
@@ -120,57 +133,45 @@ class SettingsWidget(QWidget):
         )
         self.clear_cache_button.setAccessibleName("Очистить кэш")
         self.clear_cache_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.clear_cache_button.clicked.connect(self._show_clear_cache_menu)
         
         cache_layout.addWidget(self.clear_cache_button)
-        settings_layout.addLayout(cache_layout)
-        settings_layout.addSpacing(6)
-        
-        self.clear_cache_button.clicked.connect(self._show_clear_cache_menu)
+        cache_card_layout.addLayout(cache_layout)
+        settings_layout.addWidget(cache_card)
 
-        separator1 = create_horizontal_separator()
-        settings_layout.addWidget(separator1)
-        settings_layout.addSpacing(4)
-
-        content_header = QLabel("СОДЕРЖИМОЕ")
-        content_header.setObjectName("settingsSectionHeader")
-        settings_layout.addWidget(content_header)
+        content_card, content_card_layout = self._create_settings_card("СОДЕРЖИМОЕ")
 
         self.option_checkboxes["download_cover"] = QCheckBox("Обложка")
         self.option_checkboxes["download_cover"].setToolTip("Скачивать обложку новеллы")
-        settings_layout.addWidget(self.option_checkboxes["download_cover"])
+        content_card_layout.addWidget(self.option_checkboxes["download_cover"])
 
         self.option_checkboxes["download_images"] = QCheckBox("Изображения в главах")
         self.option_checkboxes["download_images"].setToolTip(
             "Скачивать изображения из глав"
         )
-        settings_layout.addWidget(self.option_checkboxes["download_images"])
+        content_card_layout.addWidget(self.option_checkboxes["download_images"])
 
         self.option_checkboxes["compress_images"] = QCheckBox("Сжатие изображений")
         self.option_checkboxes["compress_images"].setToolTip(
             "Ограничивать высоту/ширину изображений до 800px"
         )
-        settings_layout.addWidget(self.option_checkboxes["compress_images"])
-        settings_layout.addSpacing(6)
+        content_card_layout.addWidget(self.option_checkboxes["compress_images"])
+        settings_layout.addWidget(content_card)
 
-        separator2 = create_horizontal_separator()
-        settings_layout.addWidget(separator2)
-        settings_layout.addSpacing(4)
-
-        style_header = QLabel("ОФОРМЛЕНИЕ")
-        style_header.setObjectName("settingsSectionHeader")
-        settings_layout.addWidget(style_header)
+        style_card, style_card_layout = self._create_settings_card("ОФОРМЛЕНИЕ")
 
         self.option_checkboxes["add_translator"] = QCheckBox("Данные о переводчике")
         self.option_checkboxes["add_translator"].setToolTip(
             "Добавлять строку с переводчиком после названия главы"
         )
-        settings_layout.addWidget(self.option_checkboxes["add_translator"])
+        style_card_layout.addWidget(self.option_checkboxes["add_translator"])
 
         self.option_checkboxes["group_by_volumes"] = QCheckBox("Группировка глав по томам")
         self.option_checkboxes["group_by_volumes"].setToolTip(
             "Группировать по томам вместо указания тома в названии главы"
         )
-        settings_layout.addWidget(self.option_checkboxes["group_by_volumes"])
+        style_card_layout.addWidget(self.option_checkboxes["group_by_volumes"])
+        settings_layout.addWidget(style_card)
 
         settings_layout.addStretch()
         main_layout.addWidget(content_frame)

@@ -13,11 +13,13 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStatusBar,
     QToolBar,
     QToolButton,
@@ -153,10 +155,11 @@ class MainWindow(QMainWindow):
 
         self.novel_info: Optional[Dict[str, Any]] = None
         self.chapters_data: List[Dict[str, Any]] = []
+        self.main_toolbar: Optional[QToolBar] = None
         self.url_input: Optional[UrlLineEdit] = None
         self.load_button: Optional[QToolButton] = None
         self.auth_button: Optional[QPushButton] = None
-        self.novel_info_bar: Optional[QWidget] = None
+        self.novel_info_bar: Optional[QFrame] = None
         self.novel_title_label: Optional[QLabel] = None
         self.info_icon_label: Optional[QLabel] = None
         self.about_button: Optional[QPushButton] = None
@@ -173,14 +176,14 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.statusbar)
         self.statusbar.showMessage("Готов к работе")
 
-        self._setup_ui()
-        self._setup_connections()
-
         app = QApplication.instance()
         if app and not app.styleSheet():
             stylesheet = load_stylesheet()
             if stylesheet:
                 app.setStyleSheet(stylesheet)
+
+        self._setup_ui()
+        self._setup_connections()
 
         self.resize(900, 620)
         self.settings = QSettings("RanobeLIB", "Downloader")
@@ -190,10 +193,17 @@ class MainWindow(QMainWindow):
             self.auth_manager.auth_changed.connect(self._on_auth_changed)
             self.auth_manager.status_message.connect(self.statusbar.showMessage)
 
+    def _apply_toolbar_layout_margins(self) -> None:
+        """Гарантирует нулевые отступы макета главного тулбара для точного выравнивания по сетке."""
+        if self.main_toolbar and self.main_toolbar.layout():
+            self.main_toolbar.layout().setContentsMargins(0, 0, 0, 0)
+            self.main_toolbar.layout().setSpacing(0)
+
     def showEvent(self, event):
         """Перехват события первого отображения окна для настройки кнопок."""
         super().showEvent(event)
         if not self._initial_layout_done:
+            self._apply_toolbar_layout_margins()
             button_height = self.url_input.height()
             if self.auth_button:
                 self.auth_manager.configure_auth_button(self.auth_button, button_height)
@@ -204,18 +214,21 @@ class MainWindow(QMainWindow):
     def _setup_ui(self):
         """Настройка пользовательского интерфейса"""
         central_widget = QWidget()
+        central_widget.setObjectName("centralWidget")
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
-        main_layout.setContentsMargins(5, 5, 5, 0)
+        main_layout.setContentsMargins(8, 6, 8, 6)
+        main_layout.setSpacing(6)
 
-        toolbar = QToolBar()
-        toolbar.setObjectName("mainToolBar")
-        toolbar.setMovable(False)
-        toolbar.setIconSize(QSize(16, 16))
-        self.addToolBar(toolbar)
+        self.main_toolbar = QToolBar()
+        self.main_toolbar.setObjectName("mainToolBar")
+        self.main_toolbar.setMovable(False)
+        self.main_toolbar.setIconSize(QSize(16, 16))
+        self.addToolBar(self.main_toolbar)
 
         address_layout = QHBoxLayout()
-        address_layout.setContentsMargins(10, 10, 10, 0)
+        address_layout.setContentsMargins(8, 6, 8, 6)
+        address_layout.setSpacing(6)
 
         self.url_input = UrlLineEdit()
         self.load_button = self.url_input.load_button
@@ -235,13 +248,15 @@ class MainWindow(QMainWindow):
         address_layout.addWidget(self.about_button)
 
         address_widget = QWidget()
+        address_widget.setObjectName("addressWidget")
+        address_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         address_widget.setLayout(address_layout)
-        toolbar.addWidget(address_widget)
+        self.main_toolbar.addWidget(address_widget)
 
-        self.novel_info_bar = QWidget()
+        self.novel_info_bar = QFrame()
         self.novel_info_bar.setObjectName("novelInfoBar")
         novel_info_layout = QHBoxLayout(self.novel_info_bar)
-        novel_info_layout.setContentsMargins(5, 0, 5, 0)
+        novel_info_layout.setContentsMargins(10, 6, 10, 6)
 
         self.novel_title_label = ElidedLabel(
             "Вставьте ссылку на новеллу и нажмите Enter для загрузки",
@@ -264,6 +279,8 @@ class MainWindow(QMainWindow):
 
         self.chapters_widget = ChaptersWidget(self.cache)
         main_layout.addWidget(self.chapters_widget, 1)
+
+        self._apply_toolbar_layout_margins()
 
     def _setup_connections(self):
         """Настройка сигналов и слотов"""
@@ -290,6 +307,12 @@ class MainWindow(QMainWindow):
             self._cancel_novel_loading()
         else:
             self._load_novel()
+
+    def restoreState(self, state, version: int = 0) -> bool:
+        """Переопределение restoreState для сохранения контракта отступов тулбара."""
+        result = super().restoreState(state, version)
+        self._apply_toolbar_layout_margins()
+        return result
 
     def _load_settings(self):
         """Загрузка настроек приложения"""

@@ -165,6 +165,7 @@ class ChapterTree(QTreeWidget):
 
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
+        self.setObjectName("chapterTree")
         self.setHeaderHidden(True)
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)

@@ -130,7 +130,7 @@ class ChaptersWidget(QWidget):
         """Настройка интерфейса виджета"""
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(2)
+        main_layout.setSpacing(6)
 
         self.filter_widget = TranslationFilterWidget()
         main_layout.addWidget(self.filter_widget)
@@ -139,7 +139,7 @@ class ChaptersWidget(QWidget):
 
         chapters_widget = QWidget()
         chapters_layout = QVBoxLayout(chapters_widget)
-        chapters_layout.setContentsMargins(5, 5, 5, 5)
+        chapters_layout.setContentsMargins(0, 0, 3, 0)
         chapters_layout.setSpacing(4)
 
         header_layout = QHBoxLayout()
@@ -198,7 +198,7 @@ class ChaptersWidget(QWidget):
 
         settings_container = QWidget()
         settings_layout = QVBoxLayout(settings_container)
-        settings_layout.setContentsMargins(5, 5, 5, 5)
+        settings_layout.setContentsMargins(3, 0, 0, 0)
 
         self.settings_widget = SettingsWidget(self.cache)
         self.chapters_tree.set_settings_widget(self.settings_widget)
@@ -219,7 +219,7 @@ class ChaptersWidget(QWidget):
 
         bottom_container = QWidget()
         bottom_layout = QVBoxLayout(bottom_container)
-        bottom_layout.setContentsMargins(5, 2, 5, 5)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
         bottom_layout.addWidget(self.settings_widget.download_panel)
         main_layout.addWidget(bottom_container, 0)
 
