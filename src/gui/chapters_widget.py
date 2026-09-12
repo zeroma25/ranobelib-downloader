@@ -1,12 +1,22 @@
 """
-Виджет для отображения и выбора глав
+Виджет для отображения и выбора глав новеллы с поддержкой поиска,
+фильтрации и компактного представления.
 """
 
+import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
+from PyQt6.QtGui import QKeyEvent, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..branches import (
     branch_sort_key,
@@ -17,13 +27,46 @@ from ..branches import (
 )
 from ..cache import ChapterCache
 from ..novel_service import get_novel_display_name
+from .branch_visual import (
+    BRANCH_SHAPES,
+    BranchVisualSpec,
+)
 from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
-from .resources import SVG_DESELECT_ALL, SVG_SELECT_ALL, SVG_SELECT_DEFAULT, get_svg_icon
+from .resources import (
+    SVG_DESELECT_ALL,
+    SVG_SEARCH,
+    SVG_SELECT_ALL,
+    SVG_SELECT_DEFAULT,
+    get_svg_icon,
+)
 from .settings_widget import SettingsWidget
-from .widgets import create_icon_button
+from .widgets import CursorAdaptiveLineEdit, create_icon_button
+
+logger = logging.getLogger(__name__)
 
 BRANCH_PRIORITY_FALLBACK = 999_999
+
+
+class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
+    """Поле поиска глав с иконкой и очисткой по Esc только при активном фокусе."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.search_action = self.addAction(
+            get_svg_icon(SVG_SEARCH),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self.search_action.triggered.connect(self.setFocus)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        if event.key() == Qt.Key.Key_Escape:
+            if self.text():
+                self.clear()
+            self.clearFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 @dataclass
@@ -33,7 +76,6 @@ class PrecomputedTranslation:
     teams: List[str]
     team_group: Tuple[str, ...]
     priority: int
-    key: Tuple[str, str, str]
 
 
 @dataclass
@@ -43,6 +85,7 @@ class PrecomputedChapter:
     volume: str
     number: str
     translations: List[PrecomputedTranslation]
+    search_text: str
 
 
 class ChaptersWidget(QWidget):
@@ -51,13 +94,14 @@ class ChaptersWidget(QWidget):
     def __init__(self, cache: ChapterCache):
         super().__init__()
         self.cache = cache
-        self.novel_info = None
-        self.chapters_data = None
+        self.novel_info: Optional[Dict[str, Any]] = None
+        self.chapters_data: Optional[List[Dict[str, Any]]] = None
         self._indexed_volumes: Dict[str, List[PrecomputedChapter]] = {}
-        self.branches = {}
-        self.team_colors = {}
-        self.chapters_state = {}
+        self.branches: Dict[str, Any] = {}
+        self.team_colors: Dict[str, str] = {}
+        self.chapters_state: Dict[Tuple[str, str, str], Qt.CheckState] = {}
         self.branch_priority: Dict[str, int] = {}
+        self._branch_shapes: Dict[str, str] = {}
         self._selected_chapters_count = 0
 
         self._filter_timer = QTimer(self)
@@ -77,7 +121,7 @@ class ChaptersWidget(QWidget):
             'parser': parser,
             'image_handler': image_handler
         }
-        
+
         if hasattr(self, 'chapters_tree') and hasattr(self.chapters_tree, 'set_api_components'):
             if self.novel_info:
                 self.chapters_tree.set_api_components(api, parser, image_handler, self.novel_info)
@@ -96,11 +140,12 @@ class ChaptersWidget(QWidget):
         chapters_widget = QWidget()
         chapters_layout = QVBoxLayout(chapters_widget)
         chapters_layout.setContentsMargins(5, 5, 5, 5)
+        chapters_layout.setSpacing(4)
 
         header_layout = QHBoxLayout()
 
         self.chapters_label = QLabel(
-            '<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Отображено: 0 · Отмечено: 0</span>'
+            '<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Глав: 0 · Переводов: 0 · Отмечено: 0</span>'
         )
         font = self.chapters_label.font()
         font.setBold(False)
@@ -133,6 +178,20 @@ class ChaptersWidget(QWidget):
         header_layout.addWidget(self.deselect_all_button)
 
         chapters_layout.addLayout(header_layout)
+
+        self.search_input = ChapterSearchLineEdit()
+        self.search_input.setObjectName("chapterSearchInput")
+        self.search_input.setPlaceholderText("Поиск по номеру или названию главы (Ctrl+F)...")
+        self.search_input.setAccessibleName("Поиск по номеру или названию главы")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setEnabled(False)
+        self.search_input.textChanged.connect(self._on_filters_changed)
+
+        search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        search_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        search_shortcut.activated.connect(self._focus_search_input)
+
+        chapters_layout.addWidget(self.search_input)
 
         self.chapters_tree = ChapterTree(self.cache)
         chapters_layout.addWidget(self.chapters_tree)
@@ -183,6 +242,12 @@ class ChaptersWidget(QWidget):
         self._apply_tab_order()
         self._update_download_summary()
 
+    def _focus_search_input(self) -> None:
+        """Фокусирует поле поиска при нажатии Ctrl+F."""
+        if self.search_input.isEnabled():
+            self.search_input.setFocus()
+            self.search_input.selectAll()
+
     def clear(self):
         """Очищает виджет от информации о новелле."""
         if hasattr(self, "_filter_timer"):
@@ -193,11 +258,16 @@ class ChaptersWidget(QWidget):
         self.branches = {}
         self.chapters_state = {}
         self.branch_priority = {}
+        self._branch_shapes = {}
         self._selected_chapters_count = 0
+        self.search_input.clear()
+        self.search_input.setEnabled(False)
+        if hasattr(self, "settings_widget") and self.settings_widget:
+            self.settings_widget.set_current_novel_id("")
         self.chapters_tree.clear_chapters_data()
         self.chapters_tree.set_novel_info(None)
         self.filter_widget.clear()
-        self._update_stats_label(0, 0)
+        self._update_stats_label(0, 0, 0)
         self._update_download_summary()
 
     def refresh_cached_chapters(self):
@@ -217,7 +287,7 @@ class ChaptersWidget(QWidget):
             self._update_chapters_tree()
 
     def _on_filters_changed(self):
-        """Слот для объединения серии сигналов фильтра через таймер (дебаунс)."""
+        """Слот для объединения серии сигналов фильтра/поиска через таймер (дебаунс)."""
         self._filter_timer.start(25)
 
     def update_chapters(self, novel_info: Dict[str, Any], chapters_data: List[Dict[str, Any]]):
@@ -226,26 +296,86 @@ class ChaptersWidget(QWidget):
             self._filter_timer.stop()
 
         self.novel_info = novel_info
-        self.chapters_data = chapters_data
+
+        merged_chapters: List[Dict[str, Any]] = []
+        chapter_by_vol_num: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for raw_ch in chapters_data or []:
+            vol_str = str(raw_ch.get("volume", "0"))
+            num_str = str(raw_ch.get("number", "0"))
+            key = (vol_str, num_str)
+            if key not in chapter_by_vol_num:
+                ch_copy = dict(raw_ch)
+                ch_copy["branches"] = list(raw_ch.get("branches", []) or [])
+                chapter_by_vol_num[key] = ch_copy
+                merged_chapters.append(ch_copy)
+            else:
+                existing_entry = chapter_by_vol_num[key]
+                if raw_ch.get("name") and raw_ch.get("name") != existing_entry.get("name"):
+                    logger.debug(
+                        f"Разные названия у дубликатов главы (том {vol_str}, номер {num_str}): "
+                        f"'{existing_entry.get('name')}' vs '{raw_ch.get('name')}'"
+                    )
+                existing_bids = {
+                    extract_branch_id(b)
+                    for b in existing_entry["branches"]
+                    if isinstance(b, (dict, Mapping))
+                }
+                for b in raw_ch.get("branches", []) or []:
+                    if isinstance(b, (dict, Mapping)):
+                        bid = extract_branch_id(b)
+                        if bid in existing_bids:
+                            existing_b = next(
+                                (x for x in existing_entry["branches"] if extract_branch_id(x) == bid),
+                                None,
+                            )
+                            if existing_b != b:
+                                logger.warning(
+                                    f"Конфликт дубликатов для главы том {vol_str}, номер {num_str}, ветка {bid}: "
+                                    f"существующая ветка отличается от новой. Использована первая запись."
+                                )
+                        else:
+                            existing_bids.add(bid)
+                            existing_entry["branches"].append(b)
+
+        self.chapters_data = merged_chapters
         self.chapters_state.clear()
         self._indexed_volumes.clear()
+        self.search_input.clear()
+        self.search_input.setEnabled(bool(self.chapters_data))
         self.chapters_tree.clear_chapters_data()
         self.chapters_tree.set_novel_info(novel_info)
-        
-        novel_id = str(novel_info.get("id", ""))
+
+        novel_id = str(novel_info.get("id", "")) if novel_info else ""
+        if hasattr(self, "settings_widget") and self.settings_widget:
+            self.settings_widget.set_current_novel_id(novel_id)
+
+        if not self.chapters_data:
+            self.branches.clear()
+            self.branch_priority.clear()
+            self._branch_shapes.clear()
+            self.filter_widget.update_filters({}, {})
+            self.chapters_tree.update_chapters_tree({}, {})
+            self._update_stats_label(0, 0, 0)
+            return
+
         novel_name = get_novel_display_name(novel_info, fallback_id=novel_id)
         cached_chapters: Set[Tuple[str, str, str]] = set()
         if novel_id:
             self.cache.save_novel_info(novel_id, str(novel_name))
-            self.settings_widget.set_current_novel_id(novel_id)
             try:
                 cached_chapters = self.cache.get_cached_chapters(novel_id)
             except Exception:
                 cached_chapters = set()
 
         self.chapters_tree.set_cached_chapters(cached_chapters)
-        self.branches = get_formatted_branches_with_teams(novel_info, chapters_data)
-        initial_order = compute_natural_branch_order(chapters_data, self.branches)
+        self.branches = get_formatted_branches_with_teams(novel_info, self.chapters_data)
+        initial_order = compute_natural_branch_order(self.chapters_data, self.branches)
+
+        self._branch_shapes = {
+            bid: BRANCH_SHAPES[idx % len(BRANCH_SHAPES)]
+            for idx, bid in enumerate(initial_order)
+        }
+        self.filter_widget.set_branch_shapes(self._branch_shapes)
 
         branch_team_groups_ordered = {bid: [] for bid in self.branches}
         seen_per_branch = {bid: set() for bid in self.branches}
@@ -267,18 +397,32 @@ class ChaptersWidget(QWidget):
                     seen_per_branch[branch_id].add(key_group)
 
         self.filter_widget.update_filters(
-            self.branches, branch_team_groups_ordered, branch_order=initial_order
+            self.branches,
+            branch_team_groups_ordered,
+            branch_order=initial_order,
+            branch_shapes=self._branch_shapes,
         )
         self.team_colors = self.filter_widget.get_team_colors()
         self.chapters_tree.set_team_colors(self.team_colors)
 
         current_order = self.filter_widget.get_branch_order() or initial_order
         self.branch_priority = {str(bid): idx for idx, bid in enumerate(current_order)}
+        self.chapters_tree.set_branch_priority_order(current_order)
+
+        specs = [
+            BranchVisualSpec(
+                branch_id=str(bid),
+                branch_name=self.branches.get(str(bid), {}).get("name", f"Ветка {bid}"),
+                shape=self._branch_shapes.get(str(bid), "circle"),
+            )
+            for bid in current_order
+        ]
+        self.chapters_tree.set_branch_specs(specs)
 
         if hasattr(self.chapters_tree, 'set_api_components') and hasattr(self, '_api_components'):
             self.chapters_tree.set_api_components(
                 self._api_components['api'],
-                self._api_components['parser'], 
+                self._api_components['parser'],
                 self._api_components['image_handler'],
                 self.novel_info
             )
@@ -287,16 +431,20 @@ class ChaptersWidget(QWidget):
         for chapter in self.chapters_data or []:
             vol_str = str(chapter.get("volume", "0"))
             num_str = str(chapter.get("number", "0"))
+            ch_name = str(chapter.get("name", "") or "").strip()
+
+            search_text = f"{num_str} глава {num_str} {ch_name}".casefold()
 
             precomputed_translations = []
             for branch in chapter.get("branches", []) or []:
+                if not isinstance(branch, (dict, Mapping)):
+                    continue
                 branch_id = extract_branch_id(branch)
                 display_group = extract_team_names(branch)
                 current_group_tuple = tuple(sorted(display_group))
                 teams = list(display_group)
 
                 priority = self.branch_priority.get(str(branch_id), BRANCH_PRIORITY_FALLBACK)
-                key = (vol_str, num_str, str(branch_id))
 
                 precomputed_translations.append(
                     PrecomputedTranslation(
@@ -304,7 +452,6 @@ class ChaptersWidget(QWidget):
                         teams=teams,
                         team_group=current_group_tuple,
                         priority=priority,
-                        key=key,
                     )
                 )
 
@@ -321,6 +468,7 @@ class ChaptersWidget(QWidget):
                     volume=vol_str,
                     number=num_str,
                     translations=precomputed_translations,
+                    search_text=search_text,
                 )
             )
 
@@ -333,11 +481,13 @@ class ChaptersWidget(QWidget):
     def _select_default_chapters(self):
         """Отмечает главы по умолчанию с учетом актуального порядка чипов."""
         order = self.filter_widget.get_branch_order()
+        self.chapters_tree.set_branch_priority_order(order)
         self.chapters_tree.select_default_chapters(branch_priority_order=order)
 
     def _on_branch_order_changed(self, new_order: List[str]):
         """Обработчик изменения порядка чипов веток перевода."""
         self.branch_priority = {str(bid): idx for idx, bid in enumerate(new_order)}
+        self.chapters_tree.set_branch_priority_order(new_order)
 
         for ch_list in self._indexed_volumes.values():
             for ch in ch_list:
@@ -349,33 +499,56 @@ class ChaptersWidget(QWidget):
         QTimer.singleShot(0, self._apply_tab_order)
 
     def _update_chapters_tree(self):
-        """Обновление дерева глав с учетом текущих фильтров"""
+        """Обновление дерева глав с учетом текущих фильтров и поискового запроса"""
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
 
         if not self.chapters_data or not self._indexed_volumes:
+            self.chapters_tree.update_chapters_tree({}, {})
+            self._update_stats_label(0, 0, 0)
             return
 
         self.chapters_state = self.chapters_tree.save_chapters_state()
 
         selected_branch_ids = self.filter_widget.get_selected_branch_ids()
-        selected_team_groups = self.filter_widget.get_selected_team_groups()
+        selected_team_groups = self.filter_widget.get_selected_branch_team_groups()
+        query = self.search_input.text().strip().casefold()
 
         filtered_volumes = {}
 
         for vol_str, ch_list in self._indexed_volumes.items():
             vol_chapters = []
             for ch in ch_list:
+                if query and query not in ch.search_text:
+                    continue
+
                 available_translations = [
                     {"id": t.branch_id, "teams": t.teams}
                     for t in ch.translations
-                    if t.branch_id in selected_branch_ids and t.team_group in selected_team_groups
+                    if t.branch_id in selected_branch_ids and (t.branch_id, t.team_group) in selected_team_groups
                 ]
                 if available_translations:
                     vol_chapters.append((ch.chapter_dict, available_translations))
 
             if vol_chapters:
                 filtered_volumes[vol_str] = vol_chapters
+
+        current_order = self.filter_widget.get_branch_order() or list(self.branches.keys())
+        self.chapters_tree.set_branch_priority_order(current_order)
+        active_branch_ids = {
+            str(bid) for bid in selected_branch_ids
+            if any(str(bid) == str(t_bid) for (t_bid, _) in selected_team_groups)
+        }
+        specs = [
+            BranchVisualSpec(
+                branch_id=str(bid),
+                branch_name=self.branches.get(str(bid), {}).get("name", f"Ветка {bid}"),
+                shape=self._branch_shapes.get(str(bid), "circle"),
+            )
+            for bid in current_order
+            if str(bid) in active_branch_ids
+        ]
+        self.chapters_tree.set_branch_specs(specs)
 
         self.chapters_tree.update_chapters_tree(filtered_volumes, self.chapters_state)
 
@@ -389,11 +562,11 @@ class ChaptersWidget(QWidget):
         self.flush_stats_updates()
         return self.chapters_tree.get_selected_chapters()
 
-    def _update_stats_label(self, total_translations: int, selected_translations: int):
+    def _update_stats_label(self, total_chapters: int, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""
         self._selected_chapters_count = selected_translations
         self.chapters_label.setText(
-            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Отображено: {total_translations} · Отмечено: {selected_translations}</span>'
+            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Глав: {total_chapters} · Переводов: {total_translations} · Отмечено: {selected_translations}</span>'
         )
 
         is_visible = total_translations > 0
@@ -409,18 +582,27 @@ class ChaptersWidget(QWidget):
             self.settings_widget.update_download_summary(novel_loaded, self._selected_chapters_count)
 
     def _apply_tab_order(self) -> None:
-        """Устанавливает явный порядок перехода по Tab."""
+        """Устанавливает явный порядок перехода по Tab: filter_widget -> search_input -> chapters_tree -> settings_widget."""
         try:
-            current = self.chapters_tree
-
+            last_filter_widget = None
             for w in self.filter_widget.get_focus_chain():
-                if w and current.window() == w.window():
-                    QWidget.setTabOrder(current, w)
-                    current = w
+                if w:
+                    if last_filter_widget and last_filter_widget.window() == w.window():
+                        QWidget.setTabOrder(last_filter_widget, w)
+                    last_filter_widget = w
+
+            current = last_filter_widget or self.filter_widget
+            if self.search_input and current.window() == self.search_input.window():
+                QWidget.setTabOrder(current, self.search_input)
+                current = self.search_input
+
+            if self.chapters_tree and current.window() == self.chapters_tree.window():
+                QWidget.setTabOrder(current, self.chapters_tree)
+                current = self.chapters_tree
 
             for w in self.settings_widget.get_focus_chain():
                 if w and current.window() == w.window():
                     QWidget.setTabOrder(current, w)
                     current = w
         except Exception:
-            pass 
+            pass

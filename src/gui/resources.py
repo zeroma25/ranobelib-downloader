@@ -171,6 +171,13 @@ SVG_RESET_ORDER = (
     '</svg>'
 )
 
+SVG_SEARCH = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+    'd="m21.5 21.5-6.4-6.4M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z"/>'
+    '</svg>'
+)
+
 
 def _fit_in_rect(renderer: QSvgRenderer, target_rect: QRect | QRectF) -> QRectF:
     """Вписывает SVG в заданную область с сохранением пропорций."""

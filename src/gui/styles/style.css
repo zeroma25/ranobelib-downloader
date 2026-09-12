@@ -444,6 +444,27 @@ QPushButton#deselectAllButton:pressed {
     padding-bottom: 1px;    /* компенсируем высоту */
 }
 
+/* Поле поиска по главам */
+QLineEdit#chapterSearchInput {
+    background-color: #242424;
+    border: 1px solid #444444;
+    border-radius: 4px;
+    padding: 3px 6px 3px 2px;
+    font-size: 11px;
+    color: #e0e0e0;
+}
+
+QLineEdit#chapterSearchInput:focus {
+    border-color: #2a82da;
+    background-color: #1e1e1e;
+}
+
+QLineEdit#chapterSearchInput:disabled {
+    background-color: #282828;
+    border-color: #383838;
+    color: #666666;
+}
+
 /* Стили для диалога предпросмотра */
 QDialog#previewDialog {
     background-color: #2d2d2d;

@@ -208,7 +208,107 @@ class _UrlIndicatorWidget(QWidget):
                 self._globe_renderer.render(painter, QRectF(0.0, 0.0, w, h))
 
 
-class UrlLineEdit(QLineEdit):
+def update_line_edit_cursor(
+    line_edit: QLineEdit,
+    x: float,
+    text_start_x: float,
+    text_end_x: float,
+) -> None:
+    """Переключает форму курсора QLineEdit: ArrowCursor над иконками/отступами, IBeamCursor над текстом."""
+    if not line_edit.isEnabled() or line_edit.isReadOnly():
+        if line_edit.cursor().shape() != Qt.CursorShape.ArrowCursor:
+            line_edit.setCursor(Qt.CursorShape.ArrowCursor)
+        return
+
+    if x < text_start_x or x >= text_end_x:
+        if line_edit.cursor().shape() != Qt.CursorShape.ArrowCursor:
+            line_edit.setCursor(Qt.CursorShape.ArrowCursor)
+    else:
+        if line_edit.cursor().shape() != Qt.CursorShape.IBeamCursor:
+            line_edit.setCursor(Qt.CursorShape.IBeamCursor)
+
+
+class CursorAdaptiveLineEdit(QLineEdit):
+    """Базовое поле ввода с адаптивной формой курсора мыши над иконками, кнопками и текстом."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMouseTracking(True)
+
+    def _get_text_start_x(self) -> float:
+        """Координата X фактического начала области ввода текста."""
+        left = float(self.textMargins().left())
+        for child in self.children():
+            if isinstance(child, QWidget) and child.isVisible():
+                geom = child.geometry()
+                if geom.center().x() < self.width() / 2:
+                    left = max(left, float(geom.right() + 1))
+        return left
+
+    def _get_text_end_x(self) -> float:
+        """Координата X фактического конца области ввода текста."""
+        right = float(self.width() - self.textMargins().right())
+        for child in self.children():
+            if isinstance(child, QWidget) and child.isVisible():
+                geom = child.geometry()
+                if geom.center().x() >= self.width() / 2:
+                    right = min(right, float(geom.left()))
+        return right
+
+    _leading_boundary_x = _get_text_start_x
+    _trailing_boundary_x = _get_text_end_x
+
+    def _update_mouse_cursor(self, x: float) -> None:
+        """Обновление формы курсора мыши."""
+        update_line_edit_cursor(self, x, self._get_text_start_x(), self._get_text_end_x())
+
+    def mouseMoveEvent(self, event: Optional[QMouseEvent]) -> None:
+        if event is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._update_mouse_cursor(event.position().x())
+            super().mouseMoveEvent(event)
+
+    def enterEvent(self, event: Optional[QEnterEvent]) -> None:
+        if event is not None:
+            self._update_mouse_cursor(event.position().x())
+            super().enterEvent(event)
+
+    def leaveEvent(self, event: Optional[QEvent]) -> None:
+        if self.isEnabled() and not self.isReadOnly():
+            self.setCursor(Qt.CursorShape.IBeamCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        if event is not None:
+            super().leaveEvent(event)
+
+    def changeEvent(self, event: Optional[QEvent]) -> None:
+        super().changeEvent(event)
+        if event is not None and event.type() == QEvent.Type.EnabledChange:
+            if not self.isEnabled():
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            else:
+                self.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def mousePressEvent(self, event: Optional[QMouseEvent]) -> None:
+        if not self.isEnabled():
+            super().mousePressEvent(event)
+            return
+
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+            x = event.position().x()
+            if x < self._get_text_start_x():
+                if not self.isReadOnly():
+                    self.setFocus()
+                    self.setCursorPosition(0)
+                event.accept()
+                return
+            if x >= self._get_text_end_x():
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+
+class UrlLineEdit(CursorAdaptiveLineEdit):
     """Поле ввода URL со встроенным индикатором состояния и кнопкой действия."""
 
     TEXT_MARGIN_LEFT: int = 19
@@ -218,7 +318,6 @@ class UrlLineEdit(QLineEdit):
         super().__init__(parent)
         self.setPlaceholderText("https://ranobelib.me/ru/book/...")
         self._state: str = "idle"
-        self.setMouseTracking(True)
 
         self.indicator = _UrlIndicatorWidget(self)
 
@@ -234,32 +333,13 @@ class UrlLineEdit(QLineEdit):
         self.setTextMargins(self.TEXT_MARGIN_LEFT, 0, self.TEXT_MARGIN_RIGHT, 0)
         self.textChanged.connect(self._on_text_changed)
 
-    def _get_text_start_x(self) -> int:
+    def _get_text_start_x(self) -> float:
         """Координата X фактического начала области ввода текста."""
-        return self.indicator.x() + self.indicator.width() + 2
+        return float(self.indicator.x() + self.indicator.width() + 2)
 
-    def _update_mouse_cursor(self, x: float) -> None:
-        """Переключение формы курсора мыши: стрелка над иконками/отступами, I-beam над текстом."""
-        if x < self._get_text_start_x() or x >= (self.width() - self.TEXT_MARGIN_RIGHT):
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-        else:
-            self.setCursor(Qt.CursorShape.IBeamCursor)
-
-    def mouseMoveEvent(self, event: Optional[QMouseEvent]) -> None:
-        if event is not None:
-            if not (event.buttons() & Qt.MouseButton.LeftButton):
-                self._update_mouse_cursor(event.position().x())
-            super().mouseMoveEvent(event)
-
-    def enterEvent(self, event: Optional[QEnterEvent]) -> None:
-        if event is not None:
-            self._update_mouse_cursor(event.position().x())
-            super().enterEvent(event)
-
-    def leaveEvent(self, event: Optional[QEvent]) -> None:
-        self.setCursor(Qt.CursorShape.IBeamCursor)
-        if event is not None:
-            super().leaveEvent(event)
+    def _get_text_end_x(self) -> float:
+        """Координата X фактического конца области ввода текста."""
+        return float(self.width() - self.TEXT_MARGIN_RIGHT)
 
     @property
     def state(self) -> str:

@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QEvent, QMimeData, QPoint, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, QRectF, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QDrag, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branches import branch_sort_key
+from .branch_visual import BRANCH_SHAPES, draw_shape, get_team_group_color
 from .resources import SVG_RESET_ORDER, SVG_TAG, get_svg_icon
 from .utils import repolish, set_widget_property
 from .widgets import create_horizontal_separator
@@ -442,6 +443,86 @@ class BranchTeamsPopup(QFrame):
         super().hideEvent(event)
 
 
+class TeamGridWidget(QWidget):
+    """Сетка цветных маркеров команд переводчиков на чипе ветки."""
+
+    def __init__(self, chip: "BranchChipWidget", parent: Optional[QWidget] = None):
+        super().__init__(parent or chip)
+        self.chip = chip
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        count = len(self.chip.teams)
+        if count == 0:
+            return QSize(0, 0)
+        if count == 1:
+            return QSize(12, 20)
+        cols = max(1, (count + 1) // 2)
+        cell_size = 7.5
+        gap = 2.0
+        pad = 2.0
+        w = int(cols * cell_size + max(0, cols - 1) * gap + 2 * pad + 0.5)
+        h = int(2 * cell_size + gap + 2 * pad + 0.5)
+        return QSize(w, h)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, event):
+        teams = self.chip.teams
+        if not teams:
+            return
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        shape = getattr(self.chip, "shape", "square")
+        is_branch_checked = self.chip.isChecked()
+
+        if len(teams) == 1:
+            team = teams[0]
+            size = 7.5
+            cx = self.width() / 2.0
+            cy = self.height() / 2.0
+            rect = QRectF(cx - size / 2.0, cy - size / 2.0, size, size)
+            color_hex = get_team_group_color(team.team_group, self.chip.team_colors)
+            color = QColor(color_hex)
+            draw_shape(
+                painter,
+                shape=shape,
+                target_rect=rect,
+                color=color,
+                is_filled=team.is_checked,
+                is_muted=not is_branch_checked,
+                stroke_width=1.1,
+            )
+        else:
+            cell_size = 7.5
+            gap = 2.0
+            pad = 2.0
+            block_h = 2 * cell_size + gap
+            y_start = (self.height() - block_h) / 2.0
+            for idx, team in enumerate(teams):
+                row = idx % 2
+                col = idx // 2
+                x = pad + col * (cell_size + gap)
+                y = y_start + row * (cell_size + gap)
+                rect = QRectF(x, y, cell_size, cell_size)
+                color_hex = get_team_group_color(team.team_group, self.chip.team_colors)
+                color = QColor(color_hex)
+                draw_shape(
+                    painter,
+                    shape=shape,
+                    target_rect=rect,
+                    color=color,
+                    is_filled=team.is_checked,
+                    is_muted=not is_branch_checked,
+                    stroke_width=1.1,
+                )
+        painter.end()
+
+
 class BranchChipWidget(QToolButton):
     """Виджет чипа ветки перевода с выпадающим меню переводчиков."""
 
@@ -454,6 +535,7 @@ class BranchChipWidget(QToolButton):
         branch_info: Dict[str, Any],
         team_groups: List[Tuple[str, ...]],
         team_colors: Dict[str, str],
+        shape: str = "square",
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
@@ -465,8 +547,9 @@ class BranchChipWidget(QToolButton):
         self.setProperty("menu_open", "false")
         self.branch_id = branch_id
         self.branch_info = branch_info
-        self.team_groups = team_groups
+        self.team_groups = list(team_groups) if team_groups else [("Неизвестный",)]
         self.team_colors = team_colors
+        self.shape = shape
         self.teams: List[TeamWidgetItem] = []
         self.popup: Optional[BranchTeamsPopup] = None
         self.all_btn: Optional[QuickMenuButton] = None
@@ -475,25 +558,6 @@ class BranchChipWidget(QToolButton):
         self._drag_start_pos: Optional[QPoint] = None
         self._press_modifiers = Qt.KeyboardModifier.NoModifier
         self._is_dragging: bool = False
-
-        self._is_single_matching_team = False
-        self._single_team_color = ""
-        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
-        if len(self.team_groups) == 1:
-            team_display_name = ", ".join(self.team_groups[0])
-            branch_clean = branch_name.strip().lower()
-            team_clean = team_display_name.strip().lower()
-            if branch_clean == team_clean:
-                self._is_single_matching_team = True
-            else:
-                branch_teams = {t.strip() for t in branch_clean.split(",") if t.strip()}
-                group_teams = {t.strip().lower() for t in self.team_groups[0] if t.strip()}
-                if branch_teams and branch_teams == group_teams:
-                    self._is_single_matching_team = True
-
-            if self._is_single_matching_team:
-                first_team = self.team_groups[0][0] if self.team_groups[0] else ""
-                self._single_team_color = self.team_colors.get(first_team, "#e0e0e0")
 
         self.setFixedHeight(CHIP_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -522,83 +586,37 @@ class BranchChipWidget(QToolButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 1, 1, 1)
+        layout.setSpacing(4)
 
         branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
-        self.setAccessibleName(f"Ветка {branch_name}")
 
-        chapter_count = self.branch_info.get("chapter_count", 0)
-        if self.team_groups:
-            team_names = list(dict.fromkeys(t for group in self.team_groups for t in group if t))
-        else:
-            team_names = self.branch_info.get("team_names", [])
+        self.name_label = QLabel(branch_name)
+        self.name_label.setObjectName("branchChipTitle")
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        self.name_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        font = self.name_label.font()
+        font.setBold(True)
+        self.name_label.setFont(font)
+        self.name_label.setContentsMargins(0, 0, 2, 0)
+        layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        tooltip_lines = [f"Ветка: {branch_name}"]
-        if team_names and not self._is_single_matching_team:
-            tooltip_lines.append(f"Переводчики: {', '.join(team_names)}")
-        if chapter_count > 0:
-            tooltip_lines.append(f"Глав: {chapter_count}")
-        self.setToolTip("\n".join(tooltip_lines))
+        self.popup = BranchTeamsPopup(self)
+        self._populate_teams_popup()
 
-        if self._is_single_matching_team:
-            layout.setContentsMargins(8, 0, 8, 0)
-            layout.setSpacing(0)
+        self.grid_widget = TeamGridWidget(self)
+        layout.addWidget(self.grid_widget, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-            self.name_label = QLabel(branch_name)
-            self.name_label.setObjectName("branchChipTitle")
-            self.name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            self.name_label.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            self.name_label.setStyleSheet(
-                f"color: {self._single_team_color}; font-style: italic; font-weight: normal; background: transparent;"
-            )
-            layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.menu_button = ChipMenuButton(self)
+        self.menu_button.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
+        self.menu_button.clicked.connect(lambda: self._toggle_teams_popup())
+        layout.addWidget(self.menu_button)
 
-            group_tuple = self.team_groups[0]
-            orig_style = f"color: {self._single_team_color}; font-style: italic; font-weight: normal; background: transparent;"
-            team_item = TeamWidgetItem(
-                container=None,
-                is_checked=True,
-                name_label=self.name_label,
-                original_stylesheet=orig_style,
-                team_group=tuple(sorted(group_tuple)),
-                chip=self,
-            )
-            self.teams.append(team_item)
-
-            self.menu_button = None
-            self.popup = None
-        else:
-            self.name_label = QLabel(branch_name)
-            self.name_label.setObjectName("branchChipTitle")
-            self.name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            self.name_label.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            font = self.name_label.font()
-            font.setBold(True)
-            self.name_label.setFont(font)
-
-            if self.team_groups:
-                layout.setContentsMargins(6, 1, 1, 1)
-                layout.setSpacing(0)
-                self.name_label.setContentsMargins(0, 0, 4, 0)
-                layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
-
-                self.menu_button = ChipMenuButton(self)
-                self.menu_button.setSizePolicy(
-                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
-                )
-                self.menu_button.clicked.connect(lambda: self._toggle_teams_popup())
-                layout.addWidget(self.menu_button)
-
-                self.popup = BranchTeamsPopup(self)
-                self._populate_teams_popup()
-                self._update_menu_button_text()
-            else:
-                layout.setContentsMargins(6, 0, 6, 0)
-                layout.setSpacing(4)
-                layout.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
-                self.menu_button = None
-                self.popup = None
+        self._update_menu_button_text()
+        self._update_chip_tooltip()
 
     def mouseMoveEvent(self, event):
         if self.menu_button and self.menu_button.width() > 0:
@@ -809,7 +827,7 @@ class BranchChipWidget(QToolButton):
             color = self.team_colors.get(first_team, "#e0e0e0")
 
             name_lbl = QLabel(display_name)
-            orig_style = f"color: {color}; font-style: italic; background: transparent;"
+            orig_style = f"color: {color}; font-style: normal; background: transparent;"
             name_lbl.setStyleSheet(orig_style)
 
             team_item = TeamWidgetItem(
@@ -885,17 +903,55 @@ class BranchChipWidget(QToolButton):
             self.popup.hide()
         super().hideEvent(event)
 
+    @property
+    def _is_single_matching_team(self) -> bool:
+        if len(self.teams) != 1:
+            return False
+        branch_name = self.branch_info.get("name", "")
+        branch_teams = {t.strip() for t in branch_name.split(",") if t.strip()}
+        item_teams = set(self.teams[0].team_group)
+        return bool(branch_teams and branch_teams == item_teams)
+
+    def _update_chip_tooltip(self):
+        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
+        total_count = len(self.teams)
+        checked_count = sum(1 for t in self.teams if t.is_checked)
+        state_str = "включена" if self.isChecked() else "выключена"
+        tooltip_lines = [f"Ветка {branch_name}: {state_str}"]
+
+        if not self._is_single_matching_team:
+            if self.teams:
+                team_names = list(dict.fromkeys(t for item in self.teams for t in item.team_group if t))
+            elif self.team_groups:
+                team_names = list(dict.fromkeys(t for group in self.team_groups for t in group if t))
+            else:
+                team_names = self.branch_info.get("team_names", [])
+            if team_names:
+                tooltip_lines.append(f"Переводчики: {', '.join(team_names)}")
+
+        tooltip_lines.append(f"Выбрано переводчиков: {checked_count} из {total_count}")
+
+        chapter_count = self.branch_info.get("chapter_count", 0)
+        if chapter_count > 0:
+            tooltip_lines.append(f"Глав: {chapter_count}")
+
+        self.setToolTip("\n".join(tooltip_lines))
+        self.setAccessibleName(f"Ветка {branch_name}, {state_str}, выбрано групп {checked_count} из {total_count}")
+
+
     def _update_menu_button_text(self):
         if not self.menu_button or not self.teams:
             return
+        self.menu_button.setText("▾")
+        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
         total_count = len(self.teams)
         checked_count = sum(1 for t in self.teams if t.is_checked)
-        self.menu_button.setText(f"({checked_count}/{total_count}) ▾")
-        self.menu_button.setToolTip(f"Переводчики ветки ({checked_count}/{total_count})")
-        branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
         self.menu_button.setAccessibleName(
-            f"Переводчики ветки {branch_name}, выбрано {checked_count} из {total_count}"
+            f"Переводчики ветки {branch_name}: выбрано {checked_count} из {total_count}"
         )
+        self._update_chip_tooltip()
+        if hasattr(self, "grid_widget"):
+            self.grid_widget.update()
 
     def _select_all_teams(self):
         changed = False
@@ -932,6 +988,9 @@ class BranchChipWidget(QToolButton):
                 team.container.setEnabled(is_checked)
 
         self._update_active_property(is_checked)
+        self._update_chip_tooltip()
+        if hasattr(self, "grid_widget"):
+            self.grid_widget.update()
         self._on_team_checkbox_changed()
 
     def _on_team_checkbox_changed(self, *args):
@@ -949,10 +1008,13 @@ class BranchChipWidget(QToolButton):
             target_style = (
                 team.original_stylesheet
                 if is_active
-                else f"color: {disabled_color}; text-decoration: line-through; font-style: italic; background: transparent;"
+                else f"color: {disabled_color}; text-decoration: line-through; font-style: normal; background: transparent;"
             )
             if team.name_label.styleSheet() != target_style:
                 team.name_label.setStyleSheet(target_style)
+
+        if hasattr(self, "grid_widget"):
+            self.grid_widget.update()
 
         self.filters_changed.emit()
 
@@ -1128,6 +1190,7 @@ class TranslationFilterWidget(QWidget):
         self.team_colors: Dict[str, str] = {}
         self._all_branch_ids: Set[str] = set()
         self._all_team_groups: Set[Tuple[str, ...]] = set()
+        self._all_branch_team_groups: Set[Tuple[str, Tuple[str, ...]]] = set()
         self._default_branch_order: List[str] = []
         self._current_branch_order: List[str] = []
         self._setup_ui()
@@ -1250,6 +1313,7 @@ class TranslationFilterWidget(QWidget):
         self.team_colors = {}
         self._all_branch_ids = set()
         self._all_team_groups = set()
+        self._all_branch_team_groups = set()
         self._default_branch_order = []
         self._current_branch_order = []
         if hasattr(self, "reset_btn"):
@@ -1270,6 +1334,7 @@ class TranslationFilterWidget(QWidget):
         branches: Dict[str, Dict[str, Any]],
         team_groups_by_branch: Dict[str, List[Tuple[str, ...]]],
         branch_order: Optional[List[str]] = None,
+        branch_shapes: Optional[Dict[str, str]] = None,
     ):
         """Обновление фильтров на основе данных о ветках и командах."""
         self._clear_state()
@@ -1279,12 +1344,19 @@ class TranslationFilterWidget(QWidget):
             return
 
         self._all_branch_ids = set(branches.keys())
+        self._all_branch_team_groups = {
+            (bid, tuple(sorted(g)))
+            for bid, teams in team_groups_by_branch.items()
+            for g in (teams or [("Неизвестный",)])
+            if g
+        }
         self._all_team_groups = {
             tuple(sorted(g))
             for teams in team_groups_by_branch.values()
-            for g in teams
+            for g in (teams or [("Неизвестный",)])
             if g
         }
+        self._branch_shapes = dict(branch_shapes or {})
 
         global_team_groups_ordered = []
         seen_global_keys = set()
@@ -1337,15 +1409,22 @@ class TranslationFilterWidget(QWidget):
 
         self.setVisible(True)
 
-        for branch_id in effective_order:
+        for idx, branch_id in enumerate(effective_order):
             branch_info = branches[branch_id]
             teams_in_branch = team_groups_by_branch.get(branch_id, [])
+            if not teams_in_branch:
+                teams_in_branch = [("Неизвестный",)]
+
+            shape = self._branch_shapes.get(
+                branch_id, BRANCH_SHAPES[idx % len(BRANCH_SHAPES)]
+            )
 
             chip = BranchChipWidget(
                 branch_id=branch_id,
                 branch_info=branch_info,
                 team_groups=teams_in_branch,
                 team_colors=self.team_colors,
+                shape=shape,
                 parent=self.chips_container,
             )
 
@@ -1363,6 +1442,15 @@ class TranslationFilterWidget(QWidget):
         self.chips_layout.addStretch()
         self._update_reset_button_state()
         self._update_nav_buttons()
+
+    def set_branch_shapes(self, branch_shapes: Dict[str, str]) -> None:
+        """Обновляет формы для чипов веток."""
+        self._branch_shapes = dict(branch_shapes)
+        for chip in self.get_chips():
+            if chip.branch_id in self._branch_shapes:
+                chip.shape = self._branch_shapes[chip.branch_id]
+                if hasattr(chip, "grid_widget"):
+                    chip.grid_widget.update()
 
     def get_chips(self) -> List[BranchChipWidget]:
         """Возвращает список чипов в текущем визуальном порядке в layout."""
@@ -1472,15 +1560,28 @@ class TranslationFilterWidget(QWidget):
         }
 
     def get_selected_team_groups(self) -> Set[Tuple[str, ...]]:
-        """Возвращает множество выбранных групп-команд (в виде кортежей)."""
+        """Возвращает множество выбранных групп команд."""
         if not self._branch_items:
             return set(self._all_team_groups)
-        selected_groups = set()
-        for item in self._branch_items.values():
+        selected = set()
+        for branch_id, item in self._branch_items.items():
             for team in item.teams:
                 if team.isChecked():
-                    selected_groups.add(team.team_group)
+                    selected.add(team.team_group)
+        return selected
+
+    def get_selected_branch_team_groups(self) -> Set[Tuple[str, Tuple[str, ...]]]:
+        """Возвращает множество выбранных пар (branch_id, team_group)."""
+        if not self._branch_items:
+            return set(self._all_branch_team_groups)
+        selected_groups = set()
+        for branch_id, item in self._branch_items.items():
+            if item.isChecked():
+                for team in item.teams:
+                    if team.isChecked():
+                        selected_groups.add((branch_id, team.team_group))
         return selected_groups
+
 
     def get_team_colors(self) -> Dict[str, str]:
         """Возвращает словарь цветов для команд."""
