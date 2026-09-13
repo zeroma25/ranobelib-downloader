@@ -116,6 +116,15 @@ def format_duration(seconds: float) -> str:
 class StepWidget(QFrame):
     """Виджет отображения отдельного шага пайплайна."""
 
+    PROGRESS_BAR_HEIGHT = 18
+    DYNAMIC_MARGIN_TOP = 2
+    DYNAMIC_MARGIN_BOTTOM = 2
+    DYNAMIC_VERTICAL_MARGINS = DYNAMIC_MARGIN_TOP + DYNAMIC_MARGIN_BOTTOM
+    STEP_CONTENT_SPACING = 3
+    PROGRESS_EXPANSION_HEIGHT = (
+        PROGRESS_BAR_HEIGHT + DYNAMIC_VERTICAL_MARGINS + STEP_CONTENT_SPACING
+    )
+
     details_requested = pyqtSignal()
     open_file_requested = pyqtSignal(str)
     open_folder_requested = pyqtSignal(str)
@@ -132,7 +141,7 @@ class StepWidget(QFrame):
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(3)
+        layout.setSpacing(self.STEP_CONTENT_SPACING)
 
         self.main_row = QHBoxLayout()
         self.main_row.setContentsMargins(0, 0, 0, 0)
@@ -208,7 +217,9 @@ class StepWidget(QFrame):
         self.dynamic_container = QWidget()
         self.dynamic_container.setObjectName("dynamicContainer")
         self.dynamic_layout = QVBoxLayout(self.dynamic_container)
-        self.dynamic_layout.setContentsMargins(28, 2, 0, 2)
+        self.dynamic_layout.setContentsMargins(
+            28, self.DYNAMIC_MARGIN_TOP, 0, self.DYNAMIC_MARGIN_BOTTOM
+        )
         self.dynamic_layout.setSpacing(4)
         layout.addWidget(self.dynamic_container)
         self.dynamic_container.hide()
@@ -216,7 +227,7 @@ class StepWidget(QFrame):
         self.progress_bar = QProgressBar()
         self.progress_bar.setObjectName("stepProgressBar")
         self.progress_bar.setTextVisible(True)
-        self.progress_bar.setFixedHeight(18)
+        self.progress_bar.setFixedHeight(self.PROGRESS_BAR_HEIGHT)
         self.progress_bar.hide()
         self.dynamic_layout.addWidget(self.progress_bar)
 
@@ -519,7 +530,7 @@ class DownloadWorker(QThread):
 
 
 class LogViewer(QPlainTextEdit):
-    """Виджет для отображения журнала операций."""
+    """Виджет для отображения журнала операций с автоматической прокруткой."""
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -527,6 +538,33 @@ class LogViewer(QPlainTextEdit):
         self.setUndoRedoEnabled(False)
         self.setMinimumHeight(100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._auto_scroll = True
+        self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+
+    def _on_scroll_changed(self, value: int):
+        """Отслеживание ручной прокрутки: если пользователь отмотал вверх, автоскролл приостанавливается."""
+        scrollbar = self.verticalScrollBar()
+        self._auto_scroll = value >= (scrollbar.maximum() - 4)
+
+    def _scroll_to_bottom(self):
+        """Принудительная прокрутка к концу содержимого."""
+        scrollbar = self.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def appendPlainText(self, text: str):
+        super().appendPlainText(text)
+        if self._auto_scroll:
+            self._scroll_to_bottom()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._auto_scroll:
+            self._scroll_to_bottom()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._auto_scroll:
+            self._scroll_to_bottom()
 
 
 class DownloadDialog(QDialog):
@@ -568,9 +606,11 @@ class DownloadDialog(QDialog):
 
         self._steps: Dict[str, PipelineStep] = {}
         self._step_widgets: Dict[str, StepWidget] = {}
+        self._base_dialog_height: Optional[int] = None
+        self._collapsed_height: Optional[int] = None
 
         self._setup_ui()
-        self._update_height_constraint()
+        self._init_geometry()
         self._init_timer()
         self._start_download()
 
@@ -657,6 +697,7 @@ class DownloadDialog(QDialog):
         accordion_layout.addWidget(self.log_text, 1)
 
         dialog_layout.addLayout(accordion_layout, 1)
+        dialog_layout.addStretch(0)
 
         footer_layout = QHBoxLayout()
         footer_layout.setContentsMargins(0, 2, 0, 0)
@@ -756,29 +797,79 @@ class DownloadDialog(QDialog):
             self._step_widgets[key].render(step)
         self._update_height_constraint()
 
-    def _update_height_constraint(self):
-        """Управление ограничением высоты окна в зависимости от состояния журнала."""
-        if not hasattr(self, "toggle_log_btn") or not hasattr(self, "log_text"):
-            return
+    def _get_progress_bar_expansion_height(self) -> int:
+        """Вычисление фактической дополнительной высоты для активного шага с прогресс-баром."""
+        target_step = self._step_widgets.get("chapters") or self._step_widgets.get("images")
+        if target_step is not None:
+            h_before = target_step.sizeHint().height()
+            target_step.progress_bar.show()
+            target_step.dynamic_container.show()
+            target_step.layout().activate()
+            h_after = target_step.sizeHint().height()
+            target_step.progress_bar.hide()
+            target_step.dynamic_container.hide()
+            target_step.layout().activate()
+            self._activate_layouts()
+            delta = h_after - h_before
+            if delta > 0:
+                return delta
+        if any(key in self._steps for key in ("chapters", "images")):
+            return StepWidget.PROGRESS_EXPANSION_HEIGHT
+        return 0
 
+    def _activate_layouts(self):
+        """Активация и инвалидация компоновщиков для актуализации sizeHint."""
         if hasattr(self, "steps_container") and self.steps_container.layout():
             self.steps_container.layout().activate()
+            self.steps_container.adjustSize()
         if self.layout():
             self.layout().invalidate()
             self.layout().activate()
 
+    def _init_geometry(self):
+        """Начальная калибровка геометрии окна с резервом под прогресс-бар."""
+        self.ensurePolished()
+        self._activate_layouts()
+        self.setMaximumHeight(16777215)
+
+        needed_h = self.sizeHint().height()
+        expansion = self._get_progress_bar_expansion_height()
+        init_h = needed_h + expansion
+
+        self.adjustSize()
+        self.resize(max(600, self.width()), init_h)
+        self.setMinimumHeight(init_h)
+        self._base_dialog_height = init_h
+        self._collapsed_height = self.height()
+
+    def _update_height_constraint(self):
+        """Синхронизация геометрии окна: мягкое увеличение при нехватке места без обратного схлопывания."""
+        if not hasattr(self, "toggle_log_btn") or not hasattr(self, "log_text"):
+            return
+
+        self._activate_layouts()
+        self.setMaximumHeight(16777215)
+
+        needed_h = self.sizeHint().height()
+
         if self.toggle_log_btn.isChecked():
-            self.setMinimumHeight(0)
-            self.setMaximumHeight(16777215)
-            self.adjustSize()
-            min_h = self.sizeHint().height()
+            min_h = max(
+                self.minimumSizeHint().height(),
+                needed_h,
+            )
             self.setMinimumHeight(min_h)
+            if needed_h > self.height():
+                self.resize(self.width(), needed_h)
         else:
-            self.setMinimumHeight(0)
-            self.setMaximumHeight(16777215)
-            self.adjustSize()
-            fixed_h = self.sizeHint().height()
-            self.setFixedHeight(fixed_h)
+            base_min_h = max(self._base_dialog_height or 0, needed_h)
+            self.setMinimumHeight(base_min_h)
+            if needed_h > self.height():
+                self.resize(self.width(), needed_h)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "toggle_log_btn") and not self.toggle_log_btn.isChecked():
+            self._collapsed_height = self.height()
 
     def _on_tick(self):
         """Обновление таймера прошедшего времени."""
@@ -789,7 +880,21 @@ class DownloadDialog(QDialog):
         """Сворачивание/разворачивание журнала операций."""
         self.log_text.setVisible(checked)
         self.toggle_log_btn.setText("▾ Скрыть подробности" if checked else "▸ Подробнее")
-        self._update_height_constraint()
+
+        self._activate_layouts()
+        self.setMaximumHeight(16777215)
+        if checked:
+            self._collapsed_height = self.height()
+            target_h = max(self.height() + 180, self.sizeHint().height())
+            min_h = max(self.minimumSizeHint().height(), self.sizeHint().height())
+            self.setMinimumHeight(min_h)
+            self.resize(self.width(), target_h)
+        else:
+            target_h = self._collapsed_height or self._base_dialog_height or self.sizeHint().height()
+            base_min_h = max(self._base_dialog_height or 0, self.sizeHint().height())
+            self.setMinimumHeight(base_min_h)
+            self.resize(self.width(), target_h)
+            self._collapsed_height = self.height()
 
     def expand_log(self):
         """Принудительное раскрытие журнала."""
