@@ -2,25 +2,32 @@
 Вспомогательные функции для GUI
 """
 
+import logging
 import os
 import subprocess
 import sys
-from functools import lru_cache
 from typing import Any, Optional
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
+from .theme import DARK_TOKENS, get_current_tokens, get_rendered_stylesheet
 
-@lru_cache(maxsize=1)
+logger = logging.getLogger(__name__)
+
+
 def load_stylesheet() -> Optional[str]:
-    """Загружает CSS стили для приложения (с кэшированием в памяти)."""
-    style_path = os.path.join(os.path.dirname(__file__), "styles", "style.css")
-    if os.path.exists(style_path):
-        with open(style_path, "r", encoding="utf-8") as f:
-            return f.read()
-    return None
+    """Загружает CSS стили для приложения с учетом активной темы."""
+    try:
+        return get_rendered_stylesheet(get_current_tokens())
+    except Exception as e:
+        logger.warning("Ошибка загрузки стилей темы: %s", e)
+        try:
+            return get_rendered_stylesheet(DARK_TOKENS)
+        except Exception:
+            return None
+
 
 
 def show_error_message(parent: Optional[QWidget], title: str, message: str) -> None:
@@ -133,6 +140,3 @@ def reveal_in_file_manager(file_path: str, fallback_dir: Optional[str] = None) -
     if fallback_dir:
         return open_path(fallback_dir)
     return False
-
-
- 

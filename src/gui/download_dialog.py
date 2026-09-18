@@ -48,6 +48,7 @@ from .resources import (
     get_svg_icon,
     get_svg_pixmap,
 )
+from .theme import get_theme_manager
 from .utils import open_path, repolish, reveal_in_file_manager
 from .widgets import ElidedLabel, create_icon_button
 
@@ -136,6 +137,10 @@ class StepWidget(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._setup_ui()
+        try:
+            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
         self.render(step)
 
     def _setup_ui(self):
@@ -258,6 +263,41 @@ class StepWidget(QFrame):
         if self.step.file_result and self.step.file_result.path:
             self.open_folder_requested.emit(self.step.file_result.path)
 
+    def _update_marker_pixmap(self) -> None:
+        """Обновляет иконку-маркер шага в зависимости от состояния и активной темы."""
+        if not hasattr(self, "step") or self.step is None:
+            return
+
+        state = self.step.state
+        if state == StepState.PENDING:
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_PENDING, 16, 16))
+        elif state == StepState.RUNNING:
+            if self.step.key == "prepare":
+                pixmap = get_svg_pixmap(SVG_STEP_PREPARE, 16, 16)
+            elif self.step.key == "chapters":
+                pixmap = get_svg_pixmap(SVG_STEP_DOWNLOAD, 16, 16)
+            elif self.step.key == "images":
+                pixmap = get_svg_pixmap(SVG_STEP_IMAGES, 16, 16)
+            elif self.step.key.startswith("format:") or self.step.key == "format":
+                pixmap = get_svg_pixmap(SVG_STEP_FORMAT, 16, 16)
+            else:
+                pixmap = get_svg_pixmap(SVG_STEP_PREPARE, 16, 16)
+            self.marker_label.setPixmap(pixmap)
+        elif state == StepState.COMPLETED:
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_COMPLETED, 16, 16))
+        elif state == StepState.FAILED:
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_FAILED, 16, 16))
+        elif state == StepState.CANCELLED:
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_CANCELLED, 16, 16))
+        elif state == StepState.SKIPPED:
+            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_SKIPPED, 16, 16))
+
+    def _on_theme_changed(self, *args) -> None:
+        """Слушатель смены темы оформления для обновления SVG иконок."""
+        self._update_marker_pixmap()
+        self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FILE))
+        self.open_folder_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
+
     def render(self, step: PipelineStep):
         """Отрисовка состояния шага в соответствии с переданной моделью."""
         self.step = step
@@ -272,8 +312,9 @@ class StepWidget(QFrame):
         for w in (self, self.marker_label, self.status_label, self.title_label):
             repolish(w)
 
+        self._update_marker_pixmap()
+
         if state == StepState.PENDING:
-            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_PENDING, 16, 16))
             self.title_label.show()
             self.status_label.setText("В очереди")
             self.status_label.show()
@@ -283,18 +324,6 @@ class StepWidget(QFrame):
             self.error_widget.hide()
 
         elif state == StepState.RUNNING:
-            if step.key == "prepare":
-                pixmap = get_svg_pixmap(SVG_STEP_PREPARE, 16, 16)
-            elif step.key == "chapters":
-                pixmap = get_svg_pixmap(SVG_STEP_DOWNLOAD, 16, 16)
-            elif step.key == "images":
-                pixmap = get_svg_pixmap(SVG_STEP_IMAGES, 16, 16)
-            elif step.key.startswith("format:") or step.key == "format":
-                pixmap = get_svg_pixmap(SVG_STEP_FORMAT, 16, 16)
-            else:
-                pixmap = get_svg_pixmap(SVG_STEP_PREPARE, 16, 16)
-
-            self.marker_label.setPixmap(pixmap)
             self.title_label.show()
             self.file_row_widget.hide()
             if step.key in ("chapters", "images"):
@@ -310,7 +339,6 @@ class StepWidget(QFrame):
                 self.error_widget.hide()
 
         elif state == StepState.COMPLETED:
-            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_COMPLETED, 16, 16))
             self.progress_bar.hide()
 
             if step.file_result:
@@ -345,7 +373,6 @@ class StepWidget(QFrame):
                 self.dynamic_container.hide()
 
         elif state == StepState.FAILED:
-            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_FAILED, 16, 16))
             self.title_label.show()
             self.status_label.setText("Ошибка")
             self.status_label.show()
@@ -359,7 +386,6 @@ class StepWidget(QFrame):
             self.dynamic_container.show()
 
         elif state == StepState.CANCELLED:
-            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_CANCELLED, 16, 16))
             self.title_label.show()
             self.status_label.setText("Отменено")
             self.status_label.show()
@@ -369,7 +395,6 @@ class StepWidget(QFrame):
             self.dynamic_container.hide()
 
         elif state == StepState.SKIPPED:
-            self.marker_label.setPixmap(get_svg_pixmap(SVG_STEP_SKIPPED, 16, 16))
             self.title_label.show()
             self.status_label.setText("Пропущено")
             self.status_label.show()

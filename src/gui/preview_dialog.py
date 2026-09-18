@@ -2,10 +2,14 @@
 Диалог для предпросмотра содержимого главы
 """
 
-from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
+import os
+import re
 import threading
+from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
+import uuid
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
 
 from ..api import OperationCancelledError, RanobeLibAPI
@@ -13,6 +17,8 @@ from ..branches import find_branch, format_team_names
 from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
+from ..settings import settings
+from .theme import DARK_TOKENS, get_current_tokens, get_theme_manager
 
 if TYPE_CHECKING:
     from ..processing import ContentProcessor
@@ -59,9 +65,7 @@ class ContentLoader(QThread):
         try:
             if self._stop.is_set():
                 return
-            from ..settings import settings
             from ..processing import ContentProcessor
-            import os
 
             novel_id = str(self.novel_info.get("id"))
             options = settings.snapshot()
@@ -101,7 +105,6 @@ class ContentLoader(QThread):
                 self.title_loaded.emit(fetched_name)
 
             if html_content:
-                import re
                 body_match = re.search(r'<body[^>]*>(.*?)</body>', html_content, re.IGNORECASE | re.DOTALL)
                 if body_match:
                     html_content = body_match.group(1).strip()
@@ -122,7 +125,6 @@ class ContentLoader(QThread):
             self.error_occurred.emit(str(e))
         finally:
             if not getattr(self, '_result_emitted', False):
-                import os
                 for file_path in getattr(self, '_temp_files_to_delete', []):
                     try:
                         if os.path.exists(file_path):
@@ -136,19 +138,14 @@ class ContentLoader(QThread):
 
     def _process_images_in_content(self, content: str) -> str:
         """Обрабатывает изображения в содержимом, сохраняя их во временную папку"""
-        import re
-
         def replace_image(match):
             if self._stop.is_set():
-                return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Загрузка отменена]</div></div>'
+                return '<div class="image-container"><div class="image-placeholder">[Загрузка отменена]</div></div>'
 
             img_url = match.group(1)
             try:
-                import os
                 if img_url.startswith('data:'):
                     return f'<div class="image-container"><img src="{img_url}" alt="Изображение"></div>'
-
-                from PyQt6.QtCore import QUrl
 
                 novel_id = str(self.novel_info.get("id"))
 
@@ -169,7 +166,7 @@ class ContentLoader(QThread):
 
                 response = self.api.session.get(img_url, timeout=10)
                 if self._stop.is_set():
-                    return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Загрузка отменена]</div></div>'
+                    return '<div class="image-container"><div class="image-placeholder">[Загрузка отменена]</div></div>'
                 response.raise_for_status()
 
                 content_type = response.headers.get("content-type", "").lower()
@@ -191,7 +188,6 @@ class ContentLoader(QThread):
                     elif lower_url.endswith(".webp") or ".webp?" in lower_url:
                         ext = ".webp"
 
-                import uuid
                 temp_filename = f"img_{uuid.uuid4().hex}{ext}"
                 temp_dir = os.path.join(self.cache.cache_dir, f"preview_images_{novel_id}")
                 os.makedirs(temp_dir, exist_ok=True)
@@ -208,7 +204,7 @@ class ContentLoader(QThread):
 
             except Exception as e:
                 print(f"Ошибка загрузки изображения {img_url}: {e}")
-                return f'<div class="image-container"><div style="color: #888; text-align: center; padding: 20px; border: 1px dashed #555; border-radius: 4px;">[Изображение не загружено]</div></div>'
+                return '<div class="image-container"><div class="image-placeholder">[Изображение не загружено]</div></div>'
 
         pattern = r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>'
         processed_content = re.sub(pattern, replace_image, content)
@@ -251,8 +247,24 @@ class PreviewDialog(QDialog):
         self.max_font_size = 24
         self.current_zoom_factor = 1.0
 
+        self._preview_state: str = "loading"  # 'loading', 'content', 'error'
+        self._last_error_message: Optional[str] = None
+
         self._setup_ui()
+        try:
+            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
         self._load_content()
+
+    def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
+        """Реакция на смену темы оформления."""
+        if self._preview_state == "loading":
+            self._render_loading_display()
+        elif self._preview_state == "error" and self._last_error_message:
+            self._render_error_display(self._last_error_message)
+        elif self._preview_state == "content" and self.original_content:
+            self._update_content_display(reset_scroll=False)
 
     def _setup_ui(self):
         """Настройка интерфейса диалога"""
@@ -297,20 +309,30 @@ class PreviewDialog(QDialog):
         self.content_area.setReadOnly(True)
         self.content_area.setOpenExternalLinks(False)
         self.content_area.document().setDocumentMargin(15)
-
+        self.content_area.setObjectName("previewContentArea")
         main_layout.addWidget(self.content_area)
 
         self._apply_font_size()
 
     def _setup_content_styles(self):
         """Настройка стилей для содержимого"""
+        try:
+            tokens = get_current_tokens()
+        except Exception:
+            tokens = DARK_TOKENS
+
+        text_color = tokens.text_primary
+        accent_color = tokens.accent
+        border_color = tokens.border_control
+        muted_color = tokens.text_muted
+
         styles = f"""
         <style>
         body {{
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             font-size: {self.font_size}px;
             line-height: 1.3;
-            color: #e0e0e0;
+            color: {text_color};
             background-color: transparent;
         }}
 
@@ -344,6 +366,14 @@ class PreviewDialog(QDialog):
             border-radius: 4px;
         }}
 
+        .image-placeholder {{
+            color: {muted_color};
+            text-align: center;
+            padding: 20px;
+            border: 1px dashed {border_color};
+            border-radius: 4px;
+        }}
+
         /* Обеспечиваем отступы от текста */
         p + .image-container {{
             margin-top: 2em;
@@ -358,7 +388,7 @@ class PreviewDialog(QDialog):
         }}
 
         blockquote {{
-            border-left: 3px solid #2a82da;
+            border-left: 3px solid {accent_color};
             padding-left: 1em;
             margin: 1em 0;
             font-style: italic;
@@ -374,25 +404,54 @@ class PreviewDialog(QDialog):
 
         hr {{
             border: none;
-            border-top: 1px solid #555555;
+            border-top: 1px solid {border_color};
             margin: 2em 0;
         }}
         </style>
         """
         return styles
 
+    def _render_loading_display(self) -> None:
+        """Отображает экран загрузки с актуальными цветами темы."""
+        try:
+            tokens = get_current_tokens()
+        except Exception:
+            tokens = DARK_TOKENS
+        muted_color = tokens.text_muted
+
+        self.content_area.setHtml(
+            f"""
+            <div style="text-align: center; color: {muted_color}; padding: 50px;">
+                <p>Загрузка содержимого главы...</p>
+            </div>
+            """
+        )
+
+    def _render_error_display(self, error_message: str) -> None:
+        """Отображает экран ошибки с актуальными цветами темы."""
+        try:
+            tokens = get_current_tokens()
+        except Exception:
+            tokens = DARK_TOKENS
+        err_color = tokens.error
+
+        self.content_area.setHtml(
+            f"""
+            <div style="text-align: center; color: {err_color}; padding: 50px;">
+                <h3>Ошибка загрузки</h3>
+                <p>{error_message}</p>
+            </div>
+            """
+        )
+
     def _load_content(self):
         """Загружает содержимое главы в отдельном потоке"""
         if self.content_loader is not None and self.content_loader.isRunning():
             return
 
-        self.content_area.setHtml(
-            f"""
-            <div style="text-align: center; color: #888888; padding: 50px;">
-                <p>Загрузка содержимого главы...</p>
-            </div>
-            """
-        )
+        self._preview_state = "loading"
+        self._last_error_message = None
+        self._render_loading_display()
 
         self.content_loader = ContentLoader(
             self.api, self.parser, self.novel_info, self.chapter_info, self.branch_id, self.image_handler, self.cache
@@ -406,10 +465,11 @@ class PreviewDialog(QDialog):
     def _on_content_loaded(self, content: str, temp_files: list):
         """Обработка успешной загрузки содержимого"""
         try:
+            self._preview_state = "content"
             self.original_content = content
             if hasattr(self, '_temp_files_to_delete'):
                 self._temp_files_to_delete.extend(temp_files)
-            self._update_content_display()
+            self._update_content_display(reset_scroll=True)
 
         except Exception as e:
             self._on_content_error(f"Ошибка обработки содержимого: {e}")
@@ -426,26 +486,47 @@ class PreviewDialog(QDialog):
         window_title = f"{chapter_title} [{team_name}]"
         self.setWindowTitle(window_title)
 
-    def _update_content_display(self):
+    def _update_content_display(self, reset_scroll: bool = False):
         """Обновляет отображение содержимого с текущими стилями"""
-        if self.original_content:
-            styled_content = self._setup_content_styles() + self.original_content
-            self.content_area.clear()
-            self.content_area.setHtml(styled_content)
-            self.content_area.verticalScrollBar().setValue(0)
-            self.content_area.update()
-            self.content_area.repaint()
+        if not self.original_content:
+            return
+
+        scroll_bar = self.content_area.verticalScrollBar()
+        prev_scroll = 0 if reset_scroll else scroll_bar.value()
+
+        prev_cursor = self.content_area.textCursor()
+        anchor = prev_cursor.anchor()
+        position = prev_cursor.position()
+
+        styled_content = self._setup_content_styles() + self.original_content
+        self.content_area.setHtml(styled_content)
+
+        if not reset_scroll:
+            try:
+                new_cursor = self.content_area.textCursor()
+                doc = self.content_area.document()
+                char_count = doc.characterCount() if doc else 0
+                max_pos = max(0, char_count - 1)
+
+                clamped_anchor = min(max(0, anchor), max_pos)
+                clamped_pos = min(max(0, position), max_pos)
+
+                new_cursor.setPosition(clamped_anchor, QTextCursor.MoveMode.MoveAnchor)
+                new_cursor.setPosition(clamped_pos, QTextCursor.MoveMode.KeepAnchor)
+                self.content_area.setTextCursor(new_cursor)
+            except Exception:
+                pass
+            scroll_bar.setValue(prev_scroll)
+        else:
+            scroll_bar.setValue(0)
+
+        self.content_area.update()
 
     def _on_content_error(self, error_message: str):
         """Обработка ошибки загрузки"""
-        self.content_area.setHtml(
-            f"""
-            <div style="text-align: center; color: #e74c3c; padding: 50px;">
-                <h3>Ошибка загрузки</h3>
-                <p>{error_message}</p>
-            </div>
-            """
-        )
+        self._preview_state = "error"
+        self._last_error_message = error_message
+        self._render_error_display(error_message)
 
     def _increase_font(self):
         """Увеличивает размер шрифта"""

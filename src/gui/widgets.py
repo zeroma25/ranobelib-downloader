@@ -31,6 +31,7 @@ from .resources import (
     SVG_URL_LOAD,
     SVG_URL_SPINNER,
     get_svg_icon,
+    resolve_themed_svg,
 )
 
 QWIDGETSIZE_MAX = 16777215
@@ -148,12 +149,19 @@ class _UrlIndicatorWidget(QWidget):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._state: str = "idle"
         self._angle: float = 0.0
-        self._globe_renderer = QSvgRenderer(QByteArray(SVG_URL_GLOBE.encode("utf-8")))
-        self._spinner_renderer = QSvgRenderer(QByteArray(SVG_URL_SPINNER.encode("utf-8")))
+        self._renderers: dict[str, QSvgRenderer] = {}
 
         self._timer = QTimer(self)
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._on_timer_tick)
+
+    def _get_renderer(self, raw_svg: str) -> QSvgRenderer:
+        themed_svg = resolve_themed_svg(raw_svg)
+        renderer = self._renderers.get(themed_svg)
+        if renderer is None or not renderer.isValid():
+            renderer = QSvgRenderer(QByteArray(themed_svg.encode("utf-8")))
+            self._renderers[themed_svg] = renderer
+        return renderer
 
     def mousePressEvent(self, event: Optional[QMouseEvent]) -> None:
         parent = self.parent()
@@ -197,15 +205,17 @@ class _UrlIndicatorWidget(QWidget):
         w, h = float(self.width()), float(self.height())
 
         if self._state in ("loading", "cancelling"):
-            if self._spinner_renderer.isValid():
+            renderer = self._get_renderer(SVG_URL_SPINNER)
+            if renderer.isValid():
                 painter.save()
                 painter.translate(w / 2.0, h / 2.0)
                 painter.rotate(self._angle)
-                self._spinner_renderer.render(painter, QRectF(-w / 2.0, -h / 2.0, w, h))
+                renderer.render(painter, QRectF(-w / 2.0, -h / 2.0, w, h))
                 painter.restore()
         else:
-            if self._globe_renderer.isValid():
-                self._globe_renderer.render(painter, QRectF(0.0, 0.0, w, h))
+            renderer = self._get_renderer(SVG_URL_GLOBE)
+            if renderer.isValid():
+                renderer.render(painter, QRectF(0.0, 0.0, w, h))
 
 
 def update_line_edit_cursor(

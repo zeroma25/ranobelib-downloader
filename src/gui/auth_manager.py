@@ -254,7 +254,7 @@ class TokenInputDialog(QDialog):
         buttons_layout.addWidget(cancel_button)
 
         ok_button = QPushButton("Войти")
-        ok_button.setStyleSheet("background-color: #2a82da; color: white; padding: 5px 15px;")
+        ok_button.setObjectName("primaryDialogBtn")
         ok_button.clicked.connect(self._on_accept)
         buttons_layout.addWidget(ok_button)
 
@@ -359,14 +359,14 @@ class AuthManager(QObject):
         button_layout.setSpacing(8)
 
         login_button = QPushButton("Вход через браузер")
-        login_button.setStyleSheet("background-color: #2a82da; color: white; padding: 5px;")
+        login_button.setObjectName("authLoginBtn")
         login_button.setFixedWidth(150)
         login_button.clicked.connect(menu.close)
         login_button.clicked.connect(self.start_auth_process)
         button_layout.addWidget(login_button, 0, Qt.AlignmentFlag.AlignCenter)
 
         token_button = QPushButton("Ввод токена")
-        token_button.setStyleSheet("background-color: #28a745; color: white; padding: 5px;")
+        token_button.setObjectName("authTokenBtn")
         token_button.setFixedWidth(150)
         token_button.clicked.connect(menu.close)
         token_button.clicked.connect(self.start_token_input_process)
@@ -388,19 +388,19 @@ class AuthManager(QObject):
         user_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         avatar_label = QLabel()
+        avatar_label.setObjectName("authAvatarLabel")
         avatar_label.setFixedSize(96, 96)
         avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        avatar_label.setStyleSheet("border: 2px solid #555555; border-radius: 5px;")
         self.load_avatar(avatar_label)
         user_layout.addWidget(avatar_label)
 
         username_label = ElidedLabel(username)
+        username_label.setObjectName("authUsernameLabel")
         username_label.setMaximumWidth(180)
         username_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         font = username_label.font()
         font.setBold(True)
         username_label.setFont(font)
-        username_label.setStyleSheet("background-color: transparent;")
         user_layout.addWidget(username_label)
 
         user_action = QWidgetAction(menu)
@@ -412,7 +412,7 @@ class AuthManager(QObject):
         button_layout.setContentsMargins(10, 5, 10, 10)
 
         logout_button = QPushButton("Выход")
-        logout_button.setStyleSheet("background-color: #e74c3c; color: white; padding: 5px;")
+        logout_button.setObjectName("authLogoutBtn")
         logout_button.setFixedWidth(100)
         logout_button.clicked.connect(self.logout)
         logout_button.clicked.connect(menu.close)
@@ -606,7 +606,9 @@ class AuthManager(QObject):
                 target_widget.setFixedSize(widget_size, widget_size)
                 target_widget.setText(first_letter)
                 target_widget.setIcon(QIcon())
-                target_widget.setStyleSheet("font-weight: bold;")
+                font = target_widget.font()
+                font.setBold(True)
+                target_widget.setFont(font)
                 target_widget.setToolTip(f"{username}")
 
             if on_complete:

@@ -23,6 +23,7 @@ from .branch_visual import (
     draw_cache_badge,
     draw_shape,
 )
+from .theme import get_current_tokens
 
 CHAPTER_KEY_ROLE = Qt.ItemDataRole.UserRole + 10
 TRANSLATION_KEY_ROLE = Qt.ItemDataRole.UserRole + 11
@@ -404,9 +405,6 @@ class ChapterItemDelegate(QStyledItemDelegate):
         options = QStyleOptionViewItem(option)
         self.initStyleOption(options, index)
 
-        if options.state & QStyle.StateFlag.State_Selected:
-            options.palette.setColor(QPalette.ColorRole.Highlight, QColor("#314d68"))
-
         style = options.widget.style() if options.widget else QApplication.style()
 
         options_no_text = QStyleOptionViewItem(options)
@@ -462,7 +460,12 @@ class ChapterItemDelegate(QStyledItemDelegate):
                 f = painter.font()
                 f.setBold(True)
                 painter.setFont(f)
-                painter.setPen(QColor("#739dff"))
+                overflow_color = options.palette.color(QPalette.ColorRole.Highlight)
+                try:
+                    overflow_color = QColor(get_current_tokens().accent)
+                except Exception:
+                    pass
+                painter.setPen(overflow_color)
                 painter.drawText(geom.overflow_rect, Qt.AlignmentFlag.AlignCenter, f"+{geom.hidden_count}")
 
         elif geom.is_child_leaf:

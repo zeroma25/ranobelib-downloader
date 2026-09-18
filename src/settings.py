@@ -75,6 +75,9 @@ def prepare_save_directory(path: str) -> "SaveDirectoryResult":
     return SaveDirectoryResult(ok=True, path=normalized)
 
 
+VALID_THEME_MODES = {"system", "light", "dark"}
+DEFAULT_THEME_MODE = "system"
+
 
 class Settings:
     """Класс для управления настройками приложения"""
@@ -95,6 +98,7 @@ class Settings:
             "group_by_volumes": True,
             "save_directory": "downloads",
             "selected_formats": ["EPUB"],
+            "theme_mode": DEFAULT_THEME_MODE,
         }
         self.load()
 
@@ -107,6 +111,11 @@ class Settings:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     self._settings.update(loaded)
+                    if "theme_mode" in loaded and (
+                        not isinstance(loaded["theme_mode"], str)
+                        or loaded["theme_mode"] not in VALID_THEME_MODES
+                    ):
+                        self._settings["theme_mode"] = DEFAULT_THEME_MODE
         except Exception as e:
             print(f"⚠️ Ошибка при загрузке настроек: {e}")
 
@@ -130,31 +139,36 @@ class Settings:
             return False
 
     def get(self, key: str, default: Any = _MISSING) -> Any:
-        """Получение значения настройки"""
-        if key in self._settings:
-            value = self._settings[key]
-        elif default is not _MISSING:
-            value = default
-        else:
-            value = self._defaults.get(key)
+        """Получение значения настройки с нормализацией и fallback."""
+        if key not in self._settings and default is not _MISSING:
+            return default
+
+        value = self._settings.get(key, self._defaults.get(key))
+
+        if key == "theme_mode":
+            if not isinstance(value, str) or value not in VALID_THEME_MODES:
+                value = DEFAULT_THEME_MODE
+            return value
 
         if key == "save_directory":
             if not value:
-                value = self._defaults.get(key)
-
-            if not os.path.isabs(value):
-                return os.path.abspath(os.path.join(APP_ROOT, value))
-            else:
-                return os.path.normpath(value)
+                value = self._defaults["save_directory"]
+            expanded = os.path.expanduser(str(value).strip())
+            if not os.path.isabs(expanded):
+                expanded = os.path.join(APP_ROOT, expanded)
+            return os.path.normpath(expanded)
 
         return value
 
     def set(self, key: str, value: Any) -> bool:
-        """Установка значения настройки."""
+        """Установка значения настройки с немедленным сохранением в файл"""
         return self.set_many({key: value})
 
     def update(self, key: str, value: Any) -> None:
-        """Обновление настройки в памяти без записи на диск."""
+        """Обновление настройки только в памяти (без записи на диск)."""
+        if key == "theme_mode" and (not isinstance(value, str) or value not in VALID_THEME_MODES):
+            value = DEFAULT_THEME_MODE
+
         if key == "save_directory" and value:
             norm_value = os.path.normpath(value)
             try:

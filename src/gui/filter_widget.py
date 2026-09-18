@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 from ..branches import branch_sort_key
 from .branch_visual import BRANCH_SHAPES, draw_shape, get_team_group_color
 from .resources import SVG_RESET_ORDER, SVG_TAG, get_svg_icon
+from .theme import get_current_tokens, get_theme_manager
 from .utils import repolish, set_widget_property
 from .widgets import create_horizontal_separator
 
@@ -41,25 +42,53 @@ TEAM_COLORS = [
     "#ff6b6b",
     "#739dff",
     "#51cf66",
-    "#fcc419",
+    "#bc8d00",
     "#cc5de8",
     "#22b8cf",
     "#f06595",
-    "#a9e34b",
+    "#6da412",
     "#ff922b",
     "#20c997",
     "#a78bfa",
     "#e8590c",
-    "#66d9e8",
-    "#ffd43b",
+    "#13a3b6",
+    "#f44cc1",
     "#da77f2",
-    "#38d9a9",
+    "#18a87e",
 ]
 
 FOCUS_OUTLINE_COLOR = "#4da6ff"
 ROW_HOVER_BG_COLOR = "#3a3a3a"
 DISABLED_CHIP_TEXT_COLOR = "#8a8a8a"
 DISABLED_POPUP_TEXT_COLOR = "#8a8a8a"
+
+
+def get_focus_outline_color() -> str:
+    try:
+        return get_current_tokens().focus_outline
+    except Exception:
+        return FOCUS_OUTLINE_COLOR
+
+
+def get_row_hover_bg_color() -> str:
+    try:
+        return get_current_tokens().row_hover_bg
+    except Exception:
+        return ROW_HOVER_BG_COLOR
+
+
+def get_disabled_chip_text_color() -> str:
+    try:
+        return get_current_tokens().disabled_text
+    except Exception:
+        return DISABLED_CHIP_TEXT_COLOR
+
+
+def get_disabled_popup_text_color() -> str:
+    try:
+        return get_current_tokens().disabled_text
+    except Exception:
+        return DISABLED_POPUP_TEXT_COLOR
 
 CHIP_HEIGHT = 28
 FILTER_BAR_HEIGHT = 34
@@ -243,12 +272,12 @@ class TeamRowWidget(QToolButton):
         if self._hovered or self._kbd_focused:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setBrush(QColor(ROW_HOVER_BG_COLOR))
+            painter.setBrush(QColor(get_row_hover_bg_color()))
             painter.setPen(Qt.PenStyle.NoPen)
             hover_rect = self.rect().adjusted(2, 0, -2, 0)
             painter.drawRoundedRect(hover_rect, 3, 3)
             if self._kbd_focused:
-                painter.setPen(QColor(FOCUS_OUTLINE_COLOR))
+                painter.setPen(QColor(get_focus_outline_color()))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(hover_rect, 3, 3)
             painter.end()
@@ -993,7 +1022,8 @@ class BranchChipWidget(QToolButton):
             self.grid_widget.update()
         self._on_team_checkbox_changed()
 
-    def _on_team_checkbox_changed(self, *args):
+    def _update_team_styles(self) -> None:
+        """Обновляет визуальное оформление элементов команд без испускания сигналов изменения фильтров."""
         self._update_menu_button_text()
 
         branch_is_active = self.isChecked()
@@ -1002,7 +1032,7 @@ class BranchChipWidget(QToolButton):
         set_widget_property(self, "empty", is_empty)
 
         for team in self.teams:
-            disabled_color = DISABLED_POPUP_TEXT_COLOR if team.is_menu_item else DISABLED_CHIP_TEXT_COLOR
+            disabled_color = get_disabled_popup_text_color() if team.is_menu_item else get_disabled_chip_text_color()
             is_active = team.is_checked and branch_is_active
 
             target_style = (
@@ -1016,6 +1046,8 @@ class BranchChipWidget(QToolButton):
         if hasattr(self, "grid_widget"):
             self.grid_widget.update()
 
+    def _on_team_checkbox_changed(self, *args):
+        self._update_team_styles()
         self.filters_changed.emit()
 
     def _set_menu_open(self, is_open: bool):
@@ -1170,7 +1202,7 @@ class ChipsContainerWidget(QWidget):
         if self._drop_indicator_x is not None:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            pen = QPen(QColor("#4da6ff"), 3)
+            pen = QPen(QColor(get_focus_outline_color()), 3)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             x = self._drop_indicator_x
@@ -1195,6 +1227,25 @@ class TranslationFilterWidget(QFrame):
         self._default_branch_order: List[str] = []
         self._current_branch_order: List[str] = []
         self._setup_ui()
+        try:
+            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
+
+    def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
+        """Реакция на смену темы оформления."""
+        self.update_theme()
+
+    def update_theme(self) -> None:
+        """Обновление стилей чипов и элементов при смене темы без испускания бизнес-сигналов."""
+        for branch_item in self._branch_items.values():
+            if branch_item.chip_widget:
+                branch_item.chip_widget._update_team_styles()
+                if hasattr(branch_item.chip_widget, "grid_widget"):
+                    branch_item.chip_widget.grid_widget.update()
+        if hasattr(self, "reset_btn") and self.reset_btn:
+            self._update_reset_button_state()
+        self.update()
 
     def _setup_ui(self):
         """Настройка интерфейса виджета."""

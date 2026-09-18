@@ -1,0 +1,681 @@
+"""
+Единый модуль управления темами приложения.
+"""
+
+from dataclasses import asdict, dataclass
+from enum import Enum
+import logging
+import os
+import re
+from typing import Dict, List, Optional, Union
+
+from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QGuiApplication, QPalette
+from PyQt6.QtWidgets import QApplication, QWidget
+
+from ..settings import DEFAULT_THEME_MODE, VALID_THEME_MODES, settings
+
+logger = logging.getLogger(__name__)
+
+
+class ThemeMode(str, Enum):
+    """Режимы темы оформления, выбираемые пользователем."""
+    SYSTEM = "system"
+    LIGHT = "light"
+    DARK = "dark"
+
+
+@dataclass(frozen=True)
+class ThemeTokens:
+    """Неизменяемый набор семантических дизайн-токенов."""
+    mode: str
+
+    # Поверхности (Surface Hierarchy)
+    surface_0: str        # Корневой холст MainWindow, статус-бар
+    surface_1: str        # Панели первого уровня: тулбар, инфо-бар, дерево, панель загрузки
+    surface_2: str        # Приподнятые карточки настроек, панели
+    surface_inset: str    # Углубленные поля ввода (QLineEdit)
+    surface_alt: str      # Чередующиеся строки деревьев и списков
+    surface_hover: str    # Фон элементов при наведении
+    surface_pressed: str  # Фон элементов при нажатии
+    surface_disabled: str # Фон недоступных элементов
+
+    # Текст и контраст
+    text_primary: str     # Основной текст
+    text_secondary: str   # Вторичный текст
+    text_muted: str       # Приглушенный / вспомогательный текст
+    text_disabled: str    # Текст отключенных элементов
+    text_bright: str      # Яркий текст предупреждений / акцентов
+    text_inverse: str     # Инверсный текст (на темном / цветном фоне)
+
+    # Границы
+    border_subtle: str    # Тонкие разделители и границы панелей
+    border_card: str      # Границы карточек и блоков
+    border_control: str   # Границы кнопок и полей ввода
+    border_hover: str     # Границы при наведении
+    border_focus: str     # Границы активного фокуса
+    border_disabled: str  # Границы отключенных элементов
+
+    # Акцентные цвета
+    accent: str           # Основной фирменный цвет действий
+    accent_hover: str     # Акцент при наведении
+    accent_pressed: str   # Акцент при нажатии
+    btn_primary_bg: str   # Фон основной кнопки действий
+    btn_primary_hover: str# Фон основной кнопки при наведении
+    btn_primary_pressed: str# Фон основной кнопки при нажатии
+    focus_outline: str    # Контур клавиатурного фокуса / индикатор D&D
+
+    # Выделение
+    selection: str        # Фон выделения в списках и таблицах
+    selection_text: str   # Текст выделенных элементов
+
+    # Семантические статусы
+    success: str          # Успех (текст и маркеры)
+    success_hover: str    # Успех при наведении
+    on_success: str       # Контрастный текст на фоне кнопки успеха
+    btn_success_bg: str   # Фон кнопки успеха
+    btn_success_hover: str# Фон кнопки успеха при наведении
+    success_bg: str       # Фон карточки успеха
+    success_border: str   # Рамка карточки успеха
+    warning: str          # Предупреждение
+    warning_bg: str       # Фон карточки предупреждения/отмены
+    warning_border: str   # Рамка карточки предупреждения/отмены
+    error: str            # Ошибка (текст и маркеры)
+    error_hover: str      # Ошибка при наведении
+    on_error: str         # Контрастный текст на фоне кнопки ошибки
+    btn_error_bg: str     # Фон кнопки ошибки
+    btn_error_hover: str  # Фон кнопки ошибки при наведении
+    error_bg: str         # Фон карточки ошибки
+    error_border: str     # Рамка карточки ошибки
+    danger_hover_bg: str  # Фон опасных действий при наведении (очистка кэша)
+    danger_pressed_bg: str# Фон опасных действий при нажатии
+
+    # Всплывающие подсказки и меню
+    tooltip_bg: str       # Фон тултипов
+    tooltip_text: str     # Текст тултипов
+    tooltip_border: str   # Рамка тултипов
+    menu_bg: str          # Фон выпадающих меню
+    menu_border: str      # Рамка меню
+
+    # Компоненты чипов и фильтров
+    chip_bg: str
+    chip_border: str
+    chip_hover_bg: str
+    chip_active_bg: str
+    chip_active_border: str
+    chip_active_hover_bg: str
+    row_hover_bg: str
+    disabled_text: str
+
+    # Бейдж кэша маркеров глав
+    badge_outer: str
+    badge_inner: str
+
+    # Иконки
+    folder_icon: str
+    clear_cache_icon: str
+
+    @property
+    def is_dark(self) -> bool:
+        """Возвращает True, если набор токенов относится к тёмной теме."""
+        return self.mode == "dark"
+
+    def to_dict(self) -> Dict[str, str]:
+        """Возвращает словарь всех токенов."""
+        return asdict(self)
+
+
+DARK_TOKENS = ThemeTokens(
+    mode="dark",
+    # Поверхности
+    surface_0="#202020",
+    surface_1="#272727",
+    surface_2="#2e2e2e",
+    surface_inset="#1a1a1a",
+    surface_alt="#2e2e2e",
+    surface_hover="#4a4a4a",
+    surface_pressed="#2a2a2a",
+    surface_disabled="#353535",
+    # Текст
+    text_primary="#e0e0e0",
+    text_secondary="#a5a5a5",
+    text_muted="#888888",
+    text_disabled="#707070",
+    text_bright="#ff4d4f",
+    text_inverse="#ffffff",
+    # Границы
+    border_subtle="#383838",
+    border_card="#3e3e3e",
+    border_control="#555555",
+    border_hover="#666666",
+    border_focus="#2a82da",
+    border_disabled="#404040",
+    # Акцент
+    accent="#2a82da",
+    accent_hover="#3a92ea",
+    accent_pressed="#1e68b3",
+    btn_primary_bg="#1870d5",
+    btn_primary_hover="#1a73e8",
+    btn_primary_pressed="#1557b0",
+    focus_outline="#4da6ff",
+    # Выделение
+    selection="#314d68",
+    selection_text="#ffffff",
+    # Статусы
+    success="#66bb6a",
+    success_hover="#78c37c",
+    on_success="#ffffff",
+    btn_success_bg="#1e7e34",
+    btn_success_hover="#238636",
+    success_bg="#1d3b29",
+    success_border="#327845",
+    warning="#fcc419",
+    warning_bg="#3d301b",
+    warning_border="#876629",
+    error="#f87171",
+    error_hover="#fca5a5",
+    on_error="#ffffff",
+    btn_error_bg="#d32f2f",
+    btn_error_hover="#c62828",
+    error_bg="#401f24",
+    error_border="#9e383f",
+    danger_hover_bg="rgba(239, 83, 80, 0.18)",
+    danger_pressed_bg="rgba(239, 83, 80, 0.35)",
+    # Тултипы и меню
+    tooltip_bg="#2d2d2d",
+    tooltip_text="#e0e0e0",
+    tooltip_border="#484848",
+    menu_bg="#2d2d2d",
+    menu_border="#484848",
+    # Чипы и фильтры
+    chip_bg="#383838",
+    chip_border="#505050",
+    chip_hover_bg="#484848",
+    chip_active_bg="#1c334d",
+    chip_active_border="#3a6898",
+    chip_active_hover_bg="#254263",
+    row_hover_bg="#3a3a3a",
+    disabled_text="#8a8a8a",
+    # Бейдж кэша
+    badge_outer="#1e1e1e",
+    badge_inner="#ffffff",
+    # Иконки
+    folder_icon="#fcc419",
+    clear_cache_icon="#e07a72",
+)
+
+
+LIGHT_TOKENS = ThemeTokens(
+    mode="light",
+    # Поверхности
+    surface_0="#f5f6f8",
+    surface_1="#eaedf2",
+    surface_2="#eaedf2",
+    surface_inset="#ffffff",
+    surface_alt="#f0f2f6",
+    surface_hover="#dfe3e9",
+    surface_pressed="#d4d8e0",
+    surface_disabled="#e2e5eb",
+    # Текст
+    text_primary="#1c1e21",
+    text_secondary="#4b4f56",
+    text_muted="#65676b",
+    text_disabled="#90949c",
+    text_bright="#d32f2f",
+    text_inverse="#ffffff",
+    # Границы
+    border_subtle="#d8dadf",
+    border_card="#ced2da",
+    border_control="#ccd0d5",
+    border_hover="#bec3c9",
+    border_focus="#1877f2",
+    border_disabled="#ccd0d5",
+    # Акцент
+    accent="#1877f2",
+    accent_hover="#166fe5",
+    accent_pressed="#1465cf",
+    btn_primary_bg="#166fe5",
+    btn_primary_hover="#1465cf",
+    btn_primary_pressed="#0a58ca",
+    focus_outline="#1877f2",
+    # Выделение
+    selection="#dbe7f6",
+    selection_text="#1c1e21",
+    # Статусы
+    success="#1e6b24",
+    success_hover="#16511b",
+    on_success="#ffffff",
+    btn_success_bg="#1e6b24",
+    btn_success_hover="#238636",
+    success_bg="#daf2df",
+    success_border="#6ec283",
+    warning="#e67e22",
+    warning_bg="#fdebc4",
+    warning_border="#e8b251",
+    error="#b71c1c",
+    error_hover="#8e1616",
+    on_error="#ffffff",
+    btn_error_bg="#d32f2f",
+    btn_error_hover="#b71c1c",
+    error_bg="#fddcdc",
+    error_border="#e87b7b",
+    danger_hover_bg="rgba(211, 47, 47, 0.12)",
+    danger_pressed_bg="rgba(211, 47, 47, 0.25)",
+    # Тултипы и меню
+    tooltip_bg="#ffffff",
+    tooltip_text="#1c1e21",
+    tooltip_border="#ccd0d5",
+    menu_bg="#ffffff",
+    menu_border="#ccd0d5",
+    # Чипы и фильтры
+    chip_bg="#f7f8fa",
+    chip_border="#ced2da",
+    chip_hover_bg="#eef1f5",
+    chip_active_bg="#dcebff",
+    chip_active_border="#70a5e8",
+    chip_active_hover_bg="#cae1fc",
+    row_hover_bg="#f0f2f5",
+    disabled_text="#8a8d91",
+    # Бейдж кэша
+    badge_outer="#ffffff",
+    badge_inner="#1c1e21",
+    # Иконки
+    folder_icon="#b35a00",
+    clear_cache_icon="#c0392b",
+)
+
+
+def build_palette(tokens: ThemeTokens) -> QPalette:
+    """Построение QPalette для стилей Qt Fusion на основе токенов."""
+    palette = QPalette()
+
+    window_color = QColor(tokens.surface_0)
+    text_color = QColor(tokens.text_primary)
+    disabled_color = QColor(tokens.text_disabled)
+    highlight_color = QColor(tokens.selection)
+    highlight_text_color = QColor(tokens.selection_text)
+    base_color = QColor(tokens.surface_inset)
+    alt_base_color = QColor(tokens.surface_alt)
+    button_color = QColor(tokens.surface_1)
+    tooltip_bg = QColor(tokens.tooltip_bg)
+    tooltip_text = QColor(tokens.tooltip_text)
+    link_color = QColor(tokens.accent)
+
+    palette.setColor(QPalette.ColorRole.Window, window_color)
+    palette.setColor(QPalette.ColorRole.WindowText, text_color)
+    palette.setColor(QPalette.ColorRole.Base, base_color)
+    palette.setColor(QPalette.ColorRole.AlternateBase, alt_base_color)
+    palette.setColor(QPalette.ColorRole.ToolTipBase, tooltip_bg)
+    palette.setColor(QPalette.ColorRole.ToolTipText, tooltip_text)
+    palette.setColor(QPalette.ColorRole.Text, text_color)
+    palette.setColor(QPalette.ColorRole.Button, button_color)
+    palette.setColor(QPalette.ColorRole.ButtonText, text_color)
+    palette.setColor(QPalette.ColorRole.BrightText, QColor(tokens.text_bright))
+    palette.setColor(QPalette.ColorRole.Link, link_color)
+    palette.setColor(QPalette.ColorRole.Highlight, highlight_color)
+    palette.setColor(QPalette.ColorRole.HighlightedText, highlight_text_color)
+
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, disabled_color)
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, disabled_color)
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, disabled_color)
+
+    return palette
+
+
+_ORIGINAL_SYSTEM_PALETTE: Optional[QPalette] = None
+
+
+def _capture_initial_palette(app: Optional[QGuiApplication] = None) -> None:
+    """Сохраняет исходную палитру ОС до применения кастомных тем приложения."""
+    global _ORIGINAL_SYSTEM_PALETTE
+    if _ORIGINAL_SYSTEM_PALETTE is None:
+        if app is None:
+            app = QGuiApplication.instance()
+        if app is not None:
+            try:
+                pal = app.palette()
+                if pal is not None:
+                    _ORIGINAL_SYSTEM_PALETTE = QPalette(pal)
+            except Exception:
+                pass
+
+
+def detect_system_color_scheme() -> str:
+    """Определяет системную цветовую схему ('dark' или 'light')."""
+    app = QGuiApplication.instance()
+    if app is not None:
+        try:
+            hints = app.styleHints()
+            if hints is not None and hasattr(hints, "colorScheme"):
+                scheme = hints.colorScheme()
+                if scheme == Qt.ColorScheme.Dark:
+                    return "dark"
+                elif scheme == Qt.ColorScheme.Light:
+                    return "light"
+        except Exception:
+            pass
+
+    # Если styleHints не дали однозначного ответа, используем зафиксированную системную палитру ОС
+    if _ORIGINAL_SYSTEM_PALETTE is not None:
+        try:
+            win_color = _ORIGINAL_SYSTEM_PALETTE.color(QPalette.ColorRole.Window)
+            if win_color.isValid():
+                return "dark" if win_color.lightness() < 128 else "light"
+        except Exception:
+            pass
+    elif app is not None:
+        try:
+            _capture_initial_palette(app)
+            if _ORIGINAL_SYSTEM_PALETTE is not None:
+                win_color = _ORIGINAL_SYSTEM_PALETTE.color(QPalette.ColorRole.Window)
+                if win_color.isValid():
+                    return "dark" if win_color.lightness() < 128 else "light"
+        except Exception:
+            pass
+
+    return "dark"
+
+
+_QSS_TEMPLATE_CACHE: Optional[str] = None
+_RENDERED_QSS_CACHE: Dict[ThemeTokens, str] = {}
+
+
+def _load_qss_template() -> str:
+    """Загрузка сырого шаблона стилей из style.css."""
+    global _QSS_TEMPLATE_CACHE
+    if _QSS_TEMPLATE_CACHE is None:
+        style_path = os.path.join(os.path.dirname(__file__), "styles", "style.css")
+        if os.path.exists(style_path):
+            with open(style_path, "r", encoding="utf-8") as f:
+                _QSS_TEMPLATE_CACHE = f.read()
+        else:
+            logger.error("Файл стилей style.css не найден по пути: %s", style_path)
+            _QSS_TEMPLATE_CACHE = ""
+    return _QSS_TEMPLATE_CACHE
+
+
+def get_rendered_stylesheet(tokens: Union[ThemeTokens, str]) -> str:
+    """Рендерит QSS подставляя токены в шаблон style.css."""
+    if isinstance(tokens, str):
+        tokens = DARK_TOKENS if tokens == "dark" else LIGHT_TOKENS
+
+    if tokens in _RENDERED_QSS_CACHE:
+        return _RENDERED_QSS_CACHE[tokens]
+
+    template = _load_qss_template()
+    if not template:
+        return ""
+
+    token_dict = asdict(tokens)
+    uppercase_dict = {k.upper(): v for k, v in token_dict.items()}
+    unresolved: List[str] = []
+
+    def replace_placeholder(match: re.Match) -> str:
+        key = match.group(1).upper()
+        if key in uppercase_dict:
+            return uppercase_dict[key]
+        unresolved.append(match.group(1))
+        return match.group(0)
+
+    rendered = re.sub(r"\{\{([A-Za-z0-9_]+)\}\}", replace_placeholder, template)
+    if unresolved:
+        logger.warning("Неизвестные плейсхолдеры токенов в шаблоне CSS: %s", unresolved)
+        raise ValueError(f"Шаблон CSS содержит неизвестные токены: {unresolved}")
+
+    _RENDERED_QSS_CACHE[tokens] = rendered
+    return rendered
+
+
+class ThemeApplicationFilter(QObject):
+    """Фильтр событий приложения для отслеживания изменений системной палитры и темы ОС."""
+
+    def __init__(self, manager: "ThemeManager") -> None:
+        super().__init__()
+        self._manager = manager
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event is not None
+            and not self._manager._applying
+            and self._manager._user_mode == ThemeMode.SYSTEM
+        ):
+            app = QApplication.instance()
+            if watched is app and event.type() in (
+                QEvent.Type.ApplicationPaletteChange,
+                QEvent.Type.PaletteChange,
+            ):
+                self._manager._on_system_scheme_changed()
+        return False
+
+
+class ThemeManager(QObject):
+    """Центральный менеджер темы оформления приложения."""
+
+    theme_changed = pyqtSignal(str, str, object)  # (user_mode, effective_theme, tokens)
+
+    @classmethod
+    def instance(cls) -> "ThemeManager":
+        """Синглтон ThemeManager."""
+        return get_theme_manager()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._user_mode: str = ThemeMode.SYSTEM
+        self._effective_theme: str = "dark"
+        self._current_tokens: ThemeTokens = DARK_TOKENS
+        self._applying: bool = False
+        self._system_listener_installed: bool = False
+        self._initialized: bool = False
+        self._base_style_applied: bool = False
+        self._app_event_filter: Optional[ThemeApplicationFilter] = None
+
+    @property
+    def is_initialized(self) -> bool:
+        """Флаг, была ли тема инициализирована хотя бы один раз."""
+        return self._initialized
+
+    @property
+    def user_mode(self) -> str:
+        return self._user_mode
+
+    @property
+    def effective_theme(self) -> str:
+        return self._effective_theme
+
+    @property
+    def current_tokens(self) -> ThemeTokens:
+        return self._current_tokens
+
+    def set_theme_mode(self, mode: str) -> bool:
+        """Устанавливает и применяет режим темы."""
+        return self.apply_theme(mode=mode)
+
+    def _ensure_system_listeners(self, app: QApplication) -> None:
+        if self._system_listener_installed:
+            return
+        self._system_listener_installed = True
+        try:
+            hints = app.styleHints()
+            if hints is not None and hasattr(hints, "colorSchemeChanged"):
+                hints.colorSchemeChanged.connect(self._on_system_scheme_changed)
+        except Exception as e:
+            logger.debug("Не удалось подключить colorSchemeChanged: %s", e)
+
+        try:
+            self._app_event_filter = ThemeApplicationFilter(self)
+            app.installEventFilter(self._app_event_filter)
+        except Exception as e:
+            logger.debug("Не удалось установить ThemeApplicationFilter: %s", e)
+
+
+    def _on_system_scheme_changed(self, *args) -> None:
+        if self._applying or self._user_mode != ThemeMode.SYSTEM:
+            return
+        new_scheme = detect_system_color_scheme()
+        if new_scheme != self._effective_theme:
+            self.apply_theme(mode=ThemeMode.SYSTEM)
+
+    def apply_theme(
+        self,
+        app: Optional[QApplication] = None,
+        mode: Optional[str] = None,
+    ) -> bool:
+        """Применяет тему оформления ко всему приложению."""
+        if self._applying:
+            return False
+
+        if app is None:
+            app = QApplication.instance()
+            if app is None:
+                return False
+
+        _capture_initial_palette(app)
+        self._ensure_system_listeners(app)
+
+        if mode is not None:
+            new_user_mode = mode if mode in VALID_THEME_MODES else DEFAULT_THEME_MODE
+        else:
+            new_user_mode = self._user_mode
+
+        if new_user_mode == ThemeMode.SYSTEM:
+            effective = detect_system_color_scheme()
+        elif new_user_mode == ThemeMode.LIGHT:
+            effective = "light"
+        else:
+            effective = "dark"
+
+        tokens = LIGHT_TOKENS if effective == "light" else DARK_TOKENS
+
+        mode_changed = (new_user_mode != self._user_mode)
+        effective_changed = (effective != self._effective_theme or tokens != self._current_tokens)
+
+        # 1. Сценарий: Полный No-Op — ничего не изменилось
+        if self._initialized and not mode_changed and not effective_changed:
+            return True
+
+        # 2. Сценарий: Изменился только режим выбора пользователя (напр. system -> dark при тёмной ОС),
+        # а фактическая тема и токены те же
+        if self._initialized and mode_changed and not effective_changed:
+            self._applying = True
+            try:
+                self._user_mode = new_user_mode
+                self.theme_changed.emit(self._user_mode, effective, tokens)
+                return True
+            finally:
+                self._applying = False
+
+        # 3. Сценарий: Изменились эффективная тема / токены или первая инициализация
+        self._applying = True
+        try:
+            # 1. Подготавливаем палитру и QSS до любых изменений Qt и состояния менеджера
+            palette = build_palette(tokens)
+            try:
+                stylesheet = get_rendered_stylesheet(tokens)
+            except Exception as e:
+                logger.error("Не удалось подготовить стили темы: %s", e)
+                return False
+
+            old_palette = app.palette()
+            old_stylesheet = app.styleSheet()
+
+            # Ленивый импорт для предотвращения циклической зависимости theme <-> resources
+            from .resources import clear_resources_cache
+            clear_resources_cache()
+
+            # Устанавливаем базовый стиль Fusion строго однократно при инициализации
+            if not self._base_style_applied:
+                app.setStyle("Fusion")
+                self._base_style_applied = True
+
+            try:
+                app.setPalette(palette)
+                app.setStyleSheet(stylesheet)
+            except Exception as e:
+                logger.error("Ошибка при установке палитры/QSS: %s", e)
+                try:
+                    app.setPalette(old_palette)
+                    app.setStyleSheet(old_stylesheet)
+                except Exception as rb_err:
+                    logger.warning("Не удалось полностью восстановить предыдущее оформление: %s", rb_err)
+                return False
+
+            # 2. Фиксируем состояние менеджера только после успешного применения
+            self._user_mode = new_user_mode
+            self._effective_theme = effective
+            self._current_tokens = tokens
+            self._initialized = True
+
+            # 3. Уведомление подписчиков
+            self.theme_changed.emit(self._user_mode, effective, tokens)
+
+            # 4. Обновление визуального состояния открытых виджетов (поэлементный repolish с изоляцией)
+            # Ленивый импорт для предотвращения циклической зависимости theme <-> utils
+            from .utils import repolish
+            for widget in app.topLevelWidgets():
+                try:
+                    repolish(widget)
+                    for child in widget.findChildren(QWidget):
+                        try:
+                            repolish(child)
+                        except Exception as child_err:
+                            logger.debug("Ошибка при repolish дочернего виджета %s: %s", child, child_err)
+                except Exception as widget_err:
+                    logger.warning("Ошибка при repolish окна %s: %s", widget, widget_err)
+
+            return True
+        finally:
+            self._applying = False
+
+
+_THEME_MANAGER: Optional[ThemeManager] = None
+
+
+def get_theme_manager() -> ThemeManager:
+    """Получение глобального менеджера темы."""
+    global _THEME_MANAGER
+    if _THEME_MANAGER is not None:
+        try:
+            _THEME_MANAGER.objectName()
+        except RuntimeError:
+            _THEME_MANAGER = None
+
+    if _THEME_MANAGER is None:
+        _THEME_MANAGER = ThemeManager()
+    return _THEME_MANAGER
+
+
+def get_current_tokens() -> ThemeTokens:
+    """Получение актуального набора токенов оформления."""
+    return get_theme_manager().current_tokens
+
+
+get_theme_tokens = get_current_tokens
+
+
+def get_theme_mode() -> str:
+    """Получение выбранного режима ('system', 'light', 'dark')."""
+    return get_theme_manager().user_mode
+
+
+def set_theme_mode(mode: str) -> bool:
+    """Установка и применение режима темы."""
+    return get_theme_manager().apply_theme(mode=mode)
+
+
+def init_theme(app: QApplication, mode: Optional[str] = None) -> bool:
+    """Инициализация темы при запуске приложения."""
+    if mode is None:
+        mode = settings.get("theme_mode")
+    return get_theme_manager().apply_theme(app=app, mode=mode)
+
+
+def ensure_theme_initialized(app: Optional[QApplication] = None) -> bool:
+    """Гарантирует инициализацию темы (для тестов и автономных точек входа)."""
+    if app is None:
+        app = QApplication.instance()
+    if app is None:
+        return False
+    manager = get_theme_manager()
+    if not manager.is_initialized:
+        return init_theme(app)
+    return True

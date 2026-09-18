@@ -4,6 +4,7 @@
 
 import base64
 import html as html_lib
+import logging
 import threading
 from typing import Any, Dict, List, Optional
 from collections import OrderedDict
@@ -11,7 +12,6 @@ from collections import OrderedDict
 from PyQt6.QtCore import QSettings, QSize, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
-    QApplication,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -42,11 +42,26 @@ from ..novel_service import (
     extract_summary_html,
     format_novel_title,
 )
+from ..settings import settings
 from .auth_manager import AuthManager
 from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
-from .utils import load_stylesheet, show_error_message
+from .resources import (
+    SVG_THEME_SYSTEM,
+    SVG_THEME_LIGHT,
+    SVG_THEME_DARK,
+    get_svg_icon,
+)
+from .theme import (
+    ensure_theme_initialized,
+    get_theme_manager,
+    get_theme_mode,
+    set_theme_mode,
+)
+from .utils import set_widget_property, show_error_message, show_warning_message
 from .widgets import ElidedLabel, UrlLineEdit
+
+logger = logging.getLogger(__name__)
 
 
 class NovelInfoWorker(QThread):
@@ -176,11 +191,8 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.statusbar)
         self.statusbar.showMessage("Готов к работе")
 
-        app = QApplication.instance()
-        if app and not app.styleSheet():
-            stylesheet = load_stylesheet()
-            if stylesheet:
-                app.setStyleSheet(stylesheet)
+        ensure_theme_initialized()
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
 
         self._setup_ui()
         self._setup_connections()
@@ -192,6 +204,13 @@ class MainWindow(QMainWindow):
         if self.auth_button:
             self.auth_manager.auth_changed.connect(self._on_auth_changed)
             self.auth_manager.status_message.connect(self.statusbar.showMessage)
+
+    def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
+        """Реакция на изменение темы оформления."""
+        if self.auth_button and not self.auth_manager.is_authenticated():
+            button_height = self.url_input.height() if self.url_input else 30
+            self.auth_manager.configure_auth_button(self.auth_button, button_height)
+        self._update_theme_button_state(user_mode)
 
     def _apply_toolbar_layout_margins(self) -> None:
         """Гарантирует нулевые отступы макета главного тулбара для точного выравнивания по сетке."""
@@ -205,11 +224,17 @@ class MainWindow(QMainWindow):
         if not self._initial_layout_done:
             self._apply_toolbar_layout_margins()
             button_height = self.url_input.height()
+            if self.theme_button:
+                self.theme_button.setFixedSize(button_height, button_height)
             if self.auth_button:
                 self.auth_manager.configure_auth_button(self.auth_button, button_height)
             if self.about_button:
                 self.about_button.setFixedSize(button_height, button_height)
             self._initial_layout_done = True
+
+    def createPopupMenu(self):
+        """Отключает контекстное меню скрытия тулбаров и панелей."""
+        return None
 
     def _setup_ui(self):
         """Настройка пользовательского интерфейса"""
@@ -223,8 +248,10 @@ class MainWindow(QMainWindow):
         self.main_toolbar = QToolBar()
         self.main_toolbar.setObjectName("mainToolBar")
         self.main_toolbar.setMovable(False)
+        self.main_toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.main_toolbar.setIconSize(QSize(16, 16))
         self.addToolBar(self.main_toolbar)
+
 
         address_layout = QHBoxLayout()
         address_layout.setContentsMargins(8, 6, 8, 6)
@@ -233,6 +260,14 @@ class MainWindow(QMainWindow):
         self.url_input = UrlLineEdit()
         self.load_button = self.url_input.load_button
         address_layout.addWidget(self.url_input)
+
+        self.theme_button = QPushButton()
+        self.theme_button.setObjectName("themeButton")
+        self.theme_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.theme_button.setIconSize(QSize(18, 18))
+        self.theme_button.setFixedSize(32, 32)
+        address_layout.addWidget(self.theme_button)
 
         self.auth_button = QPushButton("Вход")
         self.auth_button.setObjectName("authButton")
@@ -287,11 +322,70 @@ class MainWindow(QMainWindow):
         self.url_input.returnPressed.connect(self._on_url_return_pressed)
         if self.load_button:
             self.load_button.clicked.connect(self._on_load_button_clicked)
+        if hasattr(self, "theme_button") and self.theme_button:
+            self.theme_button.clicked.connect(self._cycle_theme_mode)
+            self._update_theme_button_state()
         if self.auth_button:
             self.auth_button.clicked.connect(self._show_auth_menu)
         if self.about_button:
             self.about_button.clicked.connect(self._show_about)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
+
+    def _cycle_theme_mode(self) -> None:
+        """Циклическое переключение темы оформления: system -> light -> dark -> system."""
+        order = ["system", "light", "dark"]
+        curr = get_theme_mode()
+        next_idx = (order.index(curr) + 1) % len(order) if curr in order else 0
+        next_mode = order[next_idx]
+
+        applied = set_theme_mode(next_mode)
+        if not applied:
+            logger.warning("Не удалось применить тему оформления: %s", next_mode)
+            if hasattr(self, "statusbar") and self.statusbar:
+                self.statusbar.showMessage("Не удалось применить тему оформления", 4000)
+            self._update_theme_button_state()
+            return
+
+        save_ok = False
+        try:
+            save_ok = settings.set("theme_mode", next_mode)
+        except Exception as e:
+            logger.error("Ошибка при сохранении настройки theme_mode: %s", e)
+
+        if not save_ok:
+            logger.warning("Тема '%s' применена, но не сохранена в настройках", next_mode)
+            show_warning_message(
+                self,
+                "Предупреждение",
+                "Тема оформления применена, но настройку не удалось сохранить на диск.",
+            )
+
+        self._update_theme_button_state()
+
+    def _update_theme_button_state(self, mode: Optional[str] = None) -> None:
+        """Обновляет иконку, подсказку и доступное имя кнопки темы."""
+        if not hasattr(self, "theme_button") or not self.theme_button:
+            return
+        if mode is None:
+            mode = get_theme_mode()
+
+        effective = get_theme_manager().effective_theme
+
+        if mode == "light":
+            self.theme_button.setIcon(get_svg_icon(SVG_THEME_LIGHT))
+            self.theme_button.setToolTip("Тема: Светлая (нажмите для переключения на Тёмную)")
+            self.theme_button.setAccessibleName("Тема оформления: Светлая")
+        elif mode == "dark":
+            self.theme_button.setIcon(get_svg_icon(SVG_THEME_DARK))
+            self.theme_button.setToolTip("Тема: Тёмная (нажмите для переключения на Системную)")
+            self.theme_button.setAccessibleName("Тема оформления: Тёмная")
+        else:
+            self.theme_button.setIcon(get_svg_icon(SVG_THEME_SYSTEM))
+            eff_desc = "тёмная" if effective == "dark" else "светлая"
+            self.theme_button.setToolTip(f"Тема: Системная (сейчас {eff_desc}, нажмите для переключения на Светлую)")
+            self.theme_button.setAccessibleName(f"Тема оформления: Системная ({eff_desc})")
+
+
 
     def _on_url_return_pressed(self):
         """Обработка нажатия Enter в поле ввода URL."""
@@ -532,7 +626,7 @@ class MainWindow(QMainWindow):
 
         if self.novel_title_label:
             self.novel_title_label.setText(title)
-            self.novel_title_label.setStyleSheet("")
+            set_widget_property(self.novel_title_label, "state", "")
         if self.info_icon_label:
             self.info_icon_label.setToolTip(tooltip_html)
             self.info_icon_label.setVisible(True)
@@ -556,7 +650,7 @@ class MainWindow(QMainWindow):
         novel_title_label = self.__dict__.get("novel_title_label")
         if novel_title_label:
             novel_title_label.setText(error_message)
-            novel_title_label.setStyleSheet("color: #e74c3c;")
+            set_widget_property(novel_title_label, "state", "error")
         info_icon_label = self.__dict__.get("info_icon_label")
         if info_icon_label:
             info_icon_label.setVisible(False)

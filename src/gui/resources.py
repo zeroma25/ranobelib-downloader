@@ -9,6 +9,8 @@ from PyQt6.QtCore import QByteArray, QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import QGuiApplication, QIcon, QIconEngine, QImage, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
 
+from .theme import get_theme_tokens
+
 
 SVG_BTN_OPEN_FILE = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
@@ -146,8 +148,8 @@ SVG_URL_GLOBE = (
 
 SVG_URL_SPINNER = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<circle cx="12" cy="12" r="9" fill="none" stroke="#333333" stroke-width="2.2"/>'
-    '<path fill="none" stroke="#2a82da" stroke-linecap="round" stroke-width="2.2" '
+    '<circle cx="12" cy="12" r="9" fill="none" stroke="#444444" stroke-width="2.2"/>'
+    '<path fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2.2" '
     'd="M12 3a9 9 0 0 1 9 9"/>'
     '</svg>'
 )
@@ -178,6 +180,118 @@ SVG_SEARCH = (
     '</svg>'
 )
 
+SVG_THEME_SYSTEM = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">'
+    '<path d="M9.173 14.83a4 4 0 1 1 5.657-5.657"/>'
+    '<path d="m11.294 12.707l.174.247a7.5 7.5 0 0 0 8.845 2.492A9 9 0 0 1 5.642 18.36M3 12h1m8-9v1M5.6 5.6l.7.7M3 21L21 3"/>'
+    '</g></svg>'
+)
+
+SVG_THEME_LIGHT = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" '
+    'd="M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0m-5 0h1m8-9v1m8 8h1m-9 8v1M5.6 5.6l.7.7m12.1-.7l-.7.7m0 11.4l.7.7m-12.1-.7l-.7.7"/>'
+    '</svg>'
+)
+
+SVG_THEME_DARK = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" '
+    'd="M12 3h.393a7.5 7.5 0 0 0 7.92 12.446A9 9 0 1 1 12 2.992z"/>'
+    '</svg>'
+)
+
+
+THEME_DEPENDENT_SVGS = {
+    SVG_SELECT_ALL,
+    SVG_SELECT_DEFAULT,
+    SVG_DESELECT_ALL,
+    SVG_AUTH_USER,
+    SVG_TAG,
+    SVG_RESET_ORDER,
+    SVG_CACHE_SAVED,
+    SVG_SEARCH,
+    SVG_URL_LOAD,
+    SVG_URL_CANCEL,
+    SVG_URL_SPINNER,
+    SVG_URL_GLOBE,
+    SVG_THEME_SYSTEM,
+    SVG_THEME_LIGHT,
+    SVG_THEME_DARK,
+    SVG_STEP_PREPARE,
+    SVG_STEP_DOWNLOAD,
+    SVG_STEP_IMAGES,
+    SVG_STEP_FORMAT,
+    SVG_STEP_PENDING,
+    SVG_STEP_COMPLETED,
+    SVG_STEP_FAILED,
+    SVG_STEP_CANCELLED,
+    SVG_STEP_SKIPPED,
+    SVG_BTN_OPEN_FILE,
+    SVG_BTN_OPEN_FOLDER,
+    SVG_CLEAR_CACHE,
+}
+
+
+def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
+    """Адаптирует SVG под активную тему оформления (светлая/тёмная)."""
+    if tokens is None:
+        try:
+            tokens = get_theme_tokens()
+        except Exception:
+            return svg_str
+
+    if tokens is None:
+        return svg_str
+
+    if svg_str not in THEME_DEPENDENT_SVGS:
+        return svg_str
+
+    themed = svg_str
+    if svg_str in (
+        SVG_SELECT_ALL,
+        SVG_SELECT_DEFAULT,
+        SVG_DESELECT_ALL,
+        SVG_AUTH_USER,
+        SVG_TAG,
+        SVG_RESET_ORDER,
+        SVG_URL_LOAD,
+        SVG_URL_CANCEL,
+        SVG_THEME_SYSTEM,
+        SVG_THEME_LIGHT,
+        SVG_THEME_DARK,
+    ):
+        themed = themed.replace('fill="#fff"', f'fill="{tokens.text_primary}"')
+        themed = themed.replace('fill="#ffffff"', f'fill="{tokens.text_primary}"')
+        themed = themed.replace('stroke="#fff"', f'stroke="{tokens.text_primary}"')
+        themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
+    elif svg_str == SVG_CACHE_SAVED:
+        themed = themed.replace('fill="#e0e0e0"', f'fill="{tokens.text_secondary}"')
+    elif svg_str in (SVG_SEARCH, SVG_URL_GLOBE):
+        themed = themed.replace('stroke="#888888"', f'stroke="{tokens.text_secondary}"')
+    elif svg_str == SVG_URL_SPINNER:
+        themed = themed.replace('stroke="#444444"', f'stroke="{tokens.border_control}"')
+        themed = themed.replace('stroke="#333333"', f'stroke="{tokens.border_control}"')
+        themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
+        themed = themed.replace('stroke="#fff"', f'stroke="{tokens.text_primary}"')
+    elif svg_str == SVG_BTN_OPEN_FOLDER:
+        themed = themed.replace('fill="#fcc419"', f'fill="{tokens.folder_icon}"')
+    elif svg_str in (SVG_STEP_PREPARE, SVG_STEP_IMAGES, SVG_STEP_FORMAT, SVG_BTN_OPEN_FILE):
+        themed = themed.replace('fill="#2a82da"', f'fill="{tokens.accent}"')
+    elif svg_str == SVG_STEP_DOWNLOAD:
+        themed = themed.replace('stroke="#2a82da"', f'stroke="{tokens.accent}"')
+    elif svg_str in (SVG_STEP_PENDING, SVG_STEP_SKIPPED):
+        themed = themed.replace('fill="#4e5555"', f'fill="{tokens.text_disabled}"')
+    elif svg_str == SVG_STEP_COMPLETED:
+        themed = themed.replace('fill="#66bb6a"', f'fill="{tokens.success}"')
+    elif svg_str in (SVG_STEP_FAILED, SVG_STEP_CANCELLED):
+        themed = themed.replace('fill="#ef5350"', f'fill="{tokens.error}"')
+    elif svg_str == SVG_CLEAR_CACHE:
+        themed = themed.replace('stroke="#e07a72"', f'stroke="{tokens.clear_cache_icon}"')
+
+    return themed
+
 
 def _fit_in_rect(renderer: QSvgRenderer, target_rect: QRect | QRectF) -> QRectF:
     """Вписывает SVG в заданную область с сохранением пропорций."""
@@ -202,18 +316,47 @@ def _fit_in_rect(renderer: QSvgRenderer, target_rect: QRect | QRectF) -> QRectF:
 
 
 class SvgIconEngine(QIconEngine):
-    """Векторный IconEngine для динамического рендеринга SVG под любой размер и DPI."""
+    """Векторный IconEngine с динамическим рендерингом под любой размер, DPI и активную тему."""
 
     def __init__(self, svg_str: str, disabled_opacity: float = 0.35):
         super().__init__()
         self._svg_str = svg_str
-        self._svg_bytes = svg_str.encode("utf-8")
         self._disabled_opacity = disabled_opacity
+
+    def _get_renderer(self, mode: QIcon.Mode = QIcon.Mode.Normal, state: QIcon.State = QIcon.State.Off) -> QSvgRenderer:
+        try:
+            tokens = get_theme_tokens()
+        except Exception:
+            tokens = None
+
+        themed_svg = resolve_themed_svg(self._svg_str, tokens=tokens)
+
+        if mode == QIcon.Mode.Disabled:
+            if tokens is not None:
+                color = getattr(tokens, "disabled_text", tokens.text_muted)
+                themed_svg = themed_svg.replace('fill="#fff"', f'fill="{color}"')
+                themed_svg = themed_svg.replace('fill="#ffffff"', f'fill="{color}"')
+                themed_svg = themed_svg.replace('stroke="#fff"', f'stroke="{color}"')
+                themed_svg = themed_svg.replace('stroke="#ffffff"', f'stroke="{color}"')
+                if tokens.text_primary:
+                    themed_svg = themed_svg.replace(f'fill="{tokens.text_primary}"', f'fill="{color}"')
+                    themed_svg = themed_svg.replace(f'stroke="{tokens.text_primary}"', f'stroke="{color}"')
+        elif state == QIcon.State.On:
+            if tokens is not None:
+                color = tokens.accent
+                themed_svg = themed_svg.replace('fill="#fff"', f'fill="{color}"')
+                themed_svg = themed_svg.replace('fill="#ffffff"', f'fill="{color}"')
+                themed_svg = themed_svg.replace('stroke="#fff"', f'stroke="{color}"')
+                themed_svg = themed_svg.replace('stroke="#ffffff"', f'stroke="{color}"')
+                if tokens.text_primary:
+                    themed_svg = themed_svg.replace(f'fill="{tokens.text_primary}"', f'fill="{color}"')
+                    themed_svg = themed_svg.replace(f'stroke="{tokens.text_primary}"', f'stroke="{color}"')
+        return QSvgRenderer(QByteArray(themed_svg.encode("utf-8")))
 
     def actualSize(self, size: QSize, mode: QIcon.Mode, state: QIcon.State) -> QSize:
         if size.isEmpty() or size.width() <= 0 or size.height() <= 0:
             return QSize(0, 0)
-        renderer = QSvgRenderer(QByteArray(self._svg_bytes))
+        renderer = self._get_renderer(mode, state)
         if renderer.isValid():
             default_size = renderer.defaultSize()
             if default_size.isValid() and not default_size.isEmpty():
@@ -221,7 +364,7 @@ class SvgIconEngine(QIconEngine):
         return size
 
     def paint(self, painter: QPainter, rect: QRect, mode: QIcon.Mode, state: QIcon.State) -> None:
-        renderer = QSvgRenderer(QByteArray(self._svg_bytes))
+        renderer = self._get_renderer(mode, state)
         if not renderer.isValid():
             return
 
@@ -281,17 +424,18 @@ def get_svg_pixmap(
     height: int = 24,
     dpr: Optional[float] = None,
 ) -> QPixmap:
-    """Создание и кэширование QPixmap из SVG-строки с учётом масштаба экрана."""
+    """Создание и кэширование QPixmap из SVG-строки с учётом масштаба экрана и темы."""
     if width <= 0 or height <= 0:
         return QPixmap()
 
+    themed_svg = resolve_themed_svg(svg_str)
     effective_dpr = _get_current_dpr(dpr)
-    cache_key = (svg_str, width, height, effective_dpr)
+    cache_key = (themed_svg, width, height, effective_dpr)
     if cache_key in _PIXMAP_CACHE:
         _PIXMAP_CACHE.move_to_end(cache_key)
         return _PIXMAP_CACHE[cache_key]
 
-    renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+    renderer = QSvgRenderer(QByteArray(themed_svg.encode("utf-8")))
     if not renderer.isValid():
         pixmap = QPixmap()
         if len(_PIXMAP_CACHE) >= MAX_CACHE_SIZE:
@@ -322,7 +466,7 @@ def get_svg_pixmap(
 
 
 def get_svg_icon(svg_str: str, disabled_opacity: float = 0.35) -> QIcon:
-    """Создание и кэширование QIcon из SVG-строки."""
+    """Создание и кэширование QIcon с учётом темы из SVG-строки."""
     cache_key = svg_str if disabled_opacity == 0.35 else (svg_str, disabled_opacity)
     if cache_key in _ICON_CACHE:
         _ICON_CACHE.move_to_end(cache_key)

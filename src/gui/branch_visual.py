@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 
+from .theme import get_current_tokens
+
 BRANCH_SHAPES: List[str] = [
     "square",
     "circle",
@@ -152,8 +154,24 @@ def draw_shape(
     painter.restore()
 
 
-def draw_cache_badge(painter: QPainter, marker_rect: QRectF) -> None:
+def draw_cache_badge(
+    painter: QPainter,
+    marker_rect: QRectF,
+    outer_color: Optional[Any] = None,
+    inner_color: Optional[Any] = None,
+) -> None:
     """Отрисовывает двухслойный значок кэша в правом верхнем углу bounding rect маркера."""
+    if outer_color is None or inner_color is None:
+        try:
+            tokens = get_current_tokens()
+            if outer_color is None:
+                outer_color = tokens.badge_outer
+            if inner_color is None:
+                inner_color = tokens.badge_inner
+        except Exception:
+            outer_color = outer_color or "#1e1e1e"
+            inner_color = inner_color or "#ffffff"
+
     side = min(marker_rect.width(), marker_rect.height(), float(MARKER_SIZE))
     cx = marker_rect.center().x()
     cy = marker_rect.center().y()
@@ -166,10 +184,10 @@ def draw_cache_badge(painter: QPainter, marker_rect: QRectF) -> None:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
 
-    painter.setBrush(QBrush(QColor("#1e1e1e")))
+    painter.setBrush(QBrush(QColor(outer_color)))
     painter.drawEllipse(QPointF(badge_cx, badge_cy), 3.0, 3.0)
 
-    painter.setBrush(QBrush(QColor("#ffffff")))
+    painter.setBrush(QBrush(QColor(inner_color)))
     painter.drawEllipse(QPointF(badge_cx, badge_cy), 1.75, 1.75)
 
     painter.restore()

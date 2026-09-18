@@ -41,6 +41,7 @@ from .resources import (
     get_svg_icon,
 )
 from .settings_widget import SettingsWidget
+from .theme import get_current_tokens, get_theme_manager
 from .widgets import CursorAdaptiveLineEdit, create_icon_button
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,7 @@ class ChaptersWidget(QWidget):
         self.branch_priority: Dict[str, int] = {}
         self._branch_shapes: Dict[str, str] = {}
         self._selected_chapters_count = 0
+        self._last_stats: Tuple[int, int, int] = (0, 0, 0)
 
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
@@ -110,6 +112,11 @@ class ChaptersWidget(QWidget):
         self._filter_timer.timeout.connect(self._update_chapters_tree)
 
         self._setup_ui()
+        try:
+            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
+
         self.select_all_button.setVisible(False)
         self.select_default_button.setVisible(False)
         self.deselect_all_button.setVisible(False)
@@ -144,8 +151,13 @@ class ChaptersWidget(QWidget):
 
         header_layout = QHBoxLayout()
 
+        try:
+            stats_muted_color = get_current_tokens().text_muted
+        except Exception:
+            stats_muted_color = "#888888"
+
         self.chapters_label = QLabel(
-            '<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Глав: 0 · Переводов: 0 · Отмечено: 0</span>'
+            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:{stats_muted_color};">Глав: 0 · Переводов: 0 · Отмечено: 0</span>'
         )
         font = self.chapters_label.font()
         font.setBold(False)
@@ -562,11 +574,22 @@ class ChaptersWidget(QWidget):
         self.flush_stats_updates()
         return self.chapters_tree.get_selected_chapters()
 
+    def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
+        """Обновляет цветовую разметку статистики при смене темы оформления."""
+        if hasattr(self, "_last_stats") and hasattr(self, "chapters_label") and self.chapters_label:
+            self._update_stats_label(*self._last_stats)
+
     def _update_stats_label(self, total_chapters: int, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""
+        self._last_stats = (total_chapters, total_translations, selected_translations)
         self._selected_chapters_count = selected_translations
+        try:
+            stats_muted_color = get_current_tokens().text_muted
+        except Exception:
+            stats_muted_color = "#888888"
+
         self.chapters_label.setText(
-            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:#888888;">Глав: {total_chapters} · Переводов: {total_translations} · Отмечено: {selected_translations}</span>'
+            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:{stats_muted_color};">Глав: {total_chapters} · Переводов: {total_translations} · Отмечено: {selected_translations}</span>'
         )
 
         is_visible = total_translations > 0
