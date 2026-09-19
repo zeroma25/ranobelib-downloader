@@ -106,10 +106,10 @@ def run_cli() -> None:
         handle_authentication(auth)
         ui.print_divider()
 
-        ui.show_settings(settings.snapshot().__dict__)
+        ui.show_settings(settings.get_all())
 
         if ui.ask_change_settings():
-            changes = ui.prompt_change_settings(settings.snapshot().__dict__)
+            changes = ui.prompt_change_settings(settings.get_all())
             apply_settings_changes(changes, cache)
         ui.print_divider()
 
