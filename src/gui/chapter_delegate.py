@@ -5,7 +5,7 @@
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
@@ -312,6 +312,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
         if event.type() == QEvent.Type.ToolTip:
             pos = event.pos()
             geom = self._calculate_geometry(option, index, view)
+            target_widget = view.viewport() if hasattr(view, "viewport") and view.viewport() else view
 
             if geom.is_compact_row:
                 if geom.overflow_rect and geom.overflow_rect.contains(QPointF(pos)) and geom.hidden_count > 0:
@@ -327,7 +328,8 @@ class ChapterItemDelegate(QStyledItemDelegate):
                     QToolTip.showText(
                         event.globalPos(),
                         f"Скрытых переводов: {geom.hidden_count}\n{action_hint}",
-                        view,
+                        target_widget,
+                        geom.overflow_rect.toRect(),
                     )
                     return True
 
@@ -348,24 +350,30 @@ class ChapterItemDelegate(QStyledItemDelegate):
                                 f"Статус: {status_str}\n"
                                 f"Кэш: {cache_str}"
                             )
-                            QToolTip.showText(event.globalPos(), tip, view)
+                            QToolTip.showText(event.globalPos(), tip, target_widget, lane_r.toRect())
                             return True
 
                 if geom.title_rect and geom.title_rect.contains(QPointF(pos)) and geom.is_title_elided:
                     raw_title = index.data(Qt.ItemDataRole.DisplayRole) or (option.text if hasattr(option, "text") else "")
-                    QToolTip.showText(event.globalPos(), raw_title, view)
+                    QToolTip.showText(event.globalPos(), raw_title, target_widget, geom.title_rect.toRect())
                     return True
 
                 if geom.team_rect and geom.team_rect.contains(QPointF(pos)) and geom.is_team_elided:
                     descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
                     raw_team = descriptors[0].team_display_name if descriptors else geom.team_text
-                    QToolTip.showText(event.globalPos(), raw_team, view)
+                    QToolTip.showText(event.globalPos(), raw_team, target_widget, geom.team_rect.toRect())
                     return True
 
             elif geom.is_child_leaf:
                 cache_status = index.data(Qt.ItemDataRole.ToolTipRole) or ""
                 if cache_status:
-                    QToolTip.showText(event.globalPos(), cache_status, view)
+                    if hasattr(view, "visualRect"):
+                        rect = view.visualRect(index)
+                    elif hasattr(view, "parent") and hasattr(view.parent(), "visualRect"):
+                        rect = view.parent().visualRect(index)
+                    else:
+                        rect = option.rect if hasattr(option, "rect") else QRect()
+                    QToolTip.showText(event.globalPos(), cache_status, target_widget, rect)
                     return True
 
             QToolTip.hideText()
