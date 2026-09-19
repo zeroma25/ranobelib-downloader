@@ -184,7 +184,7 @@ DARK_TOKENS = ThemeTokens(
     # Тултипы и меню
     tooltip_bg="#2d2d2d",
     tooltip_text="#e0e0e0",
-    tooltip_border="#484848",
+    tooltip_border="#d7deef",
     menu_bg="#2d2d2d",
     menu_border="#484848",
     # Чипы и фильтры
@@ -264,7 +264,7 @@ LIGHT_TOKENS = ThemeTokens(
     # Тултипы и меню
     tooltip_bg="#ffffff",
     tooltip_text="#1c1e21",
-    tooltip_border="#ccd0d5",
+    tooltip_border="#4a5568",
     menu_bg="#ffffff",
     menu_border="#ccd0d5",
     # Чипы и фильтры
@@ -355,7 +355,6 @@ def detect_system_color_scheme() -> str:
         except Exception:
             pass
 
-    # Если styleHints не дали однозначного ответа, используем зафиксированную системную палитру ОС
     if _ORIGINAL_SYSTEM_PALETTE is not None:
         try:
             win_color = _ORIGINAL_SYSTEM_PALETTE.color(QPalette.ColorRole.Window)
@@ -434,17 +433,24 @@ class ThemeApplicationFilter(QObject):
         self._manager = manager
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if (
-            event is not None
-            and not self._manager._applying
-            and self._manager._user_mode == ThemeMode.SYSTEM
-        ):
-            app = QApplication.instance()
-            if watched is app and event.type() in (
-                QEvent.Type.ApplicationPaletteChange,
-                QEvent.Type.PaletteChange,
+        if event is not None:
+            if event.type() == QEvent.Type.Polish and watched is not None:
+                if watched.metaObject().className() == "QTipLabel":
+                    if not (watched.windowFlags() & Qt.WindowType.NoDropShadowWindowHint):
+                        watched.setWindowFlags(
+                            watched.windowFlags() | Qt.WindowType.NoDropShadowWindowHint
+                        )
+
+            if (
+                not self._manager._applying
+                and self._manager._user_mode == ThemeMode.SYSTEM
             ):
-                self._manager._on_system_scheme_changed()
+                app = QApplication.instance()
+                if watched is app and event.type() in (
+                    QEvent.Type.ApplicationPaletteChange,
+                    QEvent.Type.PaletteChange,
+                ):
+                    self._manager._on_system_scheme_changed()
         return False
 
 
@@ -549,12 +555,9 @@ class ThemeManager(QObject):
         mode_changed = (new_user_mode != self._user_mode)
         effective_changed = (effective != self._effective_theme or tokens != self._current_tokens)
 
-        # 1. Сценарий: Полный No-Op — ничего не изменилось
         if self._initialized and not mode_changed and not effective_changed:
             return True
 
-        # 2. Сценарий: Изменился только режим выбора пользователя (напр. system -> dark при тёмной ОС),
-        # а фактическая тема и токены те же
         if self._initialized and mode_changed and not effective_changed:
             self._applying = True
             try:
@@ -564,10 +567,8 @@ class ThemeManager(QObject):
             finally:
                 self._applying = False
 
-        # 3. Сценарий: Изменились эффективная тема / токены или первая инициализация
         self._applying = True
         try:
-            # 1. Подготавливаем палитру и QSS до любых изменений Qt и состояния менеджера
             palette = build_palette(tokens)
             try:
                 stylesheet = get_rendered_stylesheet(tokens)
@@ -578,11 +579,9 @@ class ThemeManager(QObject):
             old_palette = app.palette()
             old_stylesheet = app.styleSheet()
 
-            # Ленивый импорт для предотвращения циклической зависимости theme <-> resources
             from .resources import clear_resources_cache
             clear_resources_cache()
 
-            # Устанавливаем базовый стиль Fusion строго однократно при инициализации
             if not self._base_style_applied:
                 app.setStyle("Fusion")
                 self._base_style_applied = True
@@ -599,17 +598,13 @@ class ThemeManager(QObject):
                     logger.warning("Не удалось полностью восстановить предыдущее оформление: %s", rb_err)
                 return False
 
-            # 2. Фиксируем состояние менеджера только после успешного применения
             self._user_mode = new_user_mode
             self._effective_theme = effective
             self._current_tokens = tokens
             self._initialized = True
 
-            # 3. Уведомление подписчиков
             self.theme_changed.emit(self._user_mode, effective, tokens)
 
-            # 4. Обновление визуального состояния открытых виджетов (поэлементный repolish с изоляцией)
-            # Ленивый импорт для предотвращения циклической зависимости theme <-> utils
             from .utils import repolish
             for widget in app.topLevelWidgets():
                 try:

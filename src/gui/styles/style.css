@@ -264,7 +264,6 @@ QAbstractScrollArea::corner {
 QMenu {
     background-color: {{MENU_BG}};
     border: 1px solid {{MENU_BORDER}};
-    border-radius: 4px;
     padding: 2px;
 }
 
@@ -292,8 +291,6 @@ QToolTip {
     background-color: {{TOOLTIP_BG}};
     color: {{TOOLTIP_TEXT}};
     border: 1px solid {{TOOLTIP_BORDER}};
-    border-radius: 3px;
-    padding: 1px 3px;
     margin: 0px;
 }
 
@@ -459,7 +456,6 @@ QPushButton#authLogoutBtn:pressed {
 
 /* Меню профиля авторизации */
 QMenu#authMenu {
-    border-radius: 6px;
     border: 1px solid {{MENU_BORDER}};
     background-color: {{MENU_BG}};
     padding: 5px;
@@ -718,9 +714,8 @@ QToolButton#branchChipMenuBtn::menu-indicator {
 
 /* Всплывающее окно переводчиков */
 QFrame#branchTeamsMenu {
-    background-color: {{MENU_BG}};
-    border: 1px solid {{MENU_BORDER}};
-    border-radius: 4px;
+    background: transparent;
+    border: none;
 }
 
 QFrame#branchTeamsMenu QWidget,

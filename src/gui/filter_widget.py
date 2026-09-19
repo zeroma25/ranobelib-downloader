@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PyQt6.QtCore import QEvent, QMimeData, QPoint, QRectF, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QDrag, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QDrag, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -409,10 +409,15 @@ class BranchTeamsPopup(QFrame):
     """Всплывающее окно выбора команд перевода для чипа ветки."""
 
     def __init__(self, chip: "BranchChipWidget", parent=None):
-        super().__init__(parent or chip, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        super().__init__(
+            parent or chip,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
         self.chip = chip
         self.setObjectName("branchTeamsMenu")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
         self.setMouseTracking(True)
         self.setMinimumWidth(POPUP_MIN_WIDTH)
@@ -421,6 +426,25 @@ class BranchTeamsPopup(QFrame):
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 2, 0, 2)
         self.main_layout.setSpacing(0)
+
+    def paintEvent(self, event) -> None:
+        """Отрисовка скругленного фона и рамки всплывающего окна."""
+        tokens = get_current_tokens()
+        radius = 4.0
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor(tokens.menu_border), 1))
+            painter.setBrush(QColor(tokens.menu_bg))
+            painter.drawPath(path)
+        finally:
+            painter.end()
 
     def sizeHint(self) -> QSize:
         base_size = super().sizeHint()
