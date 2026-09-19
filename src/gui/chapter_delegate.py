@@ -5,7 +5,7 @@
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
@@ -304,6 +304,34 @@ class ChapterItemDelegate(QStyledItemDelegate):
             is_team_elided=is_team_elided,
         )
 
+    def _try_show_cache_icon_tooltip(
+        self, event, view, options: QStyleOptionViewItem, index, target_widget, pos
+    ) -> bool:
+        """Показывает подсказку кэша только при точном наведении на иконку-декорацию."""
+        cache_status = index.data(Qt.ItemDataRole.ToolTipRole) or ""
+        if not cache_status:
+            return False
+
+        widget = options.widget or (self.parent() if isinstance(self.parent(), QWidget) else view)
+        style = widget.style() if widget else QApplication.style()
+        if not style:
+            return False
+
+        if not options.decorationSize.isValid() or options.decorationSize.isEmpty():
+            if widget and hasattr(widget, "iconSize") and widget.iconSize().isValid() and not widget.iconSize().isEmpty():
+                options.decorationSize = widget.iconSize()
+            else:
+                pm = style.pixelMetric(QStyle.PixelMetric.PM_SmallIconSize, options, widget)
+                options.decorationSize = QSize(pm, pm)
+
+        deco_rect = style.subElementRect(
+            QStyle.SubElement.SE_ItemViewItemDecoration, options, widget
+        )
+        if deco_rect.isValid() and deco_rect.contains(pos):
+            QToolTip.showText(event.globalPos(), cache_status, target_widget, deco_rect)
+            return True
+        return False
+
     def helpEvent(self, event, view, option, index) -> bool:
         """Информативные всплывающие подсказки при наведении на маркеры или ячейку +N."""
         if not event or not view or not index.isValid():
@@ -314,7 +342,13 @@ class ChapterItemDelegate(QStyledItemDelegate):
             geom = self._calculate_geometry(option, index, view)
             target_widget = view.viewport() if hasattr(view, "viewport") and view.viewport() else view
 
+            options = QStyleOptionViewItem(option)
+            self.initStyleOption(options, index)
+
             if geom.is_compact_row:
+                if self._try_show_cache_icon_tooltip(event, view, options, index, target_widget, pos):
+                    return True
+
                 if geom.overflow_rect and geom.overflow_rect.contains(QPointF(pos)) and geom.hidden_count > 0:
                     tree = self.parent()
                     item = tree.itemFromIndex(index) if hasattr(tree, "itemFromIndex") else None
@@ -354,7 +388,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
                             return True
 
                 if geom.title_rect and geom.title_rect.contains(QPointF(pos)) and geom.is_title_elided:
-                    raw_title = index.data(Qt.ItemDataRole.DisplayRole) or (option.text if hasattr(option, "text") else "")
+                    raw_title = index.data(Qt.ItemDataRole.DisplayRole) or (options.text if hasattr(options, "text") else "")
                     QToolTip.showText(event.globalPos(), raw_title, target_widget, geom.title_rect.toRect())
                     return True
 
@@ -365,16 +399,19 @@ class ChapterItemDelegate(QStyledItemDelegate):
                     return True
 
             elif geom.is_child_leaf:
-                cache_status = index.data(Qt.ItemDataRole.ToolTipRole) or ""
-                if cache_status:
-                    if hasattr(view, "visualRect"):
-                        rect = view.visualRect(index)
-                    elif hasattr(view, "parent") and hasattr(view.parent(), "visualRect"):
-                        rect = view.parent().visualRect(index)
-                    else:
-                        rect = option.rect if hasattr(option, "rect") else QRect()
-                    QToolTip.showText(event.globalPos(), cache_status, target_widget, rect)
+                if self._try_show_cache_icon_tooltip(event, view, options, index, target_widget, pos):
                     return True
+
+                if geom.text_rect.contains(QPointF(pos)):
+                    full_text = index.data(Qt.ItemDataRole.DisplayRole) or options.text
+                    _, fm_team = self._get_cached_team_font_and_metrics(options.font)
+                    inner_w = max(0.0, geom.text_rect.width() - 2.0 * BADGE_PAD_H - BADGE_SLACK)
+                    elided = fm_team.elidedText(full_text, Qt.TextElideMode.ElideRight, int(inner_w))
+                    if elided != full_text:
+                        QToolTip.showText(
+                            event.globalPos(), full_text, target_widget, geom.text_rect.toRect()
+                        )
+                        return True
 
             QToolTip.hideText()
             event.ignore()
