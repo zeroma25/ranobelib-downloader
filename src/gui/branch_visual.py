@@ -3,12 +3,13 @@
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 
-from .theme import get_current_tokens
+from .theme import DARK_TOKENS, LIGHT_TOKENS, get_current_tokens
 
 BRANCH_SHAPES: List[str] = [
     "square",
@@ -22,6 +23,11 @@ BRANCH_SHAPES: List[str] = [
 MARKER_SIZE: int = 14
 LANE_WIDTH: int = 22
 OVERFLOW_WIDTH: int = 28
+
+BADGE_HEIGHT: float = 17.0
+BADGE_PAD_H: float = 4.0
+BADGE_RADIUS: float = 3.0
+BADGE_SLACK: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -189,5 +195,150 @@ def draw_cache_badge(
 
     painter.setBrush(QBrush(QColor(inner_color)))
     painter.drawEllipse(QPointF(badge_cx, badge_cy), 1.75, 1.75)
+
+    painter.restore()
+
+
+def calculate_relative_luminance(color: QColor) -> float:
+    """Вычисляет относительную яркость цвета по стандарту WCAG 2.1 (sRGB)."""
+    def channel_luminance(val_255: int) -> float:
+        c = val_255 / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r = channel_luminance(color.red())
+    g = channel_luminance(color.green())
+    b = channel_luminance(color.blue())
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def calculate_contrast_ratio(c1: QColor, c2: QColor) -> float:
+    """Вычисляет коэффициент контрастности между двумя цветами по стандарту WCAG 2.1."""
+    l1 = calculate_relative_luminance(c1)
+    l2 = calculate_relative_luminance(c2)
+    lighter = max(l1, l2)
+    darker = min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+@lru_cache(maxsize=128)
+def _get_team_badge_colors_cached(
+    color_hex: str,
+    is_dark: bool,
+) -> Tuple[QColor, QColor, QColor]:
+    """Внутренняя кэшированная реализация вычисления триады цветов."""
+    c = QColor(color_hex)
+    if not c.isValid():
+        c = QColor("#e0e0e0")
+
+    tokens = DARK_TOKENS if is_dark else LIGHT_TOKENS
+    surface_hex = tokens.surface_1 if is_dark else tokens.surface_alt
+    selection_hex = tokens.selection
+
+    surface_color = QColor(surface_hex)
+    selection_color = QColor(selection_hex)
+
+    if is_dark:
+        bg = QColor(c)
+        bg.setAlphaF(0.18)
+        border = QColor(c)
+        border.setAlphaF(0.40)
+        text = QColor(c)
+
+        h = max(0.0, text.hslHueF())
+        s = text.hslSaturationF()
+        l_curr = text.lightnessF()
+        if l_curr < 0.70:
+            l_curr = 0.70
+            text.setHslF(h, s, l_curr, 1.0)
+
+        comp_surface = QColor(
+            int(surface_color.red() * (1.0 - 0.18) + c.red() * 0.18),
+            int(surface_color.green() * (1.0 - 0.18) + c.green() * 0.18),
+            int(surface_color.blue() * (1.0 - 0.18) + c.blue() * 0.18),
+        )
+        comp_sel = QColor(
+            int(selection_color.red() * (1.0 - 0.18) + c.red() * 0.18),
+            int(selection_color.green() * (1.0 - 0.18) + c.green() * 0.18),
+            int(selection_color.blue() * (1.0 - 0.18) + c.blue() * 0.18),
+        )
+
+        while calculate_contrast_ratio(text, comp_surface) < 4.5 and l_curr < 0.98:
+            l_curr = min(0.98, l_curr + 0.02)
+            text.setHslF(h, s, l_curr, 1.0)
+
+        while calculate_contrast_ratio(text, comp_sel) < 3.5 and l_curr < 0.98:
+            l_curr = min(0.98, l_curr + 0.02)
+            text.setHslF(h, s, l_curr, 1.0)
+    else:
+        bg = QColor(c)
+        bg.setAlphaF(0.12)
+        border = QColor(c)
+        border.setAlphaF(0.35)
+        text = QColor(c)
+
+        h = max(0.0, text.hslHueF())
+        s = min(1.0, max(0.65, text.hslSaturationF() * 1.15)) if text.hslSaturationF() > 0.05 else 0.0
+        l_curr = min(text.lightnessF() * 0.50, 0.35)
+        text.setHslF(h, s, l_curr, 1.0)
+
+        comp_surface = QColor(
+            int(surface_color.red() * (1.0 - 0.12) + c.red() * 0.12),
+            int(surface_color.green() * (1.0 - 0.12) + c.green() * 0.12),
+            int(surface_color.blue() * (1.0 - 0.12) + c.blue() * 0.12),
+        )
+
+        while calculate_contrast_ratio(text, comp_surface) < 4.5 and l_curr > 0.02:
+            l_curr = max(0.02, l_curr - 0.02)
+            text.setHslF(h, s, l_curr, 1.0)
+
+    return bg, border, text
+
+
+def get_team_badge_colors(
+    base_color: Union[QColor, str],
+    is_dark: bool,
+) -> Tuple[QColor, QColor, QColor]:
+    """Возвращает триаду цветов (bg, border, text) для микро-бейджа команды с гарантией WCAG AA."""
+    if isinstance(base_color, QColor):
+        color_hex = base_color.name(QColor.NameFormat.HexRgb).lower()
+    else:
+        color_hex = str(base_color).strip().lower()
+
+    cached_bg, cached_border, cached_text = _get_team_badge_colors_cached(color_hex, is_dark)
+    return QColor(cached_bg), QColor(cached_border), QColor(cached_text)
+
+
+def draw_team_badge(
+    painter: QPainter,
+    badge_rect: QRectF,
+    text: str,
+    base_color: Union[QColor, str],
+    is_dark: bool,
+    font: Optional[QFont] = None,
+    alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignCenter,
+) -> None:
+    """Отрисовывает микро-бейдж команды с подложкой, контуром и контрастным текстом."""
+    if badge_rect.width() <= 0 or badge_rect.height() <= 0 or not text:
+        return
+
+    bg_color, border_color, text_color = get_team_badge_colors(base_color, is_dark)
+
+    h = min(badge_rect.height(), float(BADGE_HEIGHT))
+    cy = badge_rect.center().y()
+    actual_rect = QRectF(badge_rect.left(), cy - h / 2.0, badge_rect.width(), h)
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    painter.setBrush(QBrush(bg_color))
+    painter.setPen(QPen(border_color, 1.0))
+    painter.drawRoundedRect(actual_rect, float(BADGE_RADIUS), float(BADGE_RADIUS))
+
+    if font is not None:
+        painter.setFont(font)
+    painter.setPen(text_color)
+
+    text_rect = actual_rect.adjusted(float(BADGE_PAD_H), 0.0, -float(BADGE_PAD_H), 0.0)
+    painter.drawText(text_rect, int(alignment) | int(Qt.AlignmentFlag.AlignVCenter), text)
 
     painter.restore()

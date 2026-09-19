@@ -22,7 +22,14 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branches import branch_sort_key
-from .branch_visual import BRANCH_SHAPES, draw_shape, get_team_group_color
+from .branch_visual import (
+    BADGE_PAD_H,
+    BADGE_RADIUS,
+    BRANCH_SHAPES,
+    draw_shape,
+    get_team_badge_colors,
+    get_team_group_color,
+)
 from .resources import SVG_RESET_ORDER, SVG_TAG, get_svg_icon
 from .theme import get_current_tokens, get_theme_manager
 from .utils import repolish, set_widget_property
@@ -89,6 +96,54 @@ def get_disabled_popup_text_color() -> str:
         return get_current_tokens().disabled_text
     except Exception:
         return DISABLED_POPUP_TEXT_COLOR
+
+
+def get_team_badge_stylesheet(
+    base_color: Any,
+    is_dark: bool,
+    font_pt: Optional[float] = None,
+) -> str:
+    """Генерирует QSS стиль для микро-бейджа команды с адаптивным размером шрифта."""
+    bg, border, text = get_team_badge_colors(base_color, is_dark)
+    if font_pt is None:
+        try:
+            base_pt = QApplication.font().pointSizeF()
+            font_pt = max(6.0, base_pt - 0.5) if base_pt > 0 else 8.5
+        except Exception:
+            font_pt = 8.5
+
+    return (
+        f"color: {text.name(QColor.NameFormat.HexRgb)}; "
+        f"background-color: rgba({bg.red()}, {bg.green()}, {bg.blue()}, {bg.alphaF():.2f}); "
+        f"border: 1px solid rgba({border.red()}, {border.green()}, {border.blue()}, {border.alphaF():.2f}); "
+        f"border-radius: {int(BADGE_RADIUS)}px; "
+        f"padding: 1px {int(BADGE_PAD_H)}px; "
+        f"font-weight: 500; "
+        f"font-size: {font_pt:.1f}pt;"
+    )
+
+
+def get_disabled_team_badge_stylesheet(font_pt: Optional[float] = None) -> str:
+    """Генерирует QSS стиль для отключённого микро-бейджа команды с адаптивным размером шрифта."""
+    disabled_color = get_disabled_popup_text_color()
+    if font_pt is None:
+        try:
+            base_pt = QApplication.font().pointSizeF()
+            font_pt = max(6.0, base_pt - 0.5) if base_pt > 0 else 8.5
+        except Exception:
+            font_pt = 8.5
+
+    return (
+        f"color: {disabled_color}; "
+        f"text-decoration: line-through; "
+        f"font-style: normal; "
+        f"background-color: transparent; "
+        f"border: 1px solid transparent; "
+        f"border-radius: {int(BADGE_RADIUS)}px; "
+        f"padding: 1px {int(BADGE_PAD_H)}px; "
+        f"font-weight: normal; "
+        f"font-size: {font_pt:.1f}pt;"
+    )
 
 CHIP_HEIGHT = 28
 FILTER_BAR_HEIGHT = 34
@@ -850,13 +905,20 @@ class BranchChipWidget(QToolButton):
             separator = create_horizontal_separator()
             self.popup.main_layout.addWidget(separator)
 
+        font_pt = max(6.0, self.font().pointSizeF() - 0.5) if self.font().pointSizeF() > 0 else None
         for group_tuple in self.team_groups:
             display_name = ", ".join(group_tuple)
             first_team = group_tuple[0] if group_tuple else ""
             color = self.team_colors.get(first_team, "#e0e0e0")
 
+            is_dark = True
+            try:
+                is_dark = get_current_tokens().is_dark
+            except Exception:
+                pass
+
             name_lbl = QLabel(display_name)
-            orig_style = f"color: {color}; font-style: normal; background: transparent;"
+            orig_style = get_team_badge_stylesheet(color, is_dark, font_pt=font_pt)
             name_lbl.setStyleSheet(orig_style)
 
             team_item = TeamWidgetItem(
@@ -1031,14 +1093,24 @@ class BranchChipWidget(QToolButton):
         is_empty = branch_is_active and not has_active_teams
         set_widget_property(self, "empty", is_empty)
 
+        is_dark = True
+        try:
+            is_dark = get_current_tokens().is_dark
+        except Exception:
+            pass
+
+        font_pt = max(6.0, self.font().pointSizeF() - 0.5) if self.font().pointSizeF() > 0 else None
         for team in self.teams:
-            disabled_color = get_disabled_popup_text_color() if team.is_menu_item else get_disabled_chip_text_color()
+            first_team = team.team_group[0] if team.team_group else ""
+            color = self.team_colors.get(first_team, "#e0e0e0")
+            team.original_stylesheet = get_team_badge_stylesheet(color, is_dark, font_pt=font_pt)
+
             is_active = team.is_checked and branch_is_active
 
             target_style = (
                 team.original_stylesheet
                 if is_active
-                else f"color: {disabled_color}; text-decoration: line-through; font-style: normal; background: transparent;"
+                else get_disabled_team_badge_stylesheet(font_pt=font_pt)
             )
             if team.name_label.styleSheet() != target_style:
                 team.name_label.setStyleSheet(target_style)

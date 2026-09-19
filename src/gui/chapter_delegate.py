@@ -1,12 +1,12 @@
 """
-Делегат для компактной отрисовки элементов глав с колонками маркеров и цветным текстом команд.
+Делегат для компактной отрисовки элементов глав с колонками маркеров и микро-бейджами команд.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFontMetrics, QPalette
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
     QStyle,
@@ -16,12 +16,15 @@ from PyQt6.QtWidgets import (
 )
 
 from .branch_visual import (
+    BADGE_PAD_H,
+    BADGE_SLACK,
     LANE_WIDTH,
     OVERFLOW_WIDTH,
     BranchVisualSpec,
     MarkerDescriptor,
     draw_cache_badge,
     draw_shape,
+    draw_team_badge,
 )
 from .theme import get_current_tokens
 
@@ -42,6 +45,18 @@ def _get_elide_mode(options: QStyleOptionViewItem) -> Qt.TextElideMode:
         if options.textElideMode != Qt.TextElideMode.ElideNone
         else Qt.TextElideMode.ElideRight
     )
+
+
+def _get_team_font(base_font: QFont) -> QFont:
+    """Возвращает компактный шрифт для бейджа команды с весом Medium (500) и компенсацией ширины."""
+    f = QFont(base_font)
+    f.setWeight(QFont.Weight.Medium)
+    pt_size = f.pointSizeF()
+    if pt_size > 6.0:
+        f.setPointSizeF(max(6.0, pt_size - 0.5))
+    elif f.pointSize() > 6:
+        f.setPointSize(f.pointSize() - 1)
+    return f
 
 
 @dataclass
@@ -70,6 +85,27 @@ class ChapterItemDelegate(QStyledItemDelegate):
         self.team_colors: Dict[str, str] = {}
         self.branch_specs: List[BranchVisualSpec] = []
         self.visible_lane_count: int = 0
+        self._cached_base_font: Optional[QFont] = None
+        self._team_font: Optional[QFont] = None
+        self._team_fm: Optional[QFontMetrics] = None
+
+    def _get_cached_team_font_and_metrics(self, base_font: QFont) -> Tuple[QFont, QFontMetrics]:
+        """Возвращает кэшированные шрифт и метрики для микро-бейджа команды."""
+        if (
+            self._team_font is not None
+            and self._team_fm is not None
+            and self._cached_base_font is not None
+            and self._cached_base_font.pointSizeF() == base_font.pointSizeF()
+            and self._cached_base_font.family() == base_font.family()
+            and self._cached_base_font.pixelSize() == base_font.pixelSize()
+            and self._cached_base_font.weight() == base_font.weight()
+        ):
+            return self._team_font, self._team_fm
+
+        self._cached_base_font = QFont(base_font)
+        self._team_font = _get_team_font(base_font)
+        self._team_fm = QFontMetrics(self._team_font)
+        return self._team_font, self._team_fm
 
     def set_team_colors(self, colors: Dict[str, str]):
         """Установка словаря цветов для команд."""
@@ -187,7 +223,10 @@ class ChapterItemDelegate(QStyledItemDelegate):
             team_color = QColor(desc.color_key)
 
             if team_display and avail_text_w > 0:
-                team_full_w = fm.horizontalAdvance(team_display) + 2.0
+                team_font, fm_team = self._get_cached_team_font_and_metrics(options.font)
+                badge_pad_total = 2.0 * BADGE_PAD_H
+                raw_team_w = fm_team.horizontalAdvance(team_display)
+                team_full_w = raw_team_w + badge_pad_total + BADGE_SLACK
                 title_full_w = fm.horizontalAdvance(options.text)
                 gap = 6.0
 
@@ -207,8 +246,9 @@ class ChapterItemDelegate(QStyledItemDelegate):
                     min_team_w = 40.0
                     if available_team_space >= min_team_w:
                         alloc_team_w = min(team_full_w, available_team_space)
-                        team_text = fm.elidedText(team_display, Qt.TextElideMode.ElideRight, int(alloc_team_w))
-                        actual_team_w = fm.horizontalAdvance(team_text) + 2.0
+                        inner_alloc_w = max(0.0, alloc_team_w - badge_pad_total - BADGE_SLACK)
+                        team_text = fm_team.elidedText(team_display, Qt.TextElideMode.ElideRight, int(inner_alloc_w))
+                        actual_team_w = fm_team.horizontalAdvance(team_text) + badge_pad_total + BADGE_SLACK
                         is_team_elided = team_text != team_display
 
                         rem_title_w = max(0.0, avail_text_w - actual_team_w - gap)
@@ -427,13 +467,21 @@ class ChapterItemDelegate(QStyledItemDelegate):
                 painter.drawText(geom.title_rect, draw_alignment, elided_title)
 
             if geom.team_rect and geom.team_text and geom.team_color and geom.team_rect.width() > 0:
-                if geom.is_team_elided:
-                    fm = painter.fontMetrics()
-                    elided_team = fm.elidedText(geom.team_text, elide_mode, max(0, int(geom.team_rect.width())))
-                else:
-                    elided_team = geom.team_text
-                painter.setPen(geom.team_color)
-                painter.drawText(geom.team_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, elided_team)
+                is_dark = True
+                try:
+                    is_dark = get_current_tokens().is_dark
+                except Exception:
+                    pass
+                team_font, _ = self._get_cached_team_font_and_metrics(painter.font())
+                draw_team_badge(
+                    painter=painter,
+                    badge_rect=geom.team_rect,
+                    text=geom.team_text,
+                    base_color=geom.team_color,
+                    is_dark=is_dark,
+                    font=team_font,
+                    alignment=Qt.AlignmentFlag.AlignCenter,
+                )
 
             descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
             states = index.data(MARKER_STATES_ROLE) or {}
@@ -471,11 +519,33 @@ class ChapterItemDelegate(QStyledItemDelegate):
         elif geom.is_child_leaf:
             color_hex = index.data(TEAM_COLOR_ROLE) or self.team_colors.get(options.text, "#e0e0e0")
             color = QColor(color_hex)
+            is_dark = True
+            try:
+                is_dark = get_current_tokens().is_dark
+            except Exception:
+                pass
 
-            team_rect = geom.text_rect
-            fm = painter.fontMetrics()
-            elided = fm.elidedText(options.text, elide_mode, max(0, int(team_rect.width())))
-            painter.setPen(color)
-            painter.drawText(team_rect, draw_alignment, elided)
+            team_font, fm_team = self._get_cached_team_font_and_metrics(painter.font())
+            badge_pad_total = 2.0 * BADGE_PAD_H
+            avail_w = max(0.0, geom.text_rect.width())
+            inner_w = max(0.0, avail_w - badge_pad_total - BADGE_SLACK)
+            elided = fm_team.elidedText(options.text, elide_mode, max(0, int(inner_w)))
+            badge_w = min(avail_w, fm_team.horizontalAdvance(elided) + badge_pad_total + BADGE_SLACK)
+
+            badge_rect = QRectF(
+                geom.text_rect.left(),
+                geom.text_rect.top(),
+                badge_w,
+                geom.text_rect.height(),
+            )
+            draw_team_badge(
+                painter=painter,
+                badge_rect=badge_rect,
+                text=elided,
+                base_color=color,
+                is_dark=is_dark,
+                font=team_font,
+                alignment=Qt.AlignmentFlag.AlignCenter,
+            )
 
         painter.restore()
