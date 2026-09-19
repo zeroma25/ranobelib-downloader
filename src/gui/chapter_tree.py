@@ -192,6 +192,7 @@ class ChapterTree(QTreeWidget):
         self.setHeaderHidden(True)
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+        self.setAllColumnsShowFocus(True)
         self.itemChanged.connect(self._on_item_changed)
 
         self.delegate = ChapterItemDelegate(self)

@@ -523,6 +523,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
 
         if not geom.is_compact_row and not geom.is_child_leaf:
             option_vol = QStyleOptionViewItem(option)
+            option_vol.showDecorationSelected = True
             widget = option_vol.widget or self.parent()
             if self._is_indicator_hovered(widget, option_vol, index):
                 option_vol.state |= QStyle.StateFlag.State_MouseOver
@@ -534,6 +535,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
 
         options = QStyleOptionViewItem(option)
         self.initStyleOption(options, index)
+        options.showDecorationSelected = True
 
         widget = options.widget
         if widget is None and isinstance(self.parent(), QWidget):
@@ -543,6 +545,13 @@ class ChapterItemDelegate(QStyledItemDelegate):
 
         options_no_text = QStyleOptionViewItem(options)
         options_no_text.text = ""
+        options_no_text.showDecorationSelected = True
+        options_no_text.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDisplay
+
+        is_sel = bool(options.state & QStyle.StateFlag.State_Selected)
+        if is_sel and painter:
+            painter.fillRect(option.rect, options.palette.color(QPalette.ColorRole.Highlight))
+
         if self._is_indicator_hovered(widget, options_no_text, index):
             options_no_text.state |= QStyle.StateFlag.State_MouseOver
         else:
