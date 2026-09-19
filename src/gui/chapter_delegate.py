@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QToolTip,
+    QWidget,
 )
 
 from .branch_visual import (
@@ -25,6 +26,11 @@ from .branch_visual import (
     draw_cache_badge,
     draw_shape,
     draw_team_badge,
+)
+from .resources import (
+    SVG_CHECKBOX_CHECKED,
+    SVG_CHECKBOX_INDETERMINATE,
+    get_svg_pixmap,
 )
 from .theme import get_current_tokens
 
@@ -434,23 +440,123 @@ class ChapterItemDelegate(QStyledItemDelegate):
 
         return super().editorEvent(event, model, option, index)
 
+    def _is_indicator_hovered(
+        self,
+        widget: Optional[QWidget],
+        opt: QStyleOptionViewItem,
+        index,
+    ) -> bool:
+        """Проверяет, находится ли курсор мыши непосредственно над индикатором чекбокса."""
+        hovered = getattr(widget, "_hovered_indicator_index", None)
+        return bool(hovered and hovered.isValid() and hovered == index)
+
+    def _draw_indicator_glyph(
+        self,
+        painter: Optional[QPainter],
+        option: QStyleOptionViewItem,
+        index,
+    ) -> None:
+        """Отрисовка SVG-глифа (галочки или полоски) поверх квадрата чекбокса."""
+        if not painter or not painter.isActive() or index.column() != 0:
+            return
+
+        raw_state = index.data(Qt.ItemDataRole.CheckStateRole)
+        if raw_state is None:
+            raw_state = option.checkState
+        try:
+            check_state = Qt.CheckState(raw_state)
+        except (ValueError, TypeError):
+            return
+
+        if check_state not in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked):
+            return
+
+        widget = option.widget
+        if widget is None and isinstance(self.parent(), QWidget):
+            widget = self.parent()
+
+        style = widget.style() if widget else QApplication.style()
+        if not style:
+            return
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        if opt.widget is None:
+            opt.widget = widget
+
+        if not (opt.features & QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator):
+            return
+
+        check_rect = style.subElementRect(
+            QStyle.SubElement.SE_ItemViewItemCheckIndicator,
+            opt,
+            widget,
+        )
+        if check_rect.isEmpty() or check_rect.width() <= 0 or check_rect.height() <= 0:
+            return
+
+        svg_str = (
+            SVG_CHECKBOX_CHECKED
+            if check_state == Qt.CheckState.Checked
+            else SVG_CHECKBOX_INDETERMINATE
+        )
+        pixmap = get_svg_pixmap(svg_str, width=11, height=11)
+        if pixmap.isNull():
+            return
+
+        dpr = pixmap.devicePixelRatio() or 1.0
+        w = pixmap.width() / dpr
+        h = pixmap.height() / dpr
+        gx = check_rect.x() + (check_rect.width() - w) / 2.0
+        gy = check_rect.y() + (check_rect.height() - h) / 2.0
+
+        painter.save()
+        if not (opt.state & QStyle.StateFlag.State_Enabled):
+            painter.setOpacity(0.6)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawPixmap(QPointF(gx, gy), pixmap)
+        painter.restore()
+
     def paint(self, painter, option, index):
         """Отрисовка компактной строки главы или подробной дочерней строки."""
         geom = self._calculate_geometry(option, index, option.widget)
 
         if not geom.is_compact_row and not geom.is_child_leaf:
-            super().paint(painter, option, index)
+            option_vol = QStyleOptionViewItem(option)
+            widget = option_vol.widget or self.parent()
+            if self._is_indicator_hovered(widget, option_vol, index):
+                option_vol.state |= QStyle.StateFlag.State_MouseOver
+            else:
+                option_vol.state &= ~QStyle.StateFlag.State_MouseOver
+            super().paint(painter, option_vol, index)
+            self._draw_indicator_glyph(painter, option, index)
             return
 
         options = QStyleOptionViewItem(option)
         self.initStyleOption(options, index)
 
-        style = options.widget.style() if options.widget else QApplication.style()
+        widget = options.widget
+        if widget is None and isinstance(self.parent(), QWidget):
+            widget = self.parent()
+
+        style = widget.style() if widget else QApplication.style()
 
         options_no_text = QStyleOptionViewItem(options)
         options_no_text.text = ""
+        if self._is_indicator_hovered(widget, options_no_text, index):
+            options_no_text.state |= QStyle.StateFlag.State_MouseOver
+        else:
+            options_no_text.state &= ~QStyle.StateFlag.State_MouseOver
+
         if style:
-            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, options_no_text, painter)
+            style.drawControl(
+                QStyle.ControlElement.CE_ItemViewItem,
+                options_no_text,
+                painter,
+                widget,
+            )
+
+        self._draw_indicator_glyph(painter, options, index)
 
         if not painter:
             return

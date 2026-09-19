@@ -6,11 +6,31 @@ from collections import defaultdict
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from PyQt6.QtCore import QPoint, QTimer, QUrl, Qt, QVariant, pyqtSignal, QSignalBlocker
-from PyQt6.QtGui import QDesktopServices, QIcon, QKeyEvent, QResizeEvent
+from PyQt6.QtCore import (
+    QEvent,
+    QModelIndex,
+    QPersistentModelIndex,
+    QPoint,
+    QSignalBlocker,
+    QTimer,
+    QUrl,
+    Qt,
+    QVariant,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QCursor,
+    QDesktopServices,
+    QIcon,
+    QKeyEvent,
+    QMouseEvent,
+    QResizeEvent,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QMenu,
+    QStyle,
+    QStyleOptionViewItem,
     QTreeWidgetItem,
     QTreeWidget,
 )
@@ -89,6 +109,7 @@ class ChapterTree(QTreeWidget):
         self._leaf_by_translation_key: Dict[Tuple[str, str, str], QTreeWidgetItem] = {}
         self._compact_rows_by_translation_key: Dict[Tuple[str, str, str], List[QTreeWidgetItem]] = defaultdict(list)
         self._chapter_items_map: Dict[Tuple[str, str], QTreeWidgetItem] = {}
+        self._hovered_indicator_index: Optional[QPersistentModelIndex] = None
 
         self._stats_update_timer = QTimer(self)
         self._stats_update_timer.setSingleShot(True)
@@ -105,6 +126,7 @@ class ChapterTree(QTreeWidget):
     def set_chapters_data(self, chapters_data: Optional[List[Dict[str, Any]]]):
         """Сохраняет полный список данных о главах новеллы."""
         self.chapters_data = chapters_data
+        self._hovered_indicator_index = None
 
     def clear_chapters_data(self):
         """Сбрасывает сохраненный список данных о главах, состояние чекбоксов и раскрытия."""
@@ -121,6 +143,7 @@ class ChapterTree(QTreeWidget):
         self._leaf_by_translation_key.clear()
         self._compact_rows_by_translation_key.clear()
         self._chapter_items_map.clear()
+        self._hovered_indicator_index = None
         self.delegate.set_branch_specs([])
         self._recalculate_visible_lanes(force=True)
         self._update_stats()
@@ -183,6 +206,9 @@ class ChapterTree(QTreeWidget):
         if sb := self.verticalScrollBar():
             sb.rangeChanged.connect(self._on_scrollbar_changed)
 
+        if vp := self.viewport():
+            vp.setMouseTracking(True)
+
     def _on_scrollbar_changed(self, _min: int, _max: int) -> None:
         """Обработка изменения диапазона полосы прокрутки для пересчета колонок."""
         self._recalculate_visible_lanes()
@@ -191,6 +217,52 @@ class ChapterTree(QTreeWidget):
         """Обработка изменения размера виджета с пересчетом видимых колонок маркеров."""
         super().resizeEvent(event)
         self._recalculate_visible_lanes()
+
+    def _update_hovered_indicator(self, pos: Optional[QPoint]) -> None:
+        """Обновляет состояние наведения курсора мыши непосредственно на индикатор чекбокса."""
+        new_index: Optional[QPersistentModelIndex] = None
+        if pos is not None:
+            index = self.indexAt(pos)
+            if index.isValid() and index.column() == 0:
+                opt = QStyleOptionViewItem()
+                delegate = self.itemDelegateForIndex(index) or self.itemDelegate()
+                if delegate:
+                    delegate.initStyleOption(opt, index)
+                opt.rect = self.visualRect(index)
+                style = self.style() or QApplication.style()
+                check_rect = style.subElementRect(
+                    QStyle.SubElement.SE_ItemViewItemCheckIndicator,
+                    opt,
+                    self,
+                )
+                if check_rect.contains(pos):
+                    new_index = QPersistentModelIndex(index)
+
+        old_index = self._hovered_indicator_index
+        if old_index != new_index:
+            self._hovered_indicator_index = new_index
+            if old_index and old_index.isValid():
+                self.update(QModelIndex(old_index))
+            if new_index and new_index.isValid():
+                self.update(QModelIndex(new_index))
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        """Отслеживает перемещение мыши для точечного ховера чекбоксов."""
+        super().mouseMoveEvent(event)
+        self._update_hovered_indicator(event.pos())
+
+    def viewportEvent(self, event: QEvent) -> bool:
+        """Обработка событий viewport (включая уход курсора за пределы области прокрутки)."""
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+            self._update_hovered_indicator(None)
+        return super().viewportEvent(event)
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        """Пересчитывает ховер индикатора при прокрутке содержимого дерева."""
+        super().scrollContentsBy(dx, dy)
+        vp = self.viewport()
+        pos = vp.mapFromGlobal(QCursor.pos()) if vp and vp.underMouse() else None
+        self._update_hovered_indicator(pos)
 
     def _recalculate_visible_lanes(self, force: bool = False) -> None:
         """Рассчитывает максимально возможное число видимых колонок маркеров."""

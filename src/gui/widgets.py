@@ -4,7 +4,7 @@
 
 from typing import Optional
 
-from PyQt6.QtCore import QByteArray, QEvent, QRectF, QSize, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, QTimer, Qt
 from PyQt6.QtGui import (
     QEnterEvent,
     QFontMetrics,
@@ -16,21 +16,27 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QLabel,
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
     QToolButton,
     QWidget,
 )
 
 from .resources import (
+    SVG_CHECKBOX_CHECKED,
+    SVG_CHECKBOX_INDETERMINATE,
     SVG_URL_CANCEL,
     SVG_URL_GLOBE,
     SVG_URL_LOAD,
     SVG_URL_SPINNER,
     get_svg_icon,
+    get_svg_pixmap,
     resolve_themed_svg,
 )
 
@@ -445,3 +451,51 @@ def create_icon_button(
     if pointing_hand:
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
     return btn
+
+
+class GlyphCheckBox(QCheckBox):
+    """QCheckBox с белым SVG-глифом поверх акцентного квадрата (единый вид с деревом)."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+
+    def paintEvent(self, event) -> None:
+        """Отрисовка чекбокса: стандартный рендер QSS плюс наложение SVG-глифа."""
+        super().paintEvent(event)
+
+        state = self.checkState()
+        if state == Qt.CheckState.Unchecked:
+            return
+
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        rect = self.style().subElementRect(
+            QStyle.SubElement.SE_CheckBoxIndicator, opt, self
+        )
+        if rect.isEmpty() or rect.width() <= 0 or rect.height() <= 0:
+            return
+
+        svg = (
+            SVG_CHECKBOX_CHECKED
+            if state == Qt.CheckState.Checked
+            else SVG_CHECKBOX_INDETERMINATE
+        )
+        pm = get_svg_pixmap(svg, width=11, height=11)
+        if pm.isNull():
+            return
+
+        dpr = pm.devicePixelRatio() or 1.0
+        w, h = pm.width() / dpr, pm.height() / dpr
+        gx = rect.x() + (rect.width() - w) / 2.0
+        gy = rect.y() + (rect.height() - h) / 2.0
+
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        try:
+            if not self.isEnabled():
+                p.setOpacity(0.6)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            p.drawPixmap(QPointF(gx, gy), pm)
+        finally:
+            p.end()

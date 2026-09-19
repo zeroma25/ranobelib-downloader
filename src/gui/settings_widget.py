@@ -8,7 +8,6 @@ from PyQt6.QtCore import pyqtSignal, QSize, QTimer, Qt
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QAbstractButton,
-    QCheckBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -27,7 +26,7 @@ from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
-from .widgets import create_icon_button
+from .widgets import create_icon_button, GlyphCheckBox
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
@@ -115,7 +114,7 @@ class SettingsWidget(QWidget):
         cache_layout = QHBoxLayout()
         cache_layout.setContentsMargins(0, 0, 0, 0)
         
-        self.option_checkboxes["cache_chapters"] = QCheckBox("Локальный кэш")
+        self.option_checkboxes["cache_chapters"] = GlyphCheckBox("Локальный кэш")
         self.option_checkboxes["cache_chapters"].setToolTip(
             "Сохранять главы на устройстве и использовать их при повторных запросах"
         )
@@ -141,17 +140,17 @@ class SettingsWidget(QWidget):
 
         content_card, content_card_layout = self._create_settings_card("СОДЕРЖИМОЕ")
 
-        self.option_checkboxes["download_cover"] = QCheckBox("Обложка")
+        self.option_checkboxes["download_cover"] = GlyphCheckBox("Обложка")
         self.option_checkboxes["download_cover"].setToolTip("Скачивать обложку новеллы")
         content_card_layout.addWidget(self.option_checkboxes["download_cover"])
 
-        self.option_checkboxes["download_images"] = QCheckBox("Изображения в главах")
+        self.option_checkboxes["download_images"] = GlyphCheckBox("Изображения в главах")
         self.option_checkboxes["download_images"].setToolTip(
             "Скачивать изображения из глав"
         )
         content_card_layout.addWidget(self.option_checkboxes["download_images"])
 
-        self.option_checkboxes["compress_images"] = QCheckBox("Сжатие изображений")
+        self.option_checkboxes["compress_images"] = GlyphCheckBox("Сжатие изображений")
         self.option_checkboxes["compress_images"].setToolTip(
             "Ограничивать высоту/ширину изображений до 800px"
         )
@@ -160,13 +159,13 @@ class SettingsWidget(QWidget):
 
         style_card, style_card_layout = self._create_settings_card("ОФОРМЛЕНИЕ")
 
-        self.option_checkboxes["add_translator"] = QCheckBox("Данные о переводчике")
+        self.option_checkboxes["add_translator"] = GlyphCheckBox("Данные о переводчике")
         self.option_checkboxes["add_translator"].setToolTip(
             "Добавлять строку с переводчиком после названия главы"
         )
         style_card_layout.addWidget(self.option_checkboxes["add_translator"])
 
-        self.option_checkboxes["group_by_volumes"] = QCheckBox("Группировка глав по томам")
+        self.option_checkboxes["group_by_volumes"] = GlyphCheckBox("Группировка глав по томам")
         self.option_checkboxes["group_by_volumes"].setToolTip(
             "Группировать по томам вместо указания тома в названии главы"
         )

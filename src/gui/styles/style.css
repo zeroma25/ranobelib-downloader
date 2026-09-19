@@ -866,6 +866,37 @@ QTreeView#chapterTree QHeaderView::section {
     border: 1px solid {{BORDER_SUBTLE}};
 }
 
+/* Индикаторы чекбоксов дерева глав */
+QTreeView#chapterTree::indicator,
+QTreeWidget#chapterTree::indicator {
+    width: 13px;
+    height: 13px;
+    border: 1px solid {{BORDER_CONTROL}};
+    border-radius: 3px;
+    background-color: {{SURFACE_INSET}};
+}
+
+QTreeView#chapterTree::indicator:hover {
+    border-color: {{ACCENT}};
+}
+
+QTreeView#chapterTree::indicator:checked,
+QTreeView#chapterTree::indicator:indeterminate {
+    background-color: {{ACCENT}};
+    border-color: {{ACCENT}};
+}
+
+QTreeView#chapterTree::indicator:disabled {
+    background-color: {{SURFACE_DISABLED}};
+    border-color: {{BORDER_DISABLED}};
+}
+
+QTreeView#chapterTree::indicator:checked:disabled,
+QTreeView#chapterTree::indicator:indeterminate:disabled {
+    background-color: {{TEXT_DISABLED}};
+    border-color: {{TEXT_DISABLED}};
+}
+
 /* =========================================================================
    Панель настроек скачивания (SettingsWidget)
    ========================================================================= */

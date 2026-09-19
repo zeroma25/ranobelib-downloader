@@ -82,6 +82,17 @@ SVG_STEP_SKIPPED = (
     '</svg>'
 )
 
+SVG_CHECKBOX_CHECKED = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
+    '<path fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M3.5 8.5l3.2 3.2 6.3-7"/>'
+    '</svg>'
+)
+
+SVG_CHECKBOX_INDETERMINATE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
+    '<rect x="2.5" y="5" width="7" height="2" rx="1" fill="#ffffff"/>'
+    '</svg>'
+)
 
 SVG_SELECT_ALL = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
@@ -91,8 +102,8 @@ SVG_SELECT_ALL = (
 
 SVG_SELECT_DEFAULT = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="#fff" d="M4 2a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2Zm0 2h12v12H4Zm16 2v14H6v2h14a2 2 0 0 0 2-2V6Zm-6.707.293 1.414 1.414Z"/>'
-    '<path fill="#fff" d="M5.757 5.767v8.438h8.438V5.767Z"/>'
+    '<path fill="#fff" d="M4 2a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2Zm0 2h12v12H4Zm16 2v14H6v2h14a2 2 0 0 0 2-2V6Z"/>'
+    '<rect x="6" y="9" width="8" height="2" rx="1" fill="#fff"/>'
     '</svg>'
 )
 
