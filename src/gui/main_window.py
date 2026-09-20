@@ -59,7 +59,7 @@ from .theme import (
     set_theme_mode,
 )
 from .utils import set_widget_property, show_error_message, show_warning_message
-from .widgets import ElidedLabel, UrlLineEdit
+from .widgets import PANEL_BAR_HEIGHT, ElidedLabel, UrlLineEdit
 
 logger = logging.getLogger(__name__)
 
@@ -290,8 +290,11 @@ class MainWindow(QMainWindow):
 
         self.novel_info_bar = QFrame()
         self.novel_info_bar.setObjectName("novelInfoBar")
+        self.novel_info_bar.setFixedHeight(PANEL_BAR_HEIGHT)
         novel_info_layout = QHBoxLayout(self.novel_info_bar)
-        novel_info_layout.setContentsMargins(10, 6, 10, 6)
+        novel_info_layout.setContentsMargins(10, 0, 10, 0)
+        novel_info_layout.setSpacing(6)
+        novel_info_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.novel_title_label = ElidedLabel(
             "Вставьте ссылку на новеллу и нажмите Enter для загрузки",
@@ -307,8 +310,8 @@ class MainWindow(QMainWindow):
         self.info_icon_label.setObjectName("novelInfoIcon")
         self.info_icon_label.setVisible(False)
 
-        novel_info_layout.addWidget(self.info_icon_label)
-        novel_info_layout.addWidget(self.novel_title_label, 1)
+        novel_info_layout.addWidget(self.info_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        novel_info_layout.addWidget(self.novel_title_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
         main_layout.addWidget(self.novel_info_bar, 0)
 

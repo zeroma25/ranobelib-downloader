@@ -33,7 +33,7 @@ from .branch_visual import (
 from .resources import SVG_RESET_ORDER, SVG_TAG, get_svg_icon
 from .theme import get_current_tokens, get_theme_manager
 from .utils import repolish, set_widget_property
-from .widgets import create_horizontal_separator
+from .widgets import PANEL_BAR_HEIGHT, create_horizontal_separator
 
 TOOLTIP_CHIPS_HELP = (
     "Ветки перевода\n"
@@ -145,12 +145,21 @@ def get_disabled_team_badge_stylesheet(font_pt: Optional[float] = None) -> str:
         f"font-size: {font_pt:.1f}pt;"
     )
 
-CHIP_HEIGHT = 28
-FILTER_BAR_HEIGHT = 34
+CHIP_HEIGHT = 26
+FILTER_BAR_HEIGHT = CHIP_HEIGHT
+FILTER_BUTTON_SIZE = 24
+FILTER_BUTTON_ICON_SIZE = 22
+NAV_BUTTON_WIDTH = 16
+NAV_BUTTON_HEIGHT = FILTER_BUTTON_SIZE
 SCROLL_STEP = 160
 POPUP_DEBOUNCE_DELAY = 0.25
 POPUP_MIN_WIDTH = 160
 MIME_BRANCH_CHIP = "application/x-branch-chip-id"
+
+GRID_MARKER_SIZE = 7.5
+GRID_GAP = 2.0
+GRID_PAD = 2.0
+GRID_SINGLE_WIDTH = 12
 
 
 @dataclass
@@ -565,14 +574,10 @@ class TeamGridWidget(QWidget):
         if count == 0:
             return QSize(0, 0)
         if count == 1:
-            return QSize(12, 20)
+            return QSize(GRID_SINGLE_WIDTH, CHIP_HEIGHT)
         cols = max(1, (count + 1) // 2)
-        cell_size = 7.5
-        gap = 2.0
-        pad = 2.0
-        w = int(cols * cell_size + max(0, cols - 1) * gap + 2 * pad + 0.5)
-        h = int(2 * cell_size + gap + 2 * pad + 0.5)
-        return QSize(w, h)
+        w = int(cols * GRID_MARKER_SIZE + max(0, cols - 1) * GRID_GAP + 2 * GRID_PAD + 0.5)
+        return QSize(w, CHIP_HEIGHT)
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
@@ -590,10 +595,9 @@ class TeamGridWidget(QWidget):
 
         if len(teams) == 1:
             team = teams[0]
-            size = 7.5
             cx = self.width() / 2.0
             cy = self.height() / 2.0
-            rect = QRectF(cx - size / 2.0, cy - size / 2.0, size, size)
+            rect = QRectF(cx - GRID_MARKER_SIZE / 2.0, cy - GRID_MARKER_SIZE / 2.0, GRID_MARKER_SIZE, GRID_MARKER_SIZE)
             color_hex = get_team_group_color(team.team_group, self.chip.team_colors)
             color = QColor(color_hex)
             draw_shape(
@@ -606,17 +610,14 @@ class TeamGridWidget(QWidget):
                 stroke_width=1.1,
             )
         else:
-            cell_size = 7.5
-            gap = 2.0
-            pad = 2.0
-            block_h = 2 * cell_size + gap
+            block_h = 2 * GRID_MARKER_SIZE + GRID_GAP
             y_start = (self.height() - block_h) / 2.0
             for idx, team in enumerate(teams):
                 row = idx % 2
                 col = idx // 2
-                x = pad + col * (cell_size + gap)
-                y = y_start + row * (cell_size + gap)
-                rect = QRectF(x, y, cell_size, cell_size)
+                x = GRID_PAD + col * (GRID_MARKER_SIZE + GRID_GAP)
+                y = y_start + row * (GRID_MARKER_SIZE + GRID_GAP)
+                rect = QRectF(x, y, GRID_MARKER_SIZE, GRID_MARKER_SIZE)
                 color_hex = get_team_group_color(team.team_group, self.chip.team_colors)
                 color = QColor(color_hex)
                 draw_shape(
@@ -1345,33 +1346,35 @@ class TranslationFilterWidget(QFrame):
 
     def _setup_ui(self):
         """Настройка интерфейса виджета."""
+        self.setFixedHeight(PANEL_BAR_HEIGHT)
         main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(6, 4, 6, 4)
+        main_layout.setContentsMargins(6, 0, 6, 0)
         main_layout.setSpacing(4)
+        main_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.reset_btn = QToolButton(self)
         self.reset_btn.setObjectName("filterResetOrderBtn")
         self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
-        self.reset_btn.setIconSize(QSize(22, 22))
+        self.reset_btn.setIconSize(QSize(FILTER_BUTTON_ICON_SIZE, FILTER_BUTTON_ICON_SIZE))
         self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
         self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
-        self.reset_btn.setFixedSize(26, 26)
+        self.reset_btn.setFixedSize(FILTER_BUTTON_SIZE, FILTER_BUTTON_SIZE)
         self.reset_btn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
         self.reset_btn.setVisible(False)
         self.reset_btn.setEnabled(False)
         self.reset_btn.clicked.connect(self.reset_branch_order)
-        main_layout.addWidget(self.reset_btn)
+        main_layout.addWidget(self.reset_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.left_btn = QToolButton(self)
         self.left_btn.setObjectName("filterNavBtn")
         self.left_btn.setText("◀")
         self.left_btn.setToolTip("Прокрутить влево")
-        self.left_btn.setFixedSize(16, 26)
+        self.left_btn.setFixedSize(NAV_BUTTON_WIDTH, NAV_BUTTON_HEIGHT)
         self.left_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.left_btn.setVisible(False)
         self.left_btn.clicked.connect(self._scroll_left)
-        main_layout.addWidget(self.left_btn)
+        main_layout.addWidget(self.left_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.filter_scroll = FilterScrollArea(self)
         self.filter_scroll.setObjectName("translationFilterScroll")
@@ -1384,20 +1387,21 @@ class TranslationFilterWidget(QFrame):
         self.chips_layout = QHBoxLayout(self.chips_container)
         self.chips_layout.setContentsMargins(4, 0, 4, 0)
         self.chips_layout.setSpacing(6)
+        self.chips_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.chips_layout.addStretch()
 
         self.filter_scroll.setWidget(self.chips_container)
-        main_layout.addWidget(self.filter_scroll)
+        main_layout.addWidget(self.filter_scroll, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.right_btn = QToolButton(self)
         self.right_btn.setObjectName("filterNavBtn")
         self.right_btn.setText("▶")
         self.right_btn.setToolTip("Прокрутить вправо")
-        self.right_btn.setFixedSize(16, 26)
+        self.right_btn.setFixedSize(NAV_BUTTON_WIDTH, NAV_BUTTON_HEIGHT)
         self.right_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.right_btn.setVisible(False)
         self.right_btn.clicked.connect(self._scroll_right)
-        main_layout.addWidget(self.right_btn)
+        main_layout.addWidget(self.right_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         h_bar = self.filter_scroll.horizontalScrollBar()
         if h_bar:
@@ -1585,7 +1589,7 @@ class TranslationFilterWidget(QFrame):
 
             chip.filters_changed.connect(self.filters_changed.emit)
             chip.solo_requested.connect(self._solo_branch)
-            self.chips_layout.addWidget(chip)
+            self.chips_layout.addWidget(chip, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.chips_layout.addStretch()
         self._update_reset_button_state()
@@ -1628,7 +1632,7 @@ class TranslationFilterWidget(QFrame):
                 item = self._branch_items.get(bid)
                 if item and item.chip_widget:
                     self.chips_layout.removeWidget(item.chip_widget)
-                    self.chips_layout.insertWidget(idx, item.chip_widget)
+                    self.chips_layout.insertWidget(idx, item.chip_widget, alignment=Qt.AlignmentFlag.AlignVCenter)
         finally:
             self.chips_container.setUpdatesEnabled(True)
 

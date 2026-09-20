@@ -41,6 +41,7 @@ from .resources import (
 )
 
 QWIDGETSIZE_MAX = 16777215
+PANEL_BAR_HEIGHT = 34
 
 
 class ElidedLabel(QLabel):
