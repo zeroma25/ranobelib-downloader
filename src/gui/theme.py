@@ -105,7 +105,6 @@ class ThemeTokens:
     chip_active_border: str
     chip_active_hover_bg: str
     row_hover_bg: str
-    disabled_text: str
 
     # Бейдж кэша маркеров глав
     badge_outer: str
@@ -188,14 +187,13 @@ DARK_TOKENS = ThemeTokens(
     menu_bg="#2d2d2d",
     menu_border="#484848",
     # Чипы и фильтры
-    chip_bg="#383838",
-    chip_border="#505050",
+    chip_bg="#3a3a3a",
+    chip_border="#555555",
     chip_hover_bg="#484848",
     chip_active_bg="#1c334d",
     chip_active_border="#3a6898",
     chip_active_hover_bg="#254263",
     row_hover_bg="#3a3a3a",
-    disabled_text="#8a8a8a",
     # Бейдж кэша
     badge_outer="#1e1e1e",
     badge_inner="#ffffff",
@@ -275,7 +273,6 @@ LIGHT_TOKENS = ThemeTokens(
     chip_active_border="#70a5e8",
     chip_active_hover_bg="#cae1fc",
     row_hover_bg="#f0f2f5",
-    disabled_text="#8a8d91",
     # Бейдж кэша
     badge_outer="#ffffff",
     badge_inner="#1c1e21",

@@ -344,7 +344,7 @@ class SvgIconEngine(QIconEngine):
 
         if mode == QIcon.Mode.Disabled:
             if tokens is not None:
-                color = getattr(tokens, "disabled_text", tokens.text_muted)
+                color = tokens.text_disabled
                 themed_svg = themed_svg.replace('fill="#fff"', f'fill="{color}"')
                 themed_svg = themed_svg.replace('fill="#ffffff"', f'fill="{color}"')
                 themed_svg = themed_svg.replace('stroke="#fff"', f'stroke="{color}"')
@@ -380,14 +380,7 @@ class SvgIconEngine(QIconEngine):
             return
 
         target_rect = _fit_in_rect(renderer, rect)
-
-        if mode == QIcon.Mode.Disabled:
-            painter.save()
-            painter.setOpacity(self._disabled_opacity)
-            renderer.render(painter, target_rect)
-            painter.restore()
-        else:
-            renderer.render(painter, target_rect)
+        renderer.render(painter, target_rect)
 
     def pixmap(self, size: QSize, mode: QIcon.Mode, state: QIcon.State) -> QPixmap:
         if size.isEmpty() or size.width() <= 0 or size.height() <= 0:

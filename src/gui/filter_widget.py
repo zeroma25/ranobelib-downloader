@@ -64,38 +64,20 @@ TEAM_COLORS = [
     "#18a87e",
 ]
 
-FOCUS_OUTLINE_COLOR = "#4da6ff"
-ROW_HOVER_BG_COLOR = "#3a3a3a"
-DISABLED_CHIP_TEXT_COLOR = "#8a8a8a"
-DISABLED_POPUP_TEXT_COLOR = "#8a8a8a"
-
-
 def get_focus_outline_color() -> str:
-    try:
-        return get_current_tokens().focus_outline
-    except Exception:
-        return FOCUS_OUTLINE_COLOR
+    return get_current_tokens().focus_outline
 
 
 def get_row_hover_bg_color() -> str:
-    try:
-        return get_current_tokens().row_hover_bg
-    except Exception:
-        return ROW_HOVER_BG_COLOR
+    return get_current_tokens().row_hover_bg
 
 
 def get_disabled_chip_text_color() -> str:
-    try:
-        return get_current_tokens().disabled_text
-    except Exception:
-        return DISABLED_CHIP_TEXT_COLOR
+    return get_current_tokens().text_disabled
 
 
 def get_disabled_popup_text_color() -> str:
-    try:
-        return get_current_tokens().disabled_text
-    except Exception:
-        return DISABLED_POPUP_TEXT_COLOR
+    return get_current_tokens().text_disabled
 
 
 def get_team_badge_stylesheet(
@@ -726,6 +708,8 @@ class BranchChipWidget(QToolButton):
 
         self._update_menu_button_text()
         self._update_chip_tooltip()
+        self._update_active_property(True)
+        self._update_empty_property(False)
 
     def mouseMoveEvent(self, event):
         if self.menu_button and self.menu_button.width() > 0:
@@ -1109,6 +1093,14 @@ class BranchChipWidget(QToolButton):
             self.grid_widget.update()
         self._on_team_checkbox_changed()
 
+    def _update_empty_property(self, is_empty: bool) -> None:
+        """Обновляет свойство empty и реполишит дочерние виджеты, чтобы CSS применился немедленно."""
+        prev = self.property("empty")
+        set_widget_property(self, "empty", is_empty)
+        if self.property("empty") != prev:
+            repolish(self.name_label)
+            repolish(self.menu_button)
+
     def _update_team_styles(self) -> None:
         """Обновляет визуальное оформление элементов команд без испускания сигналов изменения фильтров."""
         self._update_menu_button_text()
@@ -1116,13 +1108,9 @@ class BranchChipWidget(QToolButton):
         branch_is_active = self.isChecked()
         has_active_teams = any(t.is_checked for t in self.teams) if self.teams else True
         is_empty = branch_is_active and not has_active_teams
-        set_widget_property(self, "empty", is_empty)
+        self._update_empty_property(is_empty)
 
-        is_dark = True
-        try:
-            is_dark = get_current_tokens().is_dark
-        except Exception:
-            pass
+        is_dark = get_current_tokens().is_dark
 
         font_pt = max(6.0, self.font().pointSizeF() - 0.5) if self.font().pointSizeF() > 0 else None
         for team in self.teams:
@@ -1152,9 +1140,11 @@ class BranchChipWidget(QToolButton):
         repolish(self.menu_button)
 
     def _update_active_property(self, active: bool):
+        prev = self.property("active")
         set_widget_property(self, "active", active)
-        repolish(self.name_label)
-        repolish(self.menu_button)
+        if self.property("active") != prev:
+            repolish(self.name_label)
+            repolish(self.menu_button)
 
 
 class ChipsContainerWidget(QWidget):
