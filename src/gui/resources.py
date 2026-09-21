@@ -174,7 +174,7 @@ SVG_AUTH_USER = (
 
 SVG_TAG = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="#fff" d="M19.75 2A2.25 2.25 0 0 1 22 4.25v5.462a3.25 3.25 0 0 1-.952 2.298l-8.5 8.503a3.255 3.255 0 0 1-4.597.001L3.489 16.06a3.25 3.25 0 0 1-.004-4.596l8.5-8.51a3.25 3.25 0 0 1 2.3-.953zm0 1.5h-5.466c-.464 0-.91.185-1.238.513l-8.512 8.523a1.75 1.75 0 0 0 .015 2.462l4.461 4.454a1.755 1.755 0 0 0 2.477 0l8.5-8.503a1.75 1.75 0 0 0 .513-1.237V4.25a.75.75 0 0 0-.75-.75M17 5.502a1.5 1.5 0 1 1 0 3a1.5 1.5 0 0 1 0-3"/>'
+    '<path fill="#888888" d="M19.75 2A2.25 2.25 0 0 1 22 4.25v5.462a3.25 3.25 0 0 1-.952 2.298l-8.5 8.503a3.255 3.255 0 0 1-4.597.001L3.489 16.06a3.25 3.25 0 0 1-.004-4.596l8.5-8.51a3.25 3.25 0 0 1 2.3-.953zm0 1.5h-5.466c-.464 0-.91.185-1.238.513l-8.512 8.523a1.75 1.75 0 0 0 .015 2.462l4.461 4.454a1.755 1.755 0 0 0 2.477 0l8.5-8.503a1.75 1.75 0 0 0 .513-1.237V4.25a.75.75 0 0 0-.75-.75M17 5.502a1.5 1.5 0 1 1 0 3a1.5 1.5 0 0 1 0-3"/>'
     '</svg>'
 )
 
@@ -289,7 +289,6 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_SELECT_DEFAULT,
         SVG_DESELECT_ALL,
         SVG_AUTH_USER,
-        SVG_TAG,
         SVG_RESET_ORDER,
         SVG_URL_LOAD,
         SVG_URL_CANCEL,
@@ -303,8 +302,9 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
     elif svg_str == SVG_CACHE_SAVED:
         themed = themed.replace('fill="#e0e0e0"', f'fill="{tokens.text_secondary}"')
-    elif svg_str in (SVG_SEARCH, SVG_URL_GLOBE, SVG_RANGE_FILTER, SVG_CHEVRON_DOWN):
+    elif svg_str in (SVG_SEARCH, SVG_URL_GLOBE, SVG_RANGE_FILTER, SVG_CHEVRON_DOWN, SVG_TAG):
         themed = themed.replace('stroke="#888888"', f'stroke="{tokens.text_secondary}"')
+        themed = themed.replace('fill="#888888"', f'fill="{tokens.text_secondary}"')
     elif svg_str == SVG_RANGE_FILTER_ACTIVE:
         themed = themed.replace('stroke="#2a82da"', f'stroke="{tokens.accent}"')
     elif svg_str == SVG_URL_SPINNER:
@@ -380,8 +380,6 @@ class SvgIconEngine(QIconEngine):
                     themed_svg = themed_svg.replace(f'stroke="{tokens.text_primary}"', f'stroke="{color}"')
                 if tokens.text_secondary:
                     themed_svg = themed_svg.replace(f'stroke="{tokens.text_secondary}"', f'stroke="{color}"')
-                if tokens.accent:
-                    themed_svg = themed_svg.replace(f'stroke="{tokens.accent}"', f'stroke="{color}"')
         elif state == QIcon.State.On:
             if tokens is not None:
                 color = tokens.accent

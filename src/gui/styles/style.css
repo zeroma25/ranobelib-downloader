@@ -968,6 +968,67 @@ QPushButton#rangeResetBtn:disabled {
     color: {{TEXT_DISABLED}};
 }
 
+/* Оверлей пустого состояния (Empty State) при активных фильтрах */
+QFrame#emptyStateOverlay {
+    background-color: {{SURFACE_2}};
+    border: 1px solid {{BORDER_CARD}};
+    border-radius: 8px;
+    padding: 12px 16px;
+}
+
+QLabel#emptyStateTitle {
+    color: {{TEXT_PRIMARY}};
+    font-size: 12px;
+    font-weight: bold;
+    background: transparent;
+}
+
+QLabel#emptyStateSubtitle {
+    color: {{TEXT_MUTED}};
+    font-size: 11px;
+    background: transparent;
+    padding-bottom: 2px;
+}
+
+QLabel#emptyStateFilterLabel {
+    color: {{TEXT_SECONDARY}};
+    font-size: 11px;
+    background: transparent;
+}
+
+QPushButton#emptyStateResetBtn {
+    background-color: {{SURFACE_INSET}};
+    border: 1px solid {{BORDER_CARD}};
+    border-radius: 3px;
+    padding: 1px 8px;
+    font-size: 11px;
+    color: {{TEXT_PRIMARY}};
+    min-height: 20px;
+    min-width: 72px;
+}
+
+QPushButton#emptyStateResetBtn:hover {
+    background-color: {{SURFACE_HOVER}};
+    color: {{TEXT_PRIMARY}};
+}
+
+QPushButton#emptyStateResetAllBtn {
+    background-color: {{SELECTION}};
+    border: 1px solid {{ACCENT}};
+    border-radius: 4px;
+    padding: 3px 12px;
+    font-size: 11px;
+    font-weight: bold;
+    color: {{SELECTION_TEXT}};
+    min-height: 22px;
+    margin-top: 4px;
+}
+
+QPushButton#emptyStateResetAllBtn:hover {
+    background-color: {{ACCENT}};
+    color: {{TEXT_INVERSE}};
+}
+
 /* Дерево глав */
 QTreeView#chapterTree {
     background-color: {{SURFACE_1}};

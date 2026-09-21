@@ -1750,3 +1750,28 @@ class TranslationFilterWidget(QFrame):
             child = layout.takeAt(0)
             if child.widget():
                 child.widget().deleteLater()
+
+    def is_branch_filter_active(self) -> bool:
+        """Проверяет, отключены ли какие-либо ветки или команды перевода."""
+        if not self._branch_items:
+            return False
+        return any(
+            not item.isChecked() or any(not team.isChecked() for team in item.teams)
+            for item in self._branch_items.values()
+        )
+
+    def select_all_branches_and_teams(self) -> None:
+        """Включает все ветки и все команды перевода."""
+        if not self._branch_items:
+            return
+        changed = False
+        for item in self._branch_items.values():
+            if not item.isChecked():
+                item.setChecked(True)
+                changed = True
+            for team in item.teams:
+                if not team.isChecked():
+                    team.setChecked(True)
+                    changed = True
+        if changed:
+            self.filters_changed.emit()

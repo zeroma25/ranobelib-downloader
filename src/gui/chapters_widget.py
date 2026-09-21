@@ -6,9 +6,9 @@
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
-from PyQt6.QtCore import QPoint, QRectF, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QKeyEvent,
@@ -18,6 +18,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QShortcut,
+    QShowEvent,
 )
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListView,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QToolButton,
     QVBoxLayout,
@@ -58,11 +60,13 @@ from .resources import (
     SVG_SEARCH,
     SVG_SELECT_ALL,
     SVG_SELECT_DEFAULT,
+    SVG_TAG,
     get_svg_icon,
+    get_svg_pixmap,
 )
 from .settings_widget import SettingsWidget
 from .theme import get_current_tokens, get_theme_manager
-from .widgets import CursorAdaptiveLineEdit, ThemedComboBox, create_icon_button
+from .widgets import CursorAdaptiveLineEdit, ElidedLabel, ThemedComboBox, create_icon_button
 
 logger = logging.getLogger(__name__)
 
@@ -523,6 +527,213 @@ class ChapterRangePopup(QFrame):
         self._update_summary()
 
 
+class EmptyStateOverlay(QFrame):
+    """Интерактивный оверлей пустого состояния при активных фильтрах с кнопками сброса."""
+
+    MIN_WIDTH: int = 320
+    MAX_WIDTH: int = 460
+
+    def __init__(self, viewport: Optional[QWidget], chapters_widget: "ChaptersWidget"):
+        super().__init__(viewport)
+        self._viewport = viewport
+        self.chapters_widget = chapters_widget
+        self._last_filters: Optional[Tuple[str, Optional[str], bool]] = None
+        self._empty_novel_mode: bool = False
+        self._empty_novel_message: Optional[str] = None
+        self.setObjectName("emptyStateOverlay")
+        self.setVisible(False)
+        self.setMinimumWidth(self.MIN_WIDTH)
+        self.setMaximumWidth(self.MAX_WIDTH)
+
+        if self._viewport is not None:
+            self._viewport.installEventFilter(self)
+
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(16, 14, 16, 14)
+        self.main_layout.setSpacing(6)
+
+        self.title_label = QLabel("Нет глав по заданным фильтрам", self)
+        self.title_label.setObjectName("emptyStateTitle")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_label.setWordWrap(True)
+        self.main_layout.addWidget(self.title_label)
+
+        self.subtitle_label = QLabel("Измените параметры поиска или сбросьте активные фильтры:", self)
+        self.subtitle_label.setObjectName("emptyStateSubtitle")
+        self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.subtitle_label.setWordWrap(True)
+        self.main_layout.addWidget(self.subtitle_label)
+
+        self.filters_container = QWidget(self)
+        self.filters_container.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+        self.filters_layout = QVBoxLayout(self.filters_container)
+        self.filters_layout.setContentsMargins(0, 4, 0, 4)
+        self.filters_layout.setSpacing(6)
+        self.main_layout.addWidget(self.filters_container)
+
+        self.reset_all_btn = QPushButton("Сбросить все фильтры", self)
+        self.reset_all_btn.setObjectName("emptyStateResetAllBtn")
+        self.reset_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_all_btn.clicked.connect(self._reset_all)
+        self.main_layout.addWidget(self.reset_all_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+    def eventFilter(self, watched: Optional[QWidget], event: Optional[QEvent]) -> bool:
+        if watched == self._viewport and event is not None:
+            if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+                self.reposition()
+        return super().eventFilter(watched, event)
+
+    def reposition(self) -> None:
+        """Центрирует оверлей внутри вьюпорта дерева глав с адаптацией ширины и высоты."""
+        if not self.isVisible() or not self._viewport:
+            return
+        margin = 16
+        avail = max(160, self._viewport.width() - margin)
+        w = min(self.MAX_WIDTH, avail)
+        w = max(w, min(self.MIN_WIDTH, avail))
+        self.setFixedWidth(w)
+        self.main_layout.activate()
+        h = self.heightForWidth(w) if self.hasHeightForWidth() else -1
+        if h <= 0:
+            h = self.sizeHint().height()
+        self.setFixedHeight(h)
+        x = max(8, (self._viewport.width() - w) // 2)
+        y = max(8, (self._viewport.height() - h) // 2)
+        self.move(x, y)
+        self.raise_()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.reposition()
+
+    def _clear_filter_rows(self) -> None:
+        while self.filters_layout.count():
+            item = self.filters_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _add_filter_row(
+        self,
+        icon_svg: str,
+        text: str,
+        btn_text: str,
+        on_click: Callable[[], None],
+    ) -> None:
+        """Создает и добавляет одну строку активного фильтра с иконкой, элидированным текстом и кнопкой сброса."""
+        row = QWidget(self.filters_container)
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(4, 0, 4, 0)
+        row_layout.setSpacing(8)
+
+        icon_lbl = QLabel(row)
+        icon_lbl.setPixmap(get_svg_pixmap(icon_svg, width=14, height=14))
+        icon_lbl.setFixedSize(16, 16)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row_layout.addWidget(icon_lbl)
+
+        lbl = ElidedLabel(text, row)
+        lbl.setObjectName("emptyStateFilterLabel")
+        row_layout.addWidget(lbl, 1)
+
+        btn = QPushButton(btn_text, row)
+        btn.setObjectName("emptyStateResetBtn")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(on_click)
+        row_layout.addWidget(btn)
+
+        self.filters_layout.addWidget(row)
+        row.show()
+
+    def show_for_filters(
+        self,
+        query: str = "",
+        range_desc: Optional[str] = None,
+        branches_active: bool = False,
+    ) -> None:
+        """Отображает оверлей с динамическим списком активных фильтров."""
+        self._last_filters = (query, range_desc, branches_active)
+        self._empty_novel_mode = False
+        self._empty_novel_message = None
+        self._clear_filter_rows()
+        self.title_label.setText("Нет глав по заданным фильтрам")
+        self.subtitle_label.setText("Измените параметры поиска или сбросьте активные фильтры:")
+
+        active_count = 0
+
+        if query:
+            active_count += 1
+            self._add_filter_row(SVG_SEARCH, f"Поиск: «{query}»", "Очистить", self._reset_search)
+
+        if range_desc:
+            active_count += 1
+            self._add_filter_row(SVG_RANGE_FILTER, f"Диапазон: {range_desc}", "Сбросить", self._reset_range)
+
+        if branches_active:
+            active_count += 1
+            self._add_filter_row(
+                SVG_TAG,
+                "Ветки: отключены некоторые переводы",
+                "Включить все",
+                self._reset_branches,
+            )
+
+        buttons: List[QPushButton] = self.filters_container.findChildren(QPushButton, "emptyStateResetBtn")
+        if buttons:
+            max_btn_w = max(btn.sizeHint().width() for btn in buttons)
+            for btn in buttons:
+                btn.setFixedWidth(max_btn_w)
+
+        self.reset_all_btn.setVisible(active_count > 1)
+        self.setVisible(True)
+        self.reposition()
+
+    def show_empty_novel(self, message: Optional[str] = None) -> None:
+        """Отображает оверлей при отсутствии глав в новелле изначально."""
+        self._last_filters = None
+        self._empty_novel_mode = True
+        self._empty_novel_message = message
+        self._clear_filter_rows()
+        self.title_label.setText("В этой новелле пока нет глав")
+        subtitle = message or "Главы для данного произведения ещё не добавлены или отсутствуют."
+        self.subtitle_label.setText(subtitle)
+        self.reset_all_btn.setVisible(False)
+        self.setVisible(True)
+        self.reposition()
+
+    def update_theme(self) -> None:
+        """Обновляет тему иконок и геометрию при смене оформления приложения."""
+        if not self.isVisible():
+            return
+        if self._last_filters is not None:
+            self.show_for_filters(*self._last_filters)
+        elif self._empty_novel_mode:
+            self.show_empty_novel(self._empty_novel_message)
+        else:
+            self.reposition()
+
+    def _reset_search(self) -> None:
+        self.chapters_widget.search_input.clear()
+
+    def _reset_range(self) -> None:
+        self.chapters_widget.range_popup.reset()
+
+    def _reset_branches(self) -> None:
+        self.chapters_widget.filter_widget.select_all_branches_and_teams()
+
+    def _reset_all(self) -> None:
+        """Сбрасывает все активные фильтры одновременно."""
+        self.chapters_widget.search_input.clear()
+        self.chapters_widget.range_popup.reset()
+        self.chapters_widget.filter_widget.select_all_branches_and_teams()
+
+
 @dataclass
 class PrecomputedTranslation:
     """Предвычисленная информация об одном переводе главы."""
@@ -669,6 +880,8 @@ class ChaptersWidget(QWidget):
 
         self.chapters_tree = ChapterTree(self.cache)
         chapters_layout.addWidget(self.chapters_tree)
+
+        self.empty_state_overlay = EmptyStateOverlay(self.chapters_tree.viewport(), self)
 
         settings_container = QWidget()
         settings_layout = QVBoxLayout(settings_container)
@@ -932,6 +1145,11 @@ class ChaptersWidget(QWidget):
             self.filter_widget.update_filters({}, {})
             self.chapters_tree.update_chapters_tree({}, {})
             self._update_stats_label(0, 0, 0)
+            if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+                if novel_info:
+                    self.empty_state_overlay.show_empty_novel()
+                else:
+                    self.empty_state_overlay.hide()
             return
 
         novel_name = get_novel_display_name(novel_info, fallback_id=novel_id)
@@ -1156,6 +1374,29 @@ class ChaptersWidget(QWidget):
 
         self.chapters_tree.update_chapters_tree(filtered_volumes, self.chapters_state)
 
+        has_chapters = bool(self.chapters_data)
+        total_filtered = sum(len(chs) for chs in filtered_volumes.values())
+        if has_chapters and total_filtered == 0:
+            query = self.search_input.text().strip()
+            is_range = self._range_active()
+            range_desc = None
+            if is_range and self._range_from_idx is not None and self._range_to_idx is not None and self._range_ordered_pairs:
+                from_vol, from_num = self._range_ordered_pairs[self._range_from_idx]
+                to_vol, to_num = self._range_ordered_pairs[self._range_to_idx]
+                from_text = f"Том {from_vol} Глава {from_num}" if from_vol else f"Глава {from_num}"
+                to_text = f"Том {to_vol} Глава {to_num}" if to_vol else f"Глава {to_num}"
+                range_desc = f"{from_text} — {to_text}"
+            branches_active = self.filter_widget.is_branch_filter_active()
+            if query or range_desc or branches_active:
+                if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+                    self.empty_state_overlay.show_for_filters(query, range_desc, branches_active)
+            else:
+                if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+                    self.empty_state_overlay.show_empty_novel("В главах нет доступных переводов.")
+        else:
+            if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+                self.empty_state_overlay.hide()
+
     def flush_stats_updates(self) -> None:
         """Сбрасывает отложенную фильтрацию и таймер пересчета статистики."""
         self.flush_filter_updates()
@@ -1174,6 +1415,8 @@ class ChaptersWidget(QWidget):
             self.search_input.set_range_active(self._range_active())
         if hasattr(self, "range_popup") and self.range_popup:
             self.range_popup.update()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.update_theme()
 
     def _update_stats_label(self, total_chapters: int, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""
