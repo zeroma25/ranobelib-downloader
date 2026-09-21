@@ -118,10 +118,11 @@ QPlainTextEdit {
 
 /* Выпадающие списки (QComboBox) */
 QComboBox {
+    combobox-popup: 0;
     background-color: {{SURFACE_INSET}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 4px;
-    padding: 3px 8px;
+    padding: 3px 18px 3px 8px;
     color: {{TEXT_PRIMARY}};
     min-height: 22px;
 }
@@ -144,11 +145,41 @@ QComboBox::drop-down {
 QComboBox QAbstractItemView {
     background-color: {{MENU_BG}};
     border: 1px solid {{MENU_BORDER}};
-    border-radius: 4px;
     selection-background-color: {{SELECTION}};
     selection-color: {{SELECTION_TEXT}};
     color: {{TEXT_PRIMARY}};
-    padding: 2px;
+    padding: 3px;
+    outline: none;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 22px;
+    padding: 2px 8px;
+    border-radius: 3px;
+    color: {{TEXT_PRIMARY}};
+}
+
+QComboBox QAbstractItemView::item:hover,
+QComboBox QAbstractItemView::item:selected {
+    background-color: {{SELECTION}};
+    color: {{SELECTION_TEXT}};
+}
+
+QComboBox QAbstractItemView QScrollBar:vertical {
+    background-color: transparent;
+    border-radius: 4px;
+    width: 8px;
+    margin: 0px 0px 0px 2px;
+}
+
+QComboBox QAbstractItemView QScrollBar::handle:vertical {
+    background-color: {{BORDER_CONTROL}};
+    border-radius: 3px;
+    min-height: 15px;
+}
+
+QComboBox QAbstractItemView QScrollBar::handle:vertical:hover {
+    background-color: {{BORDER_HOVER}};
 }
 
 /* Группировочные рамки */
@@ -849,7 +880,7 @@ QLineEdit#chapterSearchInput {
     background-color: {{SURFACE_INSET}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 4px;
-    padding: 3px 6px 3px 2px;
+    padding: 2px 6px 3px 2px;
     font-size: 11px;
     color: {{TEXT_PRIMARY}};
 }
@@ -860,6 +891,78 @@ QLineEdit#chapterSearchInput:focus {
 }
 
 QLineEdit#chapterSearchInput:disabled {
+    background-color: {{SURFACE_DISABLED}};
+    border-color: {{BORDER_DISABLED}};
+    color: {{TEXT_DISABLED}};
+}
+
+/* Всплывающее окно диапазона глав */
+QFrame#chapterRangePopup {
+    background: transparent;
+    border: none;
+}
+
+QFrame#chapterRangePopup QLabel {
+    background: transparent;
+    background-color: transparent;
+}
+
+QLabel#rangeTitleLabel {
+    color: {{TEXT_PRIMARY}};
+    font-size: 11px;
+    font-weight: bold;
+    background: transparent;
+}
+
+QLabel#rangeLabel {
+    color: {{TEXT_SECONDARY}};
+    font-size: 11px;
+    background: transparent;
+}
+
+QLabel#rangeSummaryLabel {
+    color: {{TEXT_MUTED}};
+    font-size: 10px;
+    background: transparent;
+    padding-top: 2px;
+}
+
+QComboBox#rangeComboBox {
+    padding: 2px 16px 2px 6px;
+    min-height: 20px;
+    max-height: 22px;
+    font-size: 11px;
+    min-width: 68px;
+}
+
+QComboBox#rangeComboBox::drop-down {
+    width: 16px;
+}
+
+QComboBox#rangeComboBox QAbstractItemView {
+    font-size: 11px;
+}
+
+QComboBox#rangeComboBox QAbstractItemView::item {
+    min-height: 18px;
+}
+
+QPushButton#rangeResetBtn {
+    background-color: {{SURFACE_2}};
+    border: 1px solid {{BORDER_CARD}};
+    border-radius: 3px;
+    padding: 1px 7px;
+    font-size: 10px;
+    color: {{TEXT_PRIMARY}};
+    min-height: 18px;
+}
+
+QPushButton#rangeResetBtn:hover {
+    background-color: {{SURFACE_HOVER}};
+    color: {{TEXT_PRIMARY}};
+}
+
+QPushButton#rangeResetBtn:disabled {
     background-color: {{SURFACE_DISABLED}};
     border-color: {{BORDER_DISABLED}};
     color: {{TEXT_DISABLED}};

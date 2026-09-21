@@ -187,7 +187,28 @@ SVG_RESET_ORDER = (
 SVG_SEARCH = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<path fill="none" stroke="#888888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
-    'd="m21.5 21.5-6.4-6.4M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z"/>'
+    'd="m20.5 20.5-6.4-6.4M16 9.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z"/>'
+    '</svg>'
+)
+
+SVG_RANGE_FILTER = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+    'd="M3 8h6m4 0h8M9 5v6M3 16h10m4 0h4M17 13v6"/>'
+    '</svg>'
+)
+
+SVG_RANGE_FILTER_ACTIVE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#2a82da" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+    'd="M3 8h6m4 0h8M9 5v6M3 16h10m4 0h4M17 13v6"/>'
+    '</svg>'
+)
+
+SVG_CHEVRON_DOWN = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" '
+    'd="m6 9 6 6 6-6"/>'
     '</svg>'
 )
 
@@ -223,6 +244,9 @@ THEME_DEPENDENT_SVGS = {
     SVG_RESET_ORDER,
     SVG_CACHE_SAVED,
     SVG_SEARCH,
+    SVG_RANGE_FILTER,
+    SVG_RANGE_FILTER_ACTIVE,
+    SVG_CHEVRON_DOWN,
     SVG_URL_LOAD,
     SVG_URL_CANCEL,
     SVG_URL_SPINNER,
@@ -279,8 +303,10 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
     elif svg_str == SVG_CACHE_SAVED:
         themed = themed.replace('fill="#e0e0e0"', f'fill="{tokens.text_secondary}"')
-    elif svg_str in (SVG_SEARCH, SVG_URL_GLOBE):
+    elif svg_str in (SVG_SEARCH, SVG_URL_GLOBE, SVG_RANGE_FILTER, SVG_CHEVRON_DOWN):
         themed = themed.replace('stroke="#888888"', f'stroke="{tokens.text_secondary}"')
+    elif svg_str == SVG_RANGE_FILTER_ACTIVE:
+        themed = themed.replace('stroke="#2a82da"', f'stroke="{tokens.accent}"')
     elif svg_str == SVG_URL_SPINNER:
         themed = themed.replace('stroke="#444444"', f'stroke="{tokens.border_control}"')
         themed = themed.replace('stroke="#333333"', f'stroke="{tokens.border_control}"')
@@ -352,6 +378,10 @@ class SvgIconEngine(QIconEngine):
                 if tokens.text_primary:
                     themed_svg = themed_svg.replace(f'fill="{tokens.text_primary}"', f'fill="{color}"')
                     themed_svg = themed_svg.replace(f'stroke="{tokens.text_primary}"', f'stroke="{color}"')
+                if tokens.text_secondary:
+                    themed_svg = themed_svg.replace(f'stroke="{tokens.text_secondary}"', f'stroke="{color}"')
+                if tokens.accent:
+                    themed_svg = themed_svg.replace(f'stroke="{tokens.accent}"', f'stroke="{color}"')
         elif state == QIcon.State.On:
             if tokens is not None:
                 color = tokens.accent

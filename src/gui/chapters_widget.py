@@ -4,16 +4,32 @@
 """
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
-from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QKeyEvent, QKeySequence, QShortcut
+from PyQt6.QtCore import QPoint, QRectF, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QKeyEvent,
+    QKeySequence,
+    QPaintEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QShortcut,
+)
 from PyQt6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListView,
+    QPushButton,
     QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +40,8 @@ from ..branches import (
     extract_branch_id,
     extract_team_names,
     get_formatted_branches_with_teams,
+    parse_chapter_number,
+    parse_volume_number,
 )
 from ..cache import ChapterCache
 from ..novel_service import get_novel_display_name
@@ -35,6 +53,8 @@ from .chapter_tree import ChapterTree
 from .filter_widget import TranslationFilterWidget
 from .resources import (
     SVG_DESELECT_ALL,
+    SVG_RANGE_FILTER,
+    SVG_RANGE_FILTER_ACTIVE,
     SVG_SEARCH,
     SVG_SELECT_ALL,
     SVG_SELECT_DEFAULT,
@@ -42,7 +62,7 @@ from .resources import (
 )
 from .settings_widget import SettingsWidget
 from .theme import get_current_tokens, get_theme_manager
-from .widgets import CursorAdaptiveLineEdit, create_icon_button
+from .widgets import CursorAdaptiveLineEdit, ThemedComboBox, create_icon_button
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +70,76 @@ BRANCH_PRIORITY_FALLBACK = 999_999
 
 
 class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
-    """Поле поиска глав с иконкой и очисткой по Esc только при активном фокусе."""
+    """Поле поиска глав с ведущей иконкой поиска, завершающей иконкой диапазона и очисткой по Esc."""
+
+    range_clicked = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self._range_button: Optional[QToolButton] = None
         self.search_action = self.addAction(
             get_svg_icon(SVG_SEARCH),
             QLineEdit.ActionPosition.LeadingPosition,
         )
         self.search_action.triggered.connect(self.setFocus)
+
+        self.range_action = self.addAction(
+            get_svg_icon(SVG_RANGE_FILTER),
+            QLineEdit.ActionPosition.TrailingPosition,
+        )
+        self.range_action.setText("Фильтр по диапазону глав")
+        self.range_action.triggered.connect(self.range_clicked.emit)
+        self.set_range_active(False)
+        self.set_range_enabled(False)
+        self.set_range_tooltip("Фильтр по диапазону глав (нет данных)")
+
+    def _get_range_button(self) -> Optional[QToolButton]:
+        """Возвращает дочерний QToolButton, связанный с действием range_action."""
+        if self._range_button is None:
+            for btn in self.findChildren(QToolButton):
+                if btn.defaultAction() == self.range_action:
+                    self._range_button = btn
+                    break
+        return self._range_button
+
+    def set_range_active(self, active: bool) -> None:
+        """Устанавливает визуальный статус активности фильтра диапазона."""
+        icon = get_svg_icon(SVG_RANGE_FILTER_ACTIVE if active else SVG_RANGE_FILTER)
+        self.range_action.setIcon(icon)
+        val = "true" if active else "false"
+        if self.property("range_active") != val:
+            self.setProperty("range_active", val)
+        self.update()
+
+    def set_range_enabled(self, enabled: bool) -> None:
+        """Включает или отключает действие фильтра диапазона."""
+        self.range_action.setEnabled(enabled)
+        self.update()
+
+    def set_range_tooltip(self, tooltip: str) -> None:
+        """Обновляет всплывающую подсказку для иконки диапазона."""
+        self.range_action.setToolTip(tooltip)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Отрисовывает поле ввода и рамку вокруг активной кнопки диапазона."""
+        super().paintEvent(event)
+        if self.property("range_active") == "true":
+            btn = self._get_range_button()
+            if btn is not None and btn.isVisible():
+                painter = QPainter(self)
+                try:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    center = QRectF(btn.geometry()).center()
+                    w = 22.0
+                    h = 16.0
+                    target = QRectF(center.x() - w / 2.0, center.y() - h / 2.0, w, h)
+                    tokens = get_current_tokens()
+                    color = tokens.accent if self.isEnabled() and btn.isEnabled() else tokens.text_disabled
+                    painter.setPen(QPen(QColor(color), 1.0))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRoundedRect(target, 2.0, 2.0)
+                finally:
+                    painter.end()
 
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Escape:
@@ -68,6 +149,378 @@ class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class ChapterRangePopup(QFrame):
+    """Всплывающее окно для выбора диапазона глав (От том+глава — До том+глава)."""
+
+    range_changed = pyqtSignal(int, int)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(
+            parent,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setObjectName("chapterRangePopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        self._ordered_pairs: List[Tuple[str, str]] = []
+        self._pair_to_idx: Dict[Tuple[str, str], int] = {}
+        self._volumes: List[str] = []
+        self._vol_to_chapters: Dict[str, List[str]] = {}
+        self._from_idx: int = 0
+        self._to_idx: int = 0
+        self._last_close_time: float = 0.0
+        self._is_updating: bool = False
+
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+
+        header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(6)
+
+        self.title_label = QLabel("Диапазон глав", self)
+        self.title_label.setObjectName("rangeTitleLabel")
+        font = self.title_label.font()
+        font.setBold(True)
+        self.title_label.setFont(font)
+        header_layout.addWidget(self.title_label)
+        header_layout.addStretch()
+
+        self.reset_btn = QPushButton("Сбросить", self)
+        self.reset_btn.setObjectName("rangeResetBtn")
+        self.reset_btn.setToolTip("Сбросить диапазон (показать все главы)")
+        self.reset_btn.clicked.connect(self.reset)
+        header_layout.addWidget(self.reset_btn)
+        layout.addLayout(header_layout)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(4)
+
+        lbl_from = QLabel("От:", self)
+        lbl_from.setObjectName("rangeLabel")
+        lbl_from.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.from_vol_combo = ThemedComboBox(self)
+        self.from_vol_combo.setObjectName("rangeComboBox")
+        self.from_vol_combo.setAccessibleName("Начальный том")
+
+        self.from_num_combo = ThemedComboBox(self)
+        self.from_num_combo.setObjectName("rangeComboBox")
+        self.from_num_combo.setAccessibleName("Начальная глава")
+
+        grid.addWidget(lbl_from, 0, 0)
+        grid.addWidget(self.from_vol_combo, 0, 1)
+        grid.addWidget(self.from_num_combo, 0, 2)
+
+        lbl_to = QLabel("До:", self)
+        lbl_to.setObjectName("rangeLabel")
+        lbl_to.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.to_vol_combo = ThemedComboBox(self)
+        self.to_vol_combo.setObjectName("rangeComboBox")
+        self.to_vol_combo.setAccessibleName("Конечный том")
+
+        self.to_num_combo = ThemedComboBox(self)
+        self.to_num_combo.setObjectName("rangeComboBox")
+        self.to_num_combo.setAccessibleName("Конечная глава")
+
+        grid.addWidget(lbl_to, 1, 0)
+        grid.addWidget(self.to_vol_combo, 1, 1)
+        grid.addWidget(self.to_num_combo, 1, 2)
+
+        for combo in (self.from_vol_combo, self.from_num_combo, self.to_vol_combo, self.to_num_combo):
+            combo.setView(QListView(combo))
+            combo.setMaxVisibleItems(15)
+
+        layout.addLayout(grid)
+
+        self.summary_label = QLabel(self)
+        self.summary_label.setObjectName("rangeSummaryLabel")
+        self.summary_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.summary_label)
+
+        self.from_vol_combo.currentIndexChanged.connect(self._on_from_vol_changed)
+        self.from_num_combo.currentIndexChanged.connect(self._on_from_num_changed)
+        self.to_vol_combo.currentIndexChanged.connect(self._on_to_vol_changed)
+        self.to_num_combo.currentIndexChanged.connect(self._on_to_num_changed)
+
+        QWidget.setTabOrder(self.reset_btn, self.from_vol_combo)
+        QWidget.setTabOrder(self.from_vol_combo, self.from_num_combo)
+        QWidget.setTabOrder(self.from_num_combo, self.to_vol_combo)
+        QWidget.setTabOrder(self.to_vol_combo, self.to_num_combo)
+
+    def paintEvent(self, event) -> None:
+        """Отрисовка скругленного фона и рамки всплывающего окна."""
+        tokens = get_current_tokens()
+        radius = 6.0
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor(tokens.menu_border), 1))
+            painter.setBrush(QColor(tokens.menu_bg))
+            painter.drawPath(path)
+        finally:
+            painter.end()
+
+    def sizeHint(self) -> QSize:
+        base = super().sizeHint()
+        return QSize(max(270, base.width()), max(115, base.height()))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            parent = self.parent()
+            if parent and hasattr(parent, "search_input"):
+                parent.search_input.setFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._last_close_time = time.monotonic()
+        super().hideEvent(event)
+
+    def get_last_close_time(self) -> float:
+        return self._last_close_time
+
+    def _populate_num_combo(self, combo: QComboBox, vol: str) -> None:
+        combo.clear()
+        chapters = self._vol_to_chapters.get(vol, [])
+        for n in chapters:
+            label = f"Гл. {n}" if n else "Гл. 0"
+            combo.addItem(label, n)
+
+    def populate(self, ordered_pairs: List[Tuple[str, str]]) -> None:
+        """Заполняет списки доступными томами и главами в натуральном порядке."""
+        self._ordered_pairs = list(ordered_pairs)
+        self._pair_to_idx = {p: i for i, p in enumerate(self._ordered_pairs)}
+        self._vol_to_chapters = {}
+        self._volumes = []
+
+        for v, n in self._ordered_pairs:
+            if v not in self._vol_to_chapters:
+                self._vol_to_chapters[v] = []
+                self._volumes.append(v)
+            self._vol_to_chapters[v].append(n)
+
+        self._is_updating = True
+        try:
+            self.from_vol_combo.clear()
+            self.to_vol_combo.clear()
+
+            for v in self._volumes:
+                label = f"Том {v}" if v else "Том 0"
+                self.from_vol_combo.addItem(label, v)
+                self.to_vol_combo.addItem(label, v)
+
+            if self._volumes:
+                first_vol = self._volumes[0]
+                last_vol = self._volumes[-1]
+
+                self._populate_num_combo(self.from_num_combo, first_vol)
+                self.from_vol_combo.setCurrentIndex(0)
+                self.from_num_combo.setCurrentIndex(0)
+
+                self._populate_num_combo(self.to_num_combo, last_vol)
+                self.to_vol_combo.setCurrentIndex(len(self._volumes) - 1)
+                last_ch_idx = self.to_num_combo.count() - 1
+                self.to_num_combo.setCurrentIndex(max(0, last_ch_idx))
+
+                self._from_idx = 0
+                self._to_idx = len(self._ordered_pairs) - 1
+            else:
+                self.from_num_combo.clear()
+                self.to_num_combo.clear()
+                self._from_idx = 0
+                self._to_idx = 0
+        finally:
+            self._is_updating = False
+
+        self._update_summary()
+
+    def _on_from_vol_changed(self, index: int) -> None:
+        if self._is_updating or index < 0:
+            return
+        vol = self.from_vol_combo.itemData(index)
+        prev_num = self.from_num_combo.currentData()
+
+        self._is_updating = True
+        try:
+            self._populate_num_combo(self.from_num_combo, vol)
+            new_idx = self.from_num_combo.findData(prev_num)
+            if new_idx >= 0:
+                self.from_num_combo.setCurrentIndex(new_idx)
+            else:
+                self.from_num_combo.setCurrentIndex(0)
+        finally:
+            self._is_updating = False
+
+        self._validate_and_emit(sender="from")
+
+    def _on_from_num_changed(self, index: int) -> None:
+        if self._is_updating or index < 0:
+            return
+        self._validate_and_emit(sender="from")
+
+    def _on_to_vol_changed(self, index: int) -> None:
+        if self._is_updating or index < 0:
+            return
+        vol = self.to_vol_combo.itemData(index)
+        prev_num = self.to_num_combo.currentData()
+
+        self._is_updating = True
+        try:
+            self._populate_num_combo(self.to_num_combo, vol)
+            new_idx = self.to_num_combo.findData(prev_num)
+            if new_idx >= 0:
+                self.to_num_combo.setCurrentIndex(new_idx)
+            else:
+                last_idx = self.to_num_combo.count() - 1
+                self.to_num_combo.setCurrentIndex(max(0, last_idx))
+        finally:
+            self._is_updating = False
+
+        self._validate_and_emit(sender="to")
+
+    def _on_to_num_changed(self, index: int) -> None:
+        if self._is_updating or index < 0:
+            return
+        self._validate_and_emit(sender="to")
+
+    def _set_from_pair(self, pair: Tuple[str, str]) -> None:
+        vol, num = pair
+        vol_idx = self.from_vol_combo.findData(vol)
+        if vol_idx >= 0:
+            self.from_vol_combo.setCurrentIndex(vol_idx)
+            self._populate_num_combo(self.from_num_combo, vol)
+            num_idx = self.from_num_combo.findData(num)
+            if num_idx >= 0:
+                self.from_num_combo.setCurrentIndex(num_idx)
+
+    def _set_to_pair(self, pair: Tuple[str, str]) -> None:
+        vol, num = pair
+        vol_idx = self.to_vol_combo.findData(vol)
+        if vol_idx >= 0:
+            self.to_vol_combo.setCurrentIndex(vol_idx)
+            self._populate_num_combo(self.to_num_combo, vol)
+            num_idx = self.to_num_combo.findData(num)
+            if num_idx >= 0:
+                self.to_num_combo.setCurrentIndex(num_idx)
+
+    def _validate_and_emit(self, sender: str) -> None:
+        if self._is_updating or not self._ordered_pairs:
+            return
+
+        from_vol = self.from_vol_combo.currentData()
+        from_num = self.from_num_combo.currentData()
+        to_vol = self.to_vol_combo.currentData()
+        to_num = self.to_num_combo.currentData()
+
+        if from_vol is None or from_num is None or to_vol is None or to_num is None:
+            return
+
+        from_pair = (str(from_vol), str(from_num))
+        to_pair = (str(to_vol), str(to_num))
+
+        from_idx = self._pair_to_idx.get(from_pair, 0)
+        to_idx = self._pair_to_idx.get(to_pair, len(self._ordered_pairs) - 1)
+
+        if from_idx > to_idx:
+            self._is_updating = True
+            try:
+                if sender == "from":
+                    self._set_to_pair(from_pair)
+                    to_idx = from_idx
+                else:
+                    self._set_from_pair(to_pair)
+                    from_idx = to_idx
+            finally:
+                self._is_updating = False
+
+        self._from_idx = from_idx
+        self._to_idx = to_idx
+        self._update_summary()
+        self.range_changed.emit(from_idx, to_idx)
+
+    def reset(self) -> None:
+        """Сбрасывает диапазон к полному списку глав."""
+        if not self._ordered_pairs:
+            return
+        self._is_updating = True
+        try:
+            first_pair = self._ordered_pairs[0]
+            last_pair = self._ordered_pairs[-1]
+            self._set_from_pair(first_pair)
+            self._set_to_pair(last_pair)
+            self._from_idx = 0
+            self._to_idx = len(self._ordered_pairs) - 1
+        finally:
+            self._is_updating = False
+
+        self._update_summary()
+        self.range_changed.emit(self._from_idx, self._to_idx)
+
+    def _update_summary(self) -> None:
+        total = len(self._ordered_pairs)
+        if total == 0:
+            self.summary_label.setText("Нет глав")
+            self.reset_btn.setEnabled(False)
+            return
+
+        is_active = self.is_range_active()
+        self.reset_btn.setEnabled(is_active)
+
+        selected_count = max(0, self._to_idx - self._from_idx + 1)
+        if not is_active:
+            self.summary_label.setText(f"Все главы ({total})")
+        else:
+            self.summary_label.setText(f"Выбрано глав: {selected_count} из {total}")
+
+    def is_range_active(self) -> bool:
+        """Проверяет, активен ли диапазон."""
+        if not self._ordered_pairs:
+            return False
+        return self._from_idx > 0 or self._to_idx < len(self._ordered_pairs) - 1
+
+    def get_range_indices(self) -> Tuple[int, int]:
+        """Возвращает текущие индексы диапазона (from_idx, to_idx)."""
+        return self._from_idx, self._to_idx
+
+    def clear(self) -> None:
+        """Очищает данные попапа."""
+        self._ordered_pairs.clear()
+        self._pair_to_idx.clear()
+        self._vol_to_chapters.clear()
+        self._volumes.clear()
+        self._from_idx = 0
+        self._to_idx = 0
+        self._is_updating = True
+        try:
+            self.from_vol_combo.clear()
+            self.from_num_combo.clear()
+            self.to_vol_combo.clear()
+            self.to_num_combo.clear()
+        finally:
+            self._is_updating = False
+        self._update_summary()
 
 
 @dataclass
@@ -87,6 +540,7 @@ class PrecomputedChapter:
     number: str
     translations: List[PrecomputedTranslation]
     search_text: str
+    order_index: int = 0
 
 
 class ChaptersWidget(QWidget):
@@ -98,6 +552,10 @@ class ChaptersWidget(QWidget):
         self.novel_info: Optional[Dict[str, Any]] = None
         self.chapters_data: Optional[List[Dict[str, Any]]] = None
         self._indexed_volumes: Dict[str, List[PrecomputedChapter]] = {}
+        self._range_ordered_pairs: List[Tuple[str, str]] = []
+        self._range_pair_index: Dict[Tuple[str, str], int] = {}
+        self._range_from_idx: Optional[int] = None
+        self._range_to_idx: Optional[int] = None
         self.branches: Dict[str, Any] = {}
         self.team_colors: Dict[str, str] = {}
         self.chapters_state: Dict[Tuple[str, str, str], Qt.CheckState] = {}
@@ -199,6 +657,10 @@ class ChaptersWidget(QWidget):
         self.search_input.setEnabled(False)
         self.search_input.textChanged.connect(self._on_filters_changed)
 
+        self.range_popup = ChapterRangePopup(self)
+        self.range_popup.range_changed.connect(self._on_range_changed)
+        self.search_input.range_clicked.connect(self._toggle_range_popup)
+
         search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
         search_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         search_shortcut.activated.connect(self._focus_search_input)
@@ -264,9 +726,16 @@ class ChaptersWidget(QWidget):
         """Очищает виджет от информации о новелле."""
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
+        if hasattr(self, "range_popup") and self.range_popup:
+            self.range_popup.hide()
+            self.range_popup.clear()
         self.novel_info = None
         self.chapters_data = None
         self._indexed_volumes.clear()
+        self._range_ordered_pairs.clear()
+        self._range_pair_index.clear()
+        self._range_from_idx = None
+        self._range_to_idx = None
         self.branches = {}
         self.chapters_state = {}
         self.branch_priority = {}
@@ -274,6 +743,9 @@ class ChaptersWidget(QWidget):
         self._selected_chapters_count = 0
         self.search_input.clear()
         self.search_input.setEnabled(False)
+        self.search_input.set_range_active(False)
+        self.search_input.set_range_enabled(False)
+        self.search_input.set_range_tooltip("Фильтр по диапазону глав (нет данных)")
         if hasattr(self, "settings_widget") and self.settings_widget:
             self.settings_widget.set_current_novel_id("")
         self.chapters_tree.clear_chapters_data()
@@ -281,6 +753,91 @@ class ChaptersWidget(QWidget):
         self.filter_widget.clear()
         self._update_stats_label(0, 0, 0)
         self._update_download_summary()
+
+    def _toggle_range_popup(self) -> None:
+        """Открывает или закрывает всплывающее окно фильтрации по диапазону."""
+        if not self._range_ordered_pairs:
+            return
+
+        if self.range_popup.isVisible():
+            self.range_popup.hide()
+            return
+
+        now = time.monotonic()
+        if now - self.range_popup.get_last_close_time() < 0.2:
+            return
+
+        self._show_range_popup()
+
+    def _show_range_popup(self) -> None:
+        """Позиционирует и отображает всплывающее окно диапазона."""
+        if not self._range_ordered_pairs:
+            return
+
+        self.range_popup.adjustSize()
+        popup_size = self.range_popup.sizeHint()
+        popup_w = max(270, popup_size.width())
+        popup_h = popup_size.height()
+
+        bottom_right = self.search_input.mapToGlobal(
+            QPoint(self.search_input.width(), self.search_input.height() + 2)
+        )
+        x = bottom_right.x() - popup_w
+        y = bottom_right.y()
+
+        screen = self.search_input.screen() or self.screen()
+        if screen:
+            screen_geom = screen.availableGeometry()
+            if x + popup_w > screen_geom.right():
+                x = screen_geom.right() - popup_w - 5
+            if x < screen_geom.left():
+                x = screen_geom.left() + 5
+            if y + popup_h > screen_geom.bottom():
+                top_right = self.search_input.mapToGlobal(QPoint(self.search_input.width(), 0))
+                y = max(screen_geom.top() + 5, top_right.y() - popup_h - 4)
+
+        self.range_popup.move(x, y)
+        self.range_popup.show()
+        self.range_popup.raise_()
+        self.range_popup.setFocus()
+
+    def _on_range_changed(self, from_idx: int, to_idx: int) -> None:
+        """Обработчик изменения диапазона глав в попапе."""
+        self._range_from_idx = from_idx
+        self._range_to_idx = to_idx
+        self._update_range_indicator()
+        self._on_filters_changed()
+
+    def _range_active(self) -> bool:
+        """Проверяет, активен ли фильтр диапазона (ограничивает ли он главы)."""
+        if not self._range_ordered_pairs or self._range_from_idx is None or self._range_to_idx is None:
+            return False
+        total = len(self._range_ordered_pairs)
+        return self._range_from_idx > 0 or self._range_to_idx < total - 1
+
+    def _update_range_indicator(self) -> None:
+        """Обновляет статус и подсказку иконки фильтра диапазона."""
+        if not self._range_ordered_pairs:
+            self.search_input.set_range_active(False)
+            self.search_input.set_range_enabled(False)
+            self.search_input.set_range_tooltip("Фильтр по диапазону глав (нет данных)")
+            return
+
+        self.search_input.set_range_enabled(True)
+        is_active = self._range_active()
+        self.search_input.set_range_active(is_active)
+
+        if is_active and self._range_from_idx is not None and self._range_to_idx is not None:
+            from_vol, from_num = self._range_ordered_pairs[self._range_from_idx]
+            to_vol, to_num = self._range_ordered_pairs[self._range_to_idx]
+            from_text = f"Том {from_vol} Глава {from_num}" if from_vol else f"Глава {from_num}"
+            to_text = f"Том {to_vol} Глава {to_num}" if to_vol else f"Глава {to_num}"
+            tooltip = f"Диапазон активен:\n{from_text} — {to_text}"
+        else:
+            total = len(self._range_ordered_pairs)
+            tooltip = f"Диапазон:\nВесь список ({total} глав)"
+
+        self.search_input.set_range_tooltip(tooltip)
 
     def refresh_cached_chapters(self):
         """Публичный метод для обновления статуса кэширования глав."""
@@ -365,6 +922,13 @@ class ChaptersWidget(QWidget):
             self.branches.clear()
             self.branch_priority.clear()
             self._branch_shapes.clear()
+            self._range_ordered_pairs.clear()
+            self._range_pair_index.clear()
+            self._range_from_idx = None
+            self._range_to_idx = None
+            if hasattr(self, "range_popup") and self.range_popup:
+                self.range_popup.clear()
+            self._update_range_indicator()
             self.filter_widget.update_filters({}, {})
             self.chapters_tree.update_chapters_tree({}, {})
             self._update_stats_label(0, 0, 0)
@@ -439,6 +1003,25 @@ class ChaptersWidget(QWidget):
                 self.novel_info
             )
 
+        unique_pairs = {
+            (str(ch.get("volume", "0")), str(ch.get("number", "0")))
+            for ch in (self.chapters_data or [])
+        }
+        self._range_ordered_pairs = sorted(
+            unique_pairs,
+            key=lambda p: (parse_volume_number(p[0]), parse_chapter_number(p[1])),
+        )
+        self._range_pair_index = {
+            pair: idx for idx, pair in enumerate(self._range_ordered_pairs)
+        }
+        self._range_from_idx = 0 if self._range_ordered_pairs else None
+        self._range_to_idx = (len(self._range_ordered_pairs) - 1) if self._range_ordered_pairs else None
+
+        if hasattr(self, "range_popup") and self.range_popup:
+            self.range_popup.populate(self._range_ordered_pairs)
+
+        self._update_range_indicator()
+
         self._indexed_volumes = {}
         for chapter in self.chapters_data or []:
             vol_str = str(chapter.get("volume", "0"))
@@ -446,6 +1029,7 @@ class ChaptersWidget(QWidget):
             ch_name = str(chapter.get("name", "") or "").strip()
 
             search_text = f"{num_str} глава {num_str} {ch_name}".casefold()
+            order_idx = self._range_pair_index.get((vol_str, num_str), 0)
 
             precomputed_translations = []
             for branch in chapter.get("branches", []) or []:
@@ -481,6 +1065,7 @@ class ChaptersWidget(QWidget):
                     number=num_str,
                     translations=precomputed_translations,
                     search_text=search_text,
+                    order_index=order_idx,
                 )
             )
 
@@ -527,12 +1112,19 @@ class ChaptersWidget(QWidget):
         query = self.search_input.text().strip().casefold()
 
         filtered_volumes = {}
+        is_range_active = self._range_active()
+        range_from_idx = self._range_from_idx
+        range_to_idx = self._range_to_idx
 
         for vol_str, ch_list in self._indexed_volumes.items():
             vol_chapters = []
             for ch in ch_list:
                 if query and query not in ch.search_text:
                     continue
+
+                if is_range_active and range_from_idx is not None and range_to_idx is not None:
+                    if not (range_from_idx <= ch.order_index <= range_to_idx):
+                        continue
 
                 available_translations = [
                     {"id": t.branch_id, "teams": t.teams}
@@ -578,6 +1170,10 @@ class ChaptersWidget(QWidget):
         """Обновляет цветовую разметку статистики при смене темы оформления."""
         if hasattr(self, "_last_stats") and hasattr(self, "chapters_label") and self.chapters_label:
             self._update_stats_label(*self._last_stats)
+        if hasattr(self, "search_input") and self.search_input:
+            self.search_input.set_range_active(self._range_active())
+        if hasattr(self, "range_popup") and self.range_popup:
+            self.range_popup.update()
 
     def _update_stats_label(self, total_chapters: int, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""

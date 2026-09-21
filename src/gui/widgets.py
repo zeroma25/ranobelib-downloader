@@ -4,12 +4,13 @@
 
 from typing import Optional
 
-from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRect, QRectF, QSize, QTimer, Qt
 from PyQt6.QtGui import (
     QEnterEvent,
     QFontMetrics,
     QIcon,
     QMouseEvent,
+    QPaintEvent,
     QPainter,
     QPalette,
     QResizeEvent,
@@ -17,6 +18,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QLabel,
     QLineEdit,
@@ -31,6 +33,7 @@ from PyQt6.QtWidgets import (
 from .resources import (
     SVG_CHECKBOX_CHECKED,
     SVG_CHECKBOX_INDETERMINATE,
+    SVG_CHEVRON_DOWN,
     SVG_URL_CANCEL,
     SVG_URL_GLOBE,
     SVG_URL_LOAD,
@@ -500,3 +503,27 @@ class GlyphCheckBox(QCheckBox):
             p.drawPixmap(QPointF(gx, gy), pm)
         finally:
             p.end()
+
+
+class ThemedComboBox(QComboBox):
+    """QComboBox со встроенной векторной стрелкой-шевроном из ресурсов под активную тему."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+
+        if self.width() < 16 or self.height() < 10:
+            return
+
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            icon = get_svg_icon(SVG_CHEVRON_DOWN)
+            mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+            cx = self.width() - 10
+            cy = self.height() // 2
+            target = QRect(cx - 5, cy - 5, 10, 10)
+            icon.paint(painter, target, Qt.AlignmentFlag.AlignCenter, mode)
+        finally:
+            painter.end()
