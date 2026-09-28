@@ -4,13 +4,13 @@
 
 import html as html_lib
 import os
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
 from ..events import ImageWarningEvent, StatusEvent
+from ..processing import extract_image_filenames_from_html
 from .base import BookCreator
 
 
@@ -96,14 +96,38 @@ class EpubCreator(BookCreator):
         self, book: epub.EpubBook, novel_info: Dict[str, Any], image_folder: str
     ) -> Optional[epub.EpubCoverHtml]:
         """Скачивание и установка обложки."""
+        if not self.options.download_cover:
+            return None
+
         cover_path = novel_info.get("cover_filename")
         if not cover_path:
             return None
 
-        _, ext = os.path.splitext(cover_path)
-        with open(os.path.join(image_folder, cover_path), "rb") as f:
-            book.set_cover(f"images/cover{ext}", f.read(), create_page=True)
-        return book.get_item_with_id("cover")
+        full_path = os.path.join(image_folder, cover_path)
+        if not os.path.exists(full_path):
+            self.event_sink.emit(
+                ImageWarningEvent(
+                    operation_id=self.operation_id,
+                    reason=f"Обложка {cover_path} не найдена на диске, пропуск",
+                    filename=cover_path,
+                )
+            )
+            return None
+
+        try:
+            _, ext = os.path.splitext(cover_path)
+            with open(full_path, "rb") as f:
+                book.set_cover(f"images/cover{ext}", f.read(), create_page=True)
+            return book.get_item_with_id("cover")
+        except OSError as e:
+            self.event_sink.emit(
+                ImageWarningEvent(
+                    operation_id=self.operation_id,
+                    reason=f"Не удалось прочитать обложку {cover_path}: {e}",
+                    filename=cover_path,
+                )
+            )
+            return None
 
     def _add_chapters_and_toc(
         self,
@@ -152,7 +176,7 @@ class EpubCreator(BookCreator):
             volume_chapters.setdefault(vol_num, []).append(chapter)
             spine.append(chapter)
 
-            for img_filename in re.findall(r"src=['\"]images/([^'\"]+)['\"]", prep["html"]):
+            for img_filename in extract_image_filenames_from_html(prep["html"]):
                 referenced_images.setdefault(img_filename, None)
 
         sorted_volumes = self._group_by_volume(prepared_chapters)

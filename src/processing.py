@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
@@ -46,7 +46,29 @@ logger = logging.getLogger(__name__)
 
 _SAVE_BATCH_SIZE = 20
 _MULTI_SPACE_RE = re.compile(r" +")
+_IMG_SRC_RE = re.compile(r"src=['\"]images/([^'\"]+)['\"]")
 IMAGE_DOWNLOAD_WORKERS = 8
+
+
+def extract_image_filenames_from_html(html: str) -> List[str]:
+    """Извлечение всех имён файлов изображений из HTML-разметки (формат src='images/...')."""
+    if not html or "images/" not in html:
+        return []
+    return _IMG_SRC_RE.findall(html)
+
+
+def extract_referenced_image_filenames(
+    prepared_chapters: Sequence[Mapping[str, Any]],
+    cover_filename: Optional[str] = None,
+) -> Set[str]:
+    """Сбор всех используемых имён файлов изображений из подготовленных глав и обложки."""
+    filenames: Set[str] = set()
+    if cover_filename:
+        filenames.add(os.path.basename(cover_filename))
+    for prep in prepared_chapters:
+        html_content = prep.get("html", "") or ""
+        filenames.update(extract_image_filenames_from_html(html_content))
+    return filenames
 
 
 class FileManager:

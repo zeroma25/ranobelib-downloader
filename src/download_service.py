@@ -30,7 +30,7 @@ from .events import (
 from .img import ImageHandler
 from .novel_service import get_novel_display_name
 from .parser import RanobeLibParser
-from .processing import ContentProcessor
+from .processing import ContentProcessor, extract_referenced_image_filenames
 from .settings import DownloadOptions, settings
 
 logger = logging.getLogger(__name__)
@@ -335,12 +335,24 @@ class DownloadService:
 
             override_folder = None
             if should_compress_images(opts, request.format_ids, novel_id, request.cache_only):
-                sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
-                sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
                 target_folder = self.cache.get_image_dir(novel_id, is_cached=False)
-                self.image_handler.compress_folder(source_folder, target_folder, event_sink=sink, operation_id=operation_id)
-                sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Изображения сжаты"))
-                override_folder = target_folder
+                cover_fn = novel_info_copy.get("cover_filename")
+                needed_files = extract_referenced_image_filenames(prepared_chapters, cover_fn)
+                if not needed_files:
+                    sink.emit(StatusEvent(operation_id=operation_id, code="images.skipped", message="Сжатие изображений пропущено"))
+                    sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
+                else:
+                    sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
+                    sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
+                    self.image_handler.compress_folder(
+                        source_folder,
+                        target_folder,
+                        filenames=list(needed_files),
+                        event_sink=sink,
+                        operation_id=operation_id,
+                    )
+                    sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Изображения сжаты"))
+                    override_folder = target_folder
 
             if override_folder:
                 processor.override_image_folder = override_folder

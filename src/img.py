@@ -11,7 +11,7 @@ import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Optional, Tuple, TYPE_CHECKING
+from typing import Optional, Sequence, Tuple, TYPE_CHECKING
 
 import requests
 from PIL import Image
@@ -701,10 +701,11 @@ class ImageHandler:
         self,
         source_folder: str,
         target_folder: str,
+        filenames: Optional[Sequence[str]] = None,
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
     ) -> None:
-        """Сжатие всех изображений из исходной папки в целевую с распараллеливанием."""
+        """Сжатие изображений из исходной папки в целевую с распараллеливанием."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
@@ -715,18 +716,24 @@ class ImageHandler:
             return
 
         os.makedirs(target_folder, exist_ok=True)
-        filenames = [
-            f for f in os.listdir(source_folder)
+
+        if filenames is None:
+            candidates = os.listdir(source_folder)
+        else:
+            candidates = list(dict.fromkeys(filenames))
+
+        target_filenames = [
+            f for f in candidates
             if os.path.isfile(os.path.join(source_folder, f))
         ]
 
-        if not filenames:
+        if not target_filenames:
             return
 
         if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
             raise OperationCancelledError("Операция сжатия отменена")
 
-        total = len(filenames)
+        total = len(target_filenames)
         if event_sink is not None:
             event_sink.emit(
                 ImageProgressEvent(
@@ -738,8 +745,8 @@ class ImageHandler:
 
         workers = min(MAX_COMPRESS_WORKERS, (os.cpu_count() or 1))
 
-        if workers <= 1 or len(filenames) < 2:
-            for idx, filename in enumerate(filenames, start=1):
+        if workers <= 1 or len(target_filenames) < 2:
+            for idx, filename in enumerate(target_filenames, start=1):
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
                     raise OperationCancelledError("Операция сжатия отменена")
                 src_path = os.path.join(source_folder, filename)
@@ -766,7 +773,7 @@ class ImageHandler:
                     event_sink=event_sink,
                     operation_id=operation_id,
                 ): f
-                for f in filenames
+                for f in target_filenames
             }
 
             completed_count = 0

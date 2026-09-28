@@ -998,10 +998,17 @@ class DownloadDialog(QDialog):
             if "images" in self._steps:
                 self._finish_step("images", StepState.COMPLETED)
 
+        elif code == "images.skipped":
+            if "images" in self._steps:
+                self._finish_step("images", StepState.SKIPPED)
+
         elif code == "format.creating":
             fmt = str(ctx.get("format", ""))
-            if "images" in self._steps and self._steps["images"].state == StepState.RUNNING:
-                self._finish_step("images", StepState.COMPLETED)
+            if "images" in self._steps:
+                if self._steps["images"].state == StepState.RUNNING:
+                    self._finish_step("images", StepState.COMPLETED)
+                elif self._steps["images"].state == StepState.PENDING:
+                    self._finish_step("images", StepState.SKIPPED)
             if "chapters" in self._steps and self._steps["chapters"].state == StepState.RUNNING:
                 self._finish_step("chapters", StepState.COMPLETED)
 
@@ -1110,7 +1117,7 @@ class DownloadDialog(QDialog):
                 self._finish_step("prepare", StepState.COMPLETED)
             if "chapters" in self._steps and self._steps["chapters"].state not in (StepState.COMPLETED, StepState.FAILED):
                 self._finish_step("chapters", StepState.COMPLETED)
-            if "images" in self._steps and self._steps["images"].state not in (StepState.COMPLETED, StepState.FAILED):
+            if "images" in self._steps and self._steps["images"].state not in (StepState.COMPLETED, StepState.FAILED, StepState.SKIPPED):
                 self._finish_step("images", StepState.COMPLETED)
 
             for fmt in self.selected_formats:
