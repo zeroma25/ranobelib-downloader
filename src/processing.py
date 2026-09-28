@@ -141,10 +141,7 @@ class MetadataExtractor:
 
     def extract_title_author_summary(self, novel_info: Dict[str, Any]) -> Tuple[str, str, str, List[str]]:
         """Получение метаданных из информации о новелле."""
-        title = format_novel_title(
-            novel_info,
-            combine_rus_eng=False,
-        )
+        title = format_novel_title(novel_info)
 
         author = ""
         if novel_info.get("authors"):

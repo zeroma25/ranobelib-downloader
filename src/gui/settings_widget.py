@@ -2,7 +2,7 @@
 Виджет с настройками для выбора формата скачивания и пути сохранения
 """
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 from PyQt6.QtCore import pyqtSignal, QSize, QTimer, Qt
 from PyQt6.QtGui import QFontMetrics
@@ -26,7 +26,7 @@ from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
-from .widgets import create_icon_button, GlyphCheckBox
+from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
@@ -77,19 +77,6 @@ class SettingsWidget(QWidget):
     def set_current_novel_id(self, novel_id: str):
         self.current_novel_id = novel_id
 
-    def _create_settings_card(self, title: str) -> Tuple[QFrame, QVBoxLayout]:
-        """Создает и настраивает отдельную карточку секции настроек."""
-        card = QFrame()
-        card.setObjectName("settingsCard")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
-
-        header = QLabel(title)
-        header.setObjectName("settingsSectionHeader")
-        layout.addWidget(header)
-        return card, layout
-
     def _setup_ui(self):
         """Настройка интерфейса виджета"""
         main_layout = QVBoxLayout(self)
@@ -103,17 +90,19 @@ class SettingsWidget(QWidget):
         settings_title_label.setFont(font)
         main_layout.addWidget(settings_title_label)
 
-        content_frame = QFrame()
-        content_frame.setObjectName("contentFrame")
-        settings_layout = QVBoxLayout(content_frame)
-        settings_layout.setContentsMargins(0, 0, 0, 0)
-        settings_layout.setSpacing(8)
+        self.settings_card = QFrame()
+        self.settings_card.setObjectName("settingsCard")
+        card_layout = QVBoxLayout(self.settings_card)
+        card_layout.setContentsMargins(10, 8, 10, 8)
+        card_layout.setSpacing(4)
 
-        cache_card, cache_card_layout = self._create_settings_card("КЭШ")
+        cache_header = QLabel("КЭШ")
+        cache_header.setObjectName("settingsSectionHeader")
+        card_layout.addWidget(cache_header)
 
         cache_layout = QHBoxLayout()
         cache_layout.setContentsMargins(0, 0, 0, 0)
-        
+
         self.option_checkboxes["cache_chapters"] = GlyphCheckBox("Локальный кэш")
         self.option_checkboxes["cache_chapters"].setToolTip(
             "Сохранять главы на устройстве и использовать их при повторных запросах"
@@ -133,47 +122,56 @@ class SettingsWidget(QWidget):
         self.clear_cache_button.setAccessibleName("Очистить кэш")
         self.clear_cache_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.clear_cache_button.clicked.connect(self._show_clear_cache_menu)
-        
-        cache_layout.addWidget(self.clear_cache_button)
-        cache_card_layout.addLayout(cache_layout)
-        settings_layout.addWidget(cache_card)
 
-        content_card, content_card_layout = self._create_settings_card("СОДЕРЖИМОЕ")
+        cache_layout.addWidget(self.clear_cache_button)
+        card_layout.addLayout(cache_layout)
+
+        card_layout.addSpacing(8)
+        card_layout.addWidget(create_horizontal_separator("settingsSeparator"))
+        card_layout.addSpacing(8)
+
+        content_header = QLabel("СОДЕРЖИМОЕ")
+        content_header.setObjectName("settingsSectionHeader")
+        card_layout.addWidget(content_header)
 
         self.option_checkboxes["download_cover"] = GlyphCheckBox("Обложка")
         self.option_checkboxes["download_cover"].setToolTip("Скачивать обложку новеллы")
-        content_card_layout.addWidget(self.option_checkboxes["download_cover"])
+        card_layout.addWidget(self.option_checkboxes["download_cover"])
 
         self.option_checkboxes["download_images"] = GlyphCheckBox("Изображения в главах")
         self.option_checkboxes["download_images"].setToolTip(
             "Скачивать изображения из глав"
         )
-        content_card_layout.addWidget(self.option_checkboxes["download_images"])
+        card_layout.addWidget(self.option_checkboxes["download_images"])
 
         self.option_checkboxes["compress_images"] = GlyphCheckBox("Сжатие изображений")
         self.option_checkboxes["compress_images"].setToolTip(
             "Ограничивать высоту/ширину изображений до 800px"
         )
-        content_card_layout.addWidget(self.option_checkboxes["compress_images"])
-        settings_layout.addWidget(content_card)
+        card_layout.addWidget(self.option_checkboxes["compress_images"])
 
-        style_card, style_card_layout = self._create_settings_card("ОФОРМЛЕНИЕ")
+        card_layout.addSpacing(8)
+        card_layout.addWidget(create_horizontal_separator("settingsSeparator"))
+        card_layout.addSpacing(8)
+
+        style_header = QLabel("ОФОРМЛЕНИЕ")
+        style_header.setObjectName("settingsSectionHeader")
+        card_layout.addWidget(style_header)
 
         self.option_checkboxes["add_translator"] = GlyphCheckBox("Данные о переводчике")
         self.option_checkboxes["add_translator"].setToolTip(
             "Добавлять строку с переводчиком после названия главы"
         )
-        style_card_layout.addWidget(self.option_checkboxes["add_translator"])
+        card_layout.addWidget(self.option_checkboxes["add_translator"])
 
         self.option_checkboxes["group_by_volumes"] = GlyphCheckBox("Группировка глав по томам")
         self.option_checkboxes["group_by_volumes"].setToolTip(
             "Группировать по томам вместо указания тома в названии главы"
         )
-        style_card_layout.addWidget(self.option_checkboxes["group_by_volumes"])
-        settings_layout.addWidget(style_card)
+        card_layout.addWidget(self.option_checkboxes["group_by_volumes"])
 
-        settings_layout.addStretch()
-        main_layout.addWidget(content_frame)
+        main_layout.addWidget(self.settings_card)
+        main_layout.addStretch()
 
         self.download_panel = self._create_download_panel()
 

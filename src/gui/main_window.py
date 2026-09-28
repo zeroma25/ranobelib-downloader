@@ -10,10 +10,11 @@ from typing import Any, Dict, List, Optional
 from collections import OrderedDict
 
 from PyQt6.QtCore import QSettings, QSize, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QIcon
+from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -40,7 +41,7 @@ from ..novel_service import (
     NovelNotFoundError,
     NovelService,
     extract_summary_html,
-    format_novel_title,
+    get_novel_title_parts,
 )
 from ..settings import settings
 from .auth_manager import AuthManager
@@ -176,6 +177,8 @@ class MainWindow(QMainWindow):
         self.auth_button: Optional[QPushButton] = None
         self.novel_info_bar: Optional[QFrame] = None
         self.novel_title_label: Optional[QLabel] = None
+        self.novel_subtitle_label: Optional[QLabel] = None
+        self.novel_titles_layout: Optional[QVBoxLayout] = None
         self.info_icon_label: Optional[QLabel] = None
         self.about_button: Optional[QPushButton] = None
         self._cover_thumb_cache: "OrderedDict[str, str]" = OrderedDict()
@@ -217,10 +220,16 @@ class MainWindow(QMainWindow):
         if self.main_toolbar and self.main_toolbar.layout():
             self.main_toolbar.layout().setContentsMargins(0, 0, 0, 0)
             self.main_toolbar.layout().setSpacing(0)
+        if self.centralWidget() and self.main_toolbar:
+            self.centralWidget().stackUnder(self.main_toolbar)
+            self.main_toolbar.raise_()
 
     def showEvent(self, event):
         """Перехват события первого отображения окна для настройки кнопок."""
         super().showEvent(event)
+        if self.centralWidget() and self.main_toolbar:
+            self.centralWidget().stackUnder(self.main_toolbar)
+            self.main_toolbar.raise_()
         if not self._initial_layout_done:
             self._apply_toolbar_layout_margins()
             button_height = self.url_input.height()
@@ -231,6 +240,13 @@ class MainWindow(QMainWindow):
             if self.about_button:
                 self.about_button.setFixedSize(button_height, button_height)
             self._initial_layout_done = True
+
+    def resizeEvent(self, event):
+        """Гарантирует отрисовку тени тулбара поверх центрального виджета при изменении размера окна."""
+        super().resizeEvent(event)
+        if self.centralWidget() and self.main_toolbar:
+            self.centralWidget().stackUnder(self.main_toolbar)
+            self.main_toolbar.raise_()
 
     def createPopupMenu(self):
         """Отключает контекстное меню скрытия тулбаров и панелей."""
@@ -252,6 +268,12 @@ class MainWindow(QMainWindow):
         self.main_toolbar.setIconSize(QSize(16, 16))
         self.addToolBar(self.main_toolbar)
 
+        self._toolbar_shadow = QGraphicsDropShadowEffect(self.main_toolbar)
+        self._toolbar_shadow.setBlurRadius(8)
+        self._toolbar_shadow.setOffset(0, 2)
+        self._toolbar_shadow.setColor(QColor(0, 0, 0, 40))
+        self.main_toolbar.setGraphicsEffect(self._toolbar_shadow)
+
 
         address_layout = QHBoxLayout()
         address_layout.setContentsMargins(8, 6, 8, 6)
@@ -271,11 +293,13 @@ class MainWindow(QMainWindow):
 
         self.auth_button = QPushButton("Вход")
         self.auth_button.setObjectName("authButton")
+        self.auth_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auth_button.setToolTip("Авторизация на сайте RanobeLIB")
         address_layout.addWidget(self.auth_button)
 
         self.about_button = QPushButton("?")
         self.about_button.setObjectName("aboutButton")
+        self.about_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.about_button.setToolTip("О программе")
         font = self.about_button.font()
         font.setBold(True)
@@ -292,9 +316,19 @@ class MainWindow(QMainWindow):
         self.novel_info_bar.setObjectName("novelInfoBar")
         self.novel_info_bar.setFixedHeight(PANEL_BAR_HEIGHT)
         novel_info_layout = QHBoxLayout(self.novel_info_bar)
-        novel_info_layout.setContentsMargins(10, 0, 10, 0)
+        novel_info_layout.setContentsMargins(0, 0, 0, 0)
         novel_info_layout.setSpacing(6)
         novel_info_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self.info_icon_label = QLabel("🛈")
+        self.info_icon_label.setObjectName("novelInfoIcon")
+        self.info_icon_label.setVisible(False)
+        novel_info_layout.addWidget(self.info_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.novel_titles_layout = QVBoxLayout()
+        self.novel_titles_layout.setContentsMargins(0, 0, 0, 0)
+        self.novel_titles_layout.setSpacing(1)
+        self.novel_titles_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.novel_title_label = ElidedLabel(
             "Вставьте ссылку на новеллу и нажмите Enter для загрузки",
@@ -305,13 +339,21 @@ class MainWindow(QMainWindow):
         font.setPointSize(11)
         font.setBold(True)
         self.novel_title_label.setFont(font)
+        self.novel_titles_layout.addWidget(self.novel_title_label)
 
-        self.info_icon_label = QLabel("🛈")
-        self.info_icon_label.setObjectName("novelInfoIcon")
-        self.info_icon_label.setVisible(False)
+        self.novel_subtitle_label = ElidedLabel(
+            "",
+            elide_mode=Qt.TextElideMode.ElideRight,
+        )
+        self.novel_subtitle_label.setObjectName("novelSubtitleLabel")
+        sub_font = self.novel_subtitle_label.font()
+        sub_font.setPointSize(9)
+        sub_font.setBold(False)
+        self.novel_subtitle_label.setFont(sub_font)
+        self.novel_subtitle_label.setVisible(False)
+        self.novel_titles_layout.addWidget(self.novel_subtitle_label)
 
-        novel_info_layout.addWidget(self.info_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        novel_info_layout.addWidget(self.novel_title_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        novel_info_layout.addLayout(self.novel_titles_layout, 1)
 
         main_layout.addWidget(self.novel_info_bar, 0)
 
@@ -561,10 +603,7 @@ class MainWindow(QMainWindow):
         self.novel_info = novel_info
         self.chapters_data = chapters_data
 
-        title = format_novel_title(
-            self.novel_info,
-            combine_rus_eng=True,
-        )
+        main_title, sub_title = get_novel_title_parts(self.novel_info)
 
         details_html = ""
 
@@ -628,8 +667,15 @@ class MainWindow(QMainWindow):
             tooltip_html = f'<div style="width: 400px;">{details_html}</div>'
 
         if self.novel_title_label:
-            self.novel_title_label.setText(title)
+            self.novel_title_label.setText(main_title)
             set_widget_property(self.novel_title_label, "state", "")
+        if self.novel_subtitle_label:
+            if sub_title:
+                self.novel_subtitle_label.setText(sub_title)
+                self.novel_subtitle_label.setVisible(True)
+            else:
+                self.novel_subtitle_label.setText("")
+                self.novel_subtitle_label.setVisible(False)
         if self.info_icon_label:
             self.info_icon_label.setToolTip(tooltip_html)
             self.info_icon_label.setVisible(True)
@@ -654,6 +700,10 @@ class MainWindow(QMainWindow):
         if novel_title_label:
             novel_title_label.setText(error_message)
             set_widget_property(novel_title_label, "state", "error")
+        novel_subtitle_label = self.__dict__.get("novel_subtitle_label")
+        if novel_subtitle_label:
+            novel_subtitle_label.setText("")
+            novel_subtitle_label.setVisible(False)
         info_icon_label = self.__dict__.get("info_icon_label")
         if info_icon_label:
             info_icon_label.setVisible(False)

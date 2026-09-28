@@ -140,10 +140,7 @@ def run_cli() -> None:
         novel_info = load_result.novel_info
         chapters_data = load_result.chapters
 
-        title = format_novel_title(
-            novel_info,
-            combine_rus_eng=False,
-        )
+        title = format_novel_title(novel_info)
         print(f"📖 Название: {title}")
 
         try:

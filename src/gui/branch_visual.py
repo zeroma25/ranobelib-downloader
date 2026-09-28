@@ -231,7 +231,7 @@ def _get_team_badge_colors_cached(
         c = QColor("#e0e0e0")
 
     tokens = DARK_TOKENS if is_dark else LIGHT_TOKENS
-    surface_hex = tokens.surface_1 if is_dark else tokens.surface_alt
+    surface_hex = tokens.surface_content if is_dark else tokens.surface_alt
     selection_hex = tokens.selection
 
     surface_color = QColor(surface_hex)

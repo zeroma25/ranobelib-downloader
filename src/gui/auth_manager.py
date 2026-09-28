@@ -551,7 +551,8 @@ class AuthManager(QObject):
             target_widget.setEnabled(True)
             target_widget.setText("")
             target_widget.setIcon(QIcon(rounded_pixmap))
-            target_widget.setIconSize(QSize(widget_size - 6, widget_size - 6))
+            target_widget.setIconSize(QSize(widget_size, widget_size))
+            target_widget.setCursor(Qt.CursorShape.PointingHandCursor)
             target_widget.setToolTip(f"{self.get_username()}")
         elif isinstance(target_widget, QLabel):
             target_widget.setPixmap(rounded_pixmap)
@@ -609,6 +610,7 @@ class AuthManager(QObject):
                 font = target_widget.font()
                 font.setBold(True)
                 target_widget.setFont(font)
+                target_widget.setCursor(Qt.CursorShape.PointingHandCursor)
                 target_widget.setToolTip(f"{username}")
 
             if on_complete:
@@ -620,6 +622,7 @@ class AuthManager(QObject):
 
     def configure_auth_button(self, button: QPushButton, input_height: int) -> None:
         """Настройка кнопки авторизации в зависимости от состояния входа."""
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
         if self.is_authenticated():
             self.load_avatar(button, height=input_height)
         else:

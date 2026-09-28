@@ -6,11 +6,24 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QEvent, QMimeData, QPoint, QRectF, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QDrag, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtCore import (
+    QByteArray,
+    QEvent,
+    QMimeData,
+    QPoint,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    QTimer,
+    Qt,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QColor, QDrag, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -30,7 +43,14 @@ from .branch_visual import (
     get_team_badge_colors,
     get_team_group_color,
 )
-from .resources import SVG_RESET_ORDER, SVG_TAG, get_svg_icon
+from .resources import (
+    SVG_CHEVRON_DOWN,
+    SVG_CHEVRON_LEFT,
+    SVG_CHEVRON_RIGHT,
+    SVG_RESET_ORDER,
+    SVG_TAG,
+    get_svg_icon,
+)
 from .theme import get_current_tokens, get_theme_manager
 from .utils import repolish, set_widget_property
 from .widgets import PANEL_BAR_HEIGHT, create_horizontal_separator
@@ -65,7 +85,7 @@ TEAM_COLORS = [
 ]
 
 def get_focus_outline_color() -> str:
-    return get_current_tokens().focus_outline
+    return get_current_tokens().accent
 
 
 def get_row_hover_bg_color() -> str:
@@ -128,11 +148,11 @@ def get_disabled_team_badge_stylesheet(font_pt: Optional[float] = None) -> str:
     )
 
 CHIP_HEIGHT = 26
-FILTER_BAR_HEIGHT = CHIP_HEIGHT
+FILTER_BAR_HEIGHT = 30
 FILTER_BUTTON_SIZE = 24
 FILTER_BUTTON_ICON_SIZE = 22
-NAV_BUTTON_WIDTH = 16
-NAV_BUTTON_HEIGHT = FILTER_BUTTON_SIZE
+FADE_BUTTON_WIDTH = 38
+NAV_BUTTON_HIT_WIDTH = 20
 SCROLL_STEP = 160
 POPUP_DEBOUNCE_DELAY = 0.25
 POPUP_MIN_WIDTH = 160
@@ -218,6 +238,138 @@ class FilterScrollArea(QScrollArea):
                 return
 
         event.ignore()
+
+
+class ScrollFadeSmokeOverlay(QWidget):
+    """Визуальный оверлей полупрозрачного затухания («дымка»)."""
+
+    def __init__(self, direction: str, parent=None):
+        super().__init__(parent)
+        self.direction = direction
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        rect = self.rect()
+        w = float(rect.width())
+
+        tokens = get_current_tokens()
+        bg_hex = getattr(tokens, "surface_content", "#1c1c1c")
+        bg_color = QColor(bg_hex)
+        r, g, b = bg_color.red(), bg_color.green(), bg_color.blue()
+
+        gradient = QLinearGradient(0.0, 0.0, w, 0.0)
+        if self.direction == "left":
+            gradient.setColorAt(0.0, QColor(r, g, b, 255))
+            gradient.setColorAt(0.35, QColor(r, g, b, 230))
+            gradient.setColorAt(0.70, QColor(r, g, b, 100))
+            gradient.setColorAt(1.0, QColor(r, g, b, 0))
+        else:
+            gradient.setColorAt(0.0, QColor(r, g, b, 0))
+            gradient.setColorAt(0.30, QColor(r, g, b, 100))
+            gradient.setColorAt(0.65, QColor(r, g, b, 230))
+            gradient.setColorAt(1.0, QColor(r, g, b, 255))
+
+        painter.fillRect(rect, gradient)
+        painter.end()
+
+
+class ScrollFadeNavButton(QToolButton):
+    """Навигационная кнопка со стрелкой прокрутки поверх края панели над ScrollFadeSmokeOverlay."""
+
+    def __init__(self, direction: str, parent=None):
+        super().__init__(parent)
+        self.direction = direction
+        self.setObjectName("filterNavBtn")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAutoRepeat(True)
+        self.setAutoRepeatDelay(350)
+        self.setAutoRepeatInterval(90)
+        self.setToolTip("Прокрутить влево" if direction == "left" else "Прокрутить вправо")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+        self.setAcceptDrops(True)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
+    def wheelEvent(self, event):
+        parent = self.parent()
+        if parent and hasattr(parent, "filter_scroll"):
+            parent.filter_scroll.wheelEvent(event)
+        else:
+            super().wheelEvent(event)
+
+    def dragEnterEvent(self, event):
+        parent = self.parent()
+        if parent and hasattr(parent, "chips_container"):
+            parent.chips_container.handle_external_drag_enter(event)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        parent = self.parent()
+        if parent and hasattr(parent, "chips_container"):
+            global_pos = self.mapToGlobal(event.position().toPoint())
+            parent.chips_container.handle_external_drag_move(global_pos, event)
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        parent = self.parent()
+        if parent and hasattr(parent, "chips_container"):
+            parent.chips_container.reset_drag_state()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        parent = self.parent()
+        if parent and hasattr(parent, "chips_container"):
+            global_pos = self.mapToGlobal(event.position().toPoint())
+            parent.chips_container.handle_external_drop(global_pos, event)
+        else:
+            event.ignore()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        rect = self.rect()
+        w = float(rect.width())
+        h = float(rect.height())
+
+        tokens = get_current_tokens()
+
+        is_hovered = self.underMouse()
+        arrow_color = (
+            getattr(tokens, "text_primary", "#ffffff")
+            if is_hovered
+            else getattr(tokens, "text_secondary", "#888888")
+        )
+
+        icon_size = 24.0
+        y = (h - icon_size) / 2.0
+        if self.direction == "left":
+            x = -3.0
+            svg_data = SVG_CHEVRON_LEFT
+        else:
+            x = w - icon_size + 3.0
+            svg_data = SVG_CHEVRON_RIGHT
+
+        themed_svg = svg_data.replace('stroke="#888888"', f'stroke="{arrow_color}"')
+        renderer = QSvgRenderer(QByteArray(themed_svg.encode("utf-8")))
+        renderer.render(painter, QRectF(x, y, icon_size, icon_size))
+        painter.end()
 
 
 class TeamRowWidget(QToolButton):
@@ -339,7 +491,7 @@ class ChipMenuButton(QToolButton):
         self._hovered = False
         self.setObjectName("branchChipMenuBtn")
         self.setMouseTracking(True)
-        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_hovered(self, hovered: bool):
         if self._hovered != hovered:
@@ -398,6 +550,7 @@ class QuickMenuButton(QPushButton):
 
 class BranchTeamsPopup(QFrame):
     """Всплывающее окно выбора команд перевода для чипа ветки."""
+    SHADOW_PADDING: int = 8
 
     def __init__(self, chip: "BranchChipWidget", parent=None):
         super().__init__(
@@ -415,24 +568,36 @@ class BranchTeamsPopup(QFrame):
         self.header_widget: Optional[QWidget] = None
 
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(0, 2, 0, 2)
+        p = self.SHADOW_PADDING
+        self.main_layout.setContentsMargins(p, p + 2, p, p + 2)
         self.main_layout.setSpacing(0)
 
     def paintEvent(self, event) -> None:
-        """Отрисовка скругленного фона и рамки всплывающего окна."""
+        """Отрисовка мягкой тени, скругленного фона и рамки всплывающего окна."""
         tokens = get_current_tokens()
-        radius = 4.0
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
+        radius = 5.0
+        p = float(self.SHADOW_PADDING)
+        card_rect = QRectF(self.rect()).adjusted(p, p, -p, -p)
 
         painter = QPainter(self)
         if not painter.isActive():
             return
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            is_dark = tokens.is_dark
+            shadow_max_alpha = 40 if is_dark else 25
+            for i in range(self.SHADOW_PADDING, 0, -1):
+                s_rect = card_rect.adjusted(-i + 0.5, -i + 2.5, i - 0.5, i + 0.5)
+                factor = 1.0 - (i / self.SHADOW_PADDING) ** 0.65
+                alpha = int(shadow_max_alpha * factor)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(0, 0, 0, alpha))
+                painter.drawRoundedRect(s_rect, radius + i * 0.5, radius + i * 0.5)
+
+            path = QPainterPath()
+            path.addRoundedRect(card_rect, radius, radius)
             painter.setPen(QPen(QColor(tokens.menu_border), 1))
-            painter.setBrush(QColor(tokens.menu_bg))
+            painter.setBrush(QColor(tokens.surface_float))
             painter.drawPath(path)
         finally:
             painter.end()
@@ -677,8 +842,8 @@ class BranchChipWidget(QToolButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 1, 1, 1)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 1, 3, 1)
+        layout.setSpacing(5)
 
         branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
 
@@ -700,25 +865,49 @@ class BranchChipWidget(QToolButton):
         layout.addWidget(self.grid_widget, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.menu_button = ChipMenuButton(self)
-        self.menu_button.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
-        )
+        self.menu_button.setFixedSize(20, 20)
+        self.menu_button.setIcon(get_svg_icon(SVG_CHEVRON_DOWN))
+        self.menu_button.setIconSize(QSize(12, 12))
+        self.menu_button.setText("")
         self.menu_button.clicked.connect(lambda: self._toggle_teams_popup())
-        layout.addWidget(self.menu_button)
+        layout.addWidget(self.menu_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self._update_shadow_effect()
+        try:
+            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
 
         self._update_menu_button_text()
         self._update_chip_tooltip()
         self._update_active_property(True)
         self._update_empty_property(False)
 
+    def _update_shadow_effect(self) -> None:
+        """Настраивает мягкую тень чипа."""
+        shadow = self.graphicsEffect()
+        if not isinstance(shadow, QGraphicsDropShadowEffect):
+            shadow = QGraphicsDropShadowEffect(self)
+            shadow.setBlurRadius(6)
+            shadow.setOffset(0, 1)
+            self.setGraphicsEffect(shadow)
+        is_dark = True
+        try:
+            is_dark = get_current_tokens().is_dark
+        except Exception:
+            pass
+        shadow.setColor(QColor(0, 0, 0, 70 if is_dark else 35))
+
+    def _on_theme_changed(self, mode: str, effective: str, tokens: Any) -> None:
+        self._update_shadow_effect()
+        if self.menu_button:
+            self.menu_button.setIcon(get_svg_icon(SVG_CHEVRON_DOWN))
+
     def mouseMoveEvent(self, event):
         if self.menu_button and self.menu_button.width() > 0:
             is_btn = event.pos().x() >= self.menu_button.x()
             self.menu_button.set_hovered(is_btn)
-            if is_btn:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
-            else:
-                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         if (
             event.buttons() & Qt.MouseButton.LeftButton
@@ -975,13 +1164,14 @@ class BranchChipWidget(QToolButton):
             popup_height = min(popup_size.height(), popup_max_height)
             self.popup.resize(popup_width, popup_height)
 
-            x = chip_pos.x()
+            pad = self.popup.SHADOW_PADDING
+            x = chip_pos.x() - pad
             if x + popup_width > screen_geom.right():
                 x = max(screen_geom.left() + 5, screen_geom.right() - popup_width - 5)
-            if x < screen_geom.left():
+            if x < screen_geom.left() + 5:
                 x = screen_geom.left() + 5
 
-            y = chip_pos.y()
+            y = chip_pos.y() - pad
             if y + popup_height > screen_geom.bottom():
                 y = max(
                     screen_geom.top() + 5,
@@ -990,7 +1180,7 @@ class BranchChipWidget(QToolButton):
 
             self.popup.move(x, y)
         else:
-            self.popup.move(chip_pos)
+            self.popup.move(chip_pos.x() - self.popup.SHADOW_PADDING, chip_pos.y() - self.popup.SHADOW_PADDING)
 
         self.popup.show()
         self.popup.raise_()
@@ -1042,7 +1232,8 @@ class BranchChipWidget(QToolButton):
     def _update_menu_button_text(self):
         if not self.menu_button or not self.teams:
             return
-        self.menu_button.setText("▾")
+        self.menu_button.setText("")
+        self.menu_button.setIcon(get_svg_icon(SVG_CHEVRON_DOWN))
         branch_name = self.branch_info.get("name", f"Ветка {self.branch_id}")
         total_count = len(self.teams)
         checked_count = sum(1 for t in self.teams if t.is_checked)
@@ -1268,6 +1459,70 @@ class ChipsContainerWidget(QWidget):
         self.filter_widget.handle_chip_drop(branch_id, target_index)
         event.acceptProposedAction()
 
+    def handle_external_drag_enter(self, event):
+        if self._get_drag_source(event) is not None:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def handle_external_drag_move(self, global_pos: QPoint, event):
+        source = self._get_drag_source(event)
+        if source is not None:
+            local_pos = self.mapFromGlobal(global_pos)
+            self._drag_global_pos = global_pos
+            _, self._drop_indicator_x = self._calc_drop_target(local_pos.x())
+
+            scroll_area = self.filter_widget.filter_scroll
+            h_bar = scroll_area.horizontalScrollBar()
+            if h_bar and h_bar.maximum() > 0:
+                vp = scroll_area.viewport()
+                pos_in_vp = vp.mapFromGlobal(self._drag_global_pos)
+                vp_width = vp.width()
+                margin = 30
+                if pos_in_vp.x() < margin:
+                    depth = max(1, margin - pos_in_vp.x())
+                    self._autoscroll_delta = -int(depth * 0.4) - 2
+                    if not self._autoscroll_timer.isActive():
+                        self._autoscroll_timer.start()
+                elif pos_in_vp.x() > vp_width - margin:
+                    depth = max(1, pos_in_vp.x() - (vp_width - margin))
+                    self._autoscroll_delta = int(depth * 0.4) + 2
+                    if not self._autoscroll_timer.isActive():
+                        self._autoscroll_timer.start()
+                else:
+                    self._stop_autoscroll()
+
+            self.update()
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def handle_external_drop(self, global_pos: QPoint, event):
+        self._stop_autoscroll()
+        source = self._get_drag_source(event)
+        if source is None:
+            self.reset_drag_state()
+            event.ignore()
+            return
+
+        try:
+            branch_id = bytes(event.mimeData().data(MIME_BRANCH_CHIP)).decode("utf-8")
+        except UnicodeDecodeError:
+            self.reset_drag_state()
+            event.ignore()
+            return
+
+        if branch_id != source.branch_id:
+            self.reset_drag_state()
+            event.ignore()
+            return
+
+        local_pos = self.mapFromGlobal(global_pos)
+        target_index, _ = self._calc_drop_target(local_pos.x())
+        self.reset_drag_state()
+        self.filter_widget.handle_chip_drop(branch_id, target_index)
+        event.acceptProposedAction()
+
     def _calc_drop_target(self, cursor_x: int) -> Tuple[int, int]:
         chips = self.filter_widget.get_chips()
         if not chips:
@@ -1332,13 +1587,29 @@ class TranslationFilterWidget(QFrame):
                     branch_item.chip_widget.grid_widget.update()
         if hasattr(self, "reset_btn") and self.reset_btn:
             self._update_reset_button_state()
+        if hasattr(self, "left_smoke") and self.left_smoke:
+            self.left_smoke.update()
+        if hasattr(self, "right_smoke") and self.right_smoke:
+            self.right_smoke.update()
+        if hasattr(self, "left_btn") and self.left_btn:
+            self.left_btn.update()
+        if hasattr(self, "right_btn") and self.right_btn:
+            self.right_btn.update()
         self.update()
+
+    def eventFilter(self, watched, event):
+        if watched == getattr(self, "filter_scroll", None) and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Move,
+        ):
+            self._reposition_nav_buttons()
+        return super().eventFilter(watched, event)
 
     def _setup_ui(self):
         """Настройка интерфейса виджета."""
         self.setFixedHeight(PANEL_BAR_HEIGHT)
         main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(6, 0, 6, 0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(4)
         main_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
@@ -1356,42 +1627,37 @@ class TranslationFilterWidget(QFrame):
         self.reset_btn.clicked.connect(self.reset_branch_order)
         main_layout.addWidget(self.reset_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.left_btn = QToolButton(self)
-        self.left_btn.setObjectName("filterNavBtn")
-        self.left_btn.setText("◀")
-        self.left_btn.setToolTip("Прокрутить влево")
-        self.left_btn.setFixedSize(NAV_BUTTON_WIDTH, NAV_BUTTON_HEIGHT)
-        self.left_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.left_btn.setVisible(False)
-        self.left_btn.clicked.connect(self._scroll_left)
-        main_layout.addWidget(self.left_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
-
         self.filter_scroll = FilterScrollArea(self)
         self.filter_scroll.setObjectName("translationFilterScroll")
         self.filter_scroll.setFixedHeight(FILTER_BAR_HEIGHT)
         self.filter_scroll.setWidgetResizable(True)
         self.filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.filter_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.filter_scroll.installEventFilter(self)
 
         self.chips_container = ChipsContainerWidget(self)
         self.chips_layout = QHBoxLayout(self.chips_container)
-        self.chips_layout.setContentsMargins(4, 0, 4, 0)
+        self.chips_layout.setContentsMargins(0, 2, 0, 2)
         self.chips_layout.setSpacing(6)
         self.chips_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.chips_layout.addStretch()
 
         self.filter_scroll.setWidget(self.chips_container)
-        main_layout.addWidget(self.filter_scroll, alignment=Qt.AlignmentFlag.AlignVCenter)
+        main_layout.addWidget(self.filter_scroll, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.right_btn = QToolButton(self)
-        self.right_btn.setObjectName("filterNavBtn")
-        self.right_btn.setText("▶")
-        self.right_btn.setToolTip("Прокрутить вправо")
-        self.right_btn.setFixedSize(NAV_BUTTON_WIDTH, NAV_BUTTON_HEIGHT)
-        self.right_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.right_btn.setVisible(False)
+        self.left_smoke = ScrollFadeSmokeOverlay("left", self)
+        self.left_smoke.setVisible(False)
+
+        self.left_btn = ScrollFadeNavButton("left", self)
+        self.left_btn.clicked.connect(self._scroll_left)
+        self.left_btn.setVisible(False)
+
+        self.right_smoke = ScrollFadeSmokeOverlay("right", self)
+        self.right_smoke.setVisible(False)
+
+        self.right_btn = ScrollFadeNavButton("right", self)
         self.right_btn.clicked.connect(self._scroll_right)
-        main_layout.addWidget(self.right_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.right_btn.setVisible(False)
 
         h_bar = self.filter_scroll.horizontalScrollBar()
         if h_bar:
@@ -1400,24 +1666,78 @@ class TranslationFilterWidget(QFrame):
 
         self.setVisible(False)
 
+    def _reposition_nav_buttons(self):
+        """Позиционирует плавающие кнопки прокрутки и эффект дымки поверх filter_scroll."""
+        if (
+            not hasattr(self, "filter_scroll")
+            or not hasattr(self, "left_btn")
+            or not hasattr(self, "right_btn")
+            or not hasattr(self, "left_smoke")
+            or not hasattr(self, "right_smoke")
+        ):
+            return
+
+        fs_geo = self.filter_scroll.geometry()
+        if fs_geo.width() <= 0 or fs_geo.height() <= 0:
+            return
+
+        smoke_w = min(FADE_BUTTON_WIDTH, max(10, fs_geo.width() // 2))
+        btn_w = min(NAV_BUTTON_HIT_WIDTH, smoke_w)
+        h = fs_geo.height()
+        y = fs_geo.y()
+        left_x = fs_geo.x()
+        right_smoke_x = fs_geo.x() + fs_geo.width() - smoke_w
+        right_btn_x = fs_geo.x() + fs_geo.width() - btn_w
+
+        self.left_smoke.setGeometry(left_x, y, smoke_w, h)
+        self.right_smoke.setGeometry(right_smoke_x, y, smoke_w, h)
+
+        self.left_btn.setGeometry(left_x, y, btn_w, h)
+        self.right_btn.setGeometry(right_btn_x, y, btn_w, h)
+
+        if self.left_smoke.isVisible():
+            self.left_smoke.raise_()
+        if self.left_btn.isVisible():
+            self.left_btn.raise_()
+        if self.right_smoke.isVisible():
+            self.right_smoke.raise_()
+        if self.right_btn.isVisible():
+            self.right_btn.raise_()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._reposition_nav_buttons()
         self._update_nav_buttons()
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._reposition_nav_buttons()
         self._update_nav_buttons()
 
     def _update_nav_buttons(self, *args):
+        self._reposition_nav_buttons()
         h_bar = self.filter_scroll.horizontalScrollBar()
         if not h_bar or h_bar.maximum() <= 0:
+            self.left_smoke.setVisible(False)
             self.left_btn.setVisible(False)
+            self.right_smoke.setVisible(False)
             self.right_btn.setVisible(False)
-        else:
-            self.left_btn.setVisible(True)
-            self.right_btn.setVisible(True)
-            self.left_btn.setEnabled(h_bar.value() > 0)
-            self.right_btn.setEnabled(h_bar.value() < h_bar.maximum())
+            return
+
+        can_scroll_left = h_bar.value() > 0
+        can_scroll_right = h_bar.value() < h_bar.maximum()
+
+        self.left_smoke.setVisible(can_scroll_left)
+        self.left_btn.setVisible(can_scroll_left)
+        self.right_smoke.setVisible(can_scroll_right)
+        self.right_btn.setVisible(can_scroll_right)
+
+        if can_scroll_left:
+            self.left_smoke.raise_()
+            self.left_btn.raise_()
+        if can_scroll_right:
+            self.right_smoke.raise_()
+            self.right_btn.raise_()
 
     def _scroll_left(self):
         h_bar = self.filter_scroll.horizontalScrollBar()

@@ -23,6 +23,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
+    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -66,7 +67,13 @@ from .resources import (
 )
 from .settings_widget import SettingsWidget
 from .theme import get_current_tokens, get_theme_manager
-from .widgets import CursorAdaptiveLineEdit, ElidedLabel, ThemedComboBox, create_icon_button
+from .widgets import (
+    CursorAdaptiveLineEdit,
+    ElidedLabel,
+    ThemedComboBox,
+    create_horizontal_separator,
+    create_icon_button,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +166,7 @@ class ChapterRangePopup(QFrame):
     """Всплывающее окно для выбора диапазона глав (От том+глава — До том+глава)."""
 
     range_changed = pyqtSignal(int, int)
+    SHADOW_PADDING: int = 8
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(
@@ -185,7 +193,8 @@ class ChapterRangePopup(QFrame):
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        p = self.SHADOW_PADDING
+        layout.setContentsMargins(10 + p, 8 + p, 10 + p, 8 + p)
         layout.setSpacing(6)
 
         header_layout = QHBoxLayout()
@@ -266,27 +275,39 @@ class ChapterRangePopup(QFrame):
         QWidget.setTabOrder(self.to_vol_combo, self.to_num_combo)
 
     def paintEvent(self, event) -> None:
-        """Отрисовка скругленного фона и рамки всплывающего окна."""
+        """Отрисовка мягкой тени, скругленного фона и рамки всплывающего окна."""
         tokens = get_current_tokens()
         radius = 6.0
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
+        p = float(self.SHADOW_PADDING)
+        card_rect = QRectF(self.rect()).adjusted(p, p, -p, -p)
 
         painter = QPainter(self)
         if not painter.isActive():
             return
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            is_dark = tokens.is_dark
+            shadow_max_alpha = 40 if is_dark else 25
+            for i in range(self.SHADOW_PADDING, 0, -1):
+                s_rect = card_rect.adjusted(-i + 0.5, -i + 2.5, i - 0.5, i + 0.5)
+                factor = 1.0 - (i / self.SHADOW_PADDING) ** 0.65
+                alpha = int(shadow_max_alpha * factor)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(0, 0, 0, alpha))
+                painter.drawRoundedRect(s_rect, radius + i * 0.5, radius + i * 0.5)
+
+            path = QPainterPath()
+            path.addRoundedRect(card_rect, radius, radius)
             painter.setPen(QPen(QColor(tokens.menu_border), 1))
-            painter.setBrush(QColor(tokens.menu_bg))
+            painter.setBrush(QColor(tokens.surface_float))
             painter.drawPath(path)
         finally:
             painter.end()
 
     def sizeHint(self) -> QSize:
         base = super().sizeHint()
-        return QSize(max(270, base.width()), max(115, base.height()))
+        p2 = self.SHADOW_PADDING * 2
+        return QSize(max(270 + p2, base.width()), max(115 + p2, base.height()))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
@@ -582,6 +603,18 @@ class EmptyStateOverlay(QFrame):
         self.reset_all_btn.clicked.connect(self._reset_all)
         self.main_layout.addWidget(self.reset_all_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
+        self._shadow_effect = QGraphicsDropShadowEffect(self)
+        self._shadow_effect.setBlurRadius(24)
+        self._shadow_effect.setOffset(0, 4)
+        self._update_shadow()
+        self.setGraphicsEffect(self._shadow_effect)
+
+    def _update_shadow(self) -> None:
+        if hasattr(self, "_shadow_effect"):
+            tokens = get_current_tokens()
+            alpha = 80 if tokens.is_dark else 35
+            self._shadow_effect.setColor(QColor(0, 0, 0, alpha))
+
     def eventFilter(self, watched: Optional[QWidget], event: Optional[QEvent]) -> bool:
         if watched == self._viewport and event is not None:
             if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
@@ -709,6 +742,7 @@ class EmptyStateOverlay(QFrame):
 
     def update_theme(self) -> None:
         """Обновляет тему иконок и геометрию при смене оформления приложения."""
+        self._update_shadow()
         if not self.isVisible():
             return
         if self._last_filters is not None:
@@ -808,57 +842,28 @@ class ChaptersWidget(QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(6)
 
-        self.filter_widget = TranslationFilterWidget()
-        main_layout.addWidget(self.filter_widget)
-
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        chapters_widget = QWidget()
-        chapters_layout = QVBoxLayout(chapters_widget)
-        chapters_layout.setContentsMargins(0, 0, 3, 0)
-        chapters_layout.setSpacing(4)
+        chapters_container = QWidget()
+        chapters_container_layout = QVBoxLayout(chapters_container)
+        chapters_container_layout.setContentsMargins(0, 0, 5, 0)
+        chapters_container_layout.setSpacing(4)
 
-        header_layout = QHBoxLayout()
+        self.title_label = QLabel("Главы")
+        self.title_label.setObjectName("chaptersTitleLabel")
+        font = self.title_label.font()
+        font.setBold(True)
+        self.title_label.setFont(font)
+        chapters_container_layout.addWidget(self.title_label)
 
-        try:
-            stats_muted_color = get_current_tokens().text_muted
-        except Exception:
-            stats_muted_color = "#888888"
+        self.chapters_card = QFrame()
+        self.chapters_card.setObjectName("chaptersCard")
+        chapters_card_layout = QVBoxLayout(self.chapters_card)
+        chapters_card_layout.setContentsMargins(8, 8, 8, 8)
+        chapters_card_layout.setSpacing(6)
 
-        self.chapters_label = QLabel(
-            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:{stats_muted_color};">Глав: 0 · Переводов: 0 · Отмечено: 0</span>'
-        )
-        font = self.chapters_label.font()
-        font.setBold(False)
-        self.chapters_label.setFont(font)
-        header_layout.addWidget(self.chapters_label)
-        header_layout.addStretch()
-
-        self.select_all_button = create_icon_button(
-            get_svg_icon(SVG_SELECT_ALL),
-            "Отметить все главы",
-            size=16,
-            object_name="selectAllButton",
-        )
-        header_layout.addWidget(self.select_all_button)
-
-        self.select_default_button = create_icon_button(
-            get_svg_icon(SVG_SELECT_DEFAULT),
-            "Отметить главы по умолчанию",
-            size=16,
-            object_name="selectDefaultButton",
-        )
-        header_layout.addWidget(self.select_default_button)
-
-        self.deselect_all_button = create_icon_button(
-            get_svg_icon(SVG_DESELECT_ALL),
-            "Снять отметку со всех глав",
-            size=16,
-            object_name="deselectAllButton",
-        )
-        header_layout.addWidget(self.deselect_all_button)
-
-        chapters_layout.addLayout(header_layout)
+        self.filter_widget = TranslationFilterWidget()
+        chapters_card_layout.addWidget(self.filter_widget)
 
         self.search_input = ChapterSearchLineEdit()
         self.search_input.setObjectName("chapterSearchInput")
@@ -876,26 +881,76 @@ class ChaptersWidget(QWidget):
         search_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         search_shortcut.activated.connect(self._focus_search_input)
 
-        chapters_layout.addWidget(self.search_input)
+        chapters_card_layout.addWidget(self.search_input)
+
+        stats_row = QHBoxLayout()
+        stats_row.setContentsMargins(0, 0, 0, 0)
+        stats_row.setSpacing(6)
+
+        try:
+            stats_muted_color = get_current_tokens().text_muted
+        except Exception:
+            stats_muted_color = "#888888"
+
+        self.chapters_label = QLabel(
+            f'<span style="font-weight:normal; color:{stats_muted_color};">Глав: 0 · Переводов: 0 · Отмечено: 0</span>'
+        )
+        self.chapters_label.setObjectName("chaptersLabel")
+        font = self.chapters_label.font()
+        font.setBold(False)
+        self.chapters_label.setFont(font)
+        stats_row.addWidget(self.chapters_label)
+        stats_row.addStretch()
+
+        self.select_all_button = create_icon_button(
+            get_svg_icon(SVG_SELECT_ALL),
+            "Отметить все главы",
+            size=16,
+            object_name="selectAllButton",
+        )
+        stats_row.addWidget(self.select_all_button)
+
+        self.select_default_button = create_icon_button(
+            get_svg_icon(SVG_SELECT_DEFAULT),
+            "Отметить главы по умолчанию",
+            size=16,
+            object_name="selectDefaultButton",
+        )
+        stats_row.addWidget(self.select_default_button)
+
+        self.deselect_all_button = create_icon_button(
+            get_svg_icon(SVG_DESELECT_ALL),
+            "Снять отметку со всех глав",
+            size=16,
+            object_name="deselectAllButton",
+        )
+        stats_row.addWidget(self.deselect_all_button)
+
+        chapters_card_layout.addLayout(stats_row)
+
+        self.chapters_separator = create_horizontal_separator("chaptersSeparator")
+        chapters_card_layout.addWidget(self.chapters_separator)
 
         self.chapters_tree = ChapterTree(self.cache)
-        chapters_layout.addWidget(self.chapters_tree)
+        chapters_card_layout.addWidget(self.chapters_tree, 1)
 
         self.empty_state_overlay = EmptyStateOverlay(self.chapters_tree.viewport(), self)
 
+        chapters_container_layout.addWidget(self.chapters_card, 1)
+
         settings_container = QWidget()
         settings_layout = QVBoxLayout(settings_container)
-        settings_layout.setContentsMargins(3, 0, 0, 0)
+        settings_layout.setContentsMargins(5, 0, 0, 0)
 
         self.settings_widget = SettingsWidget(self.cache)
         self.chapters_tree.set_settings_widget(self.settings_widget)
         settings_layout.addWidget(self.settings_widget)
 
-        self.splitter.addWidget(chapters_widget)
+        self.splitter.addWidget(chapters_container)
         self.splitter.addWidget(settings_container)
 
         self.splitter.setChildrenCollapsible(False)
-        chapters_widget.setMinimumWidth(380)
+        chapters_container.setMinimumWidth(380)
         settings_container.setMinimumWidth(260)
 
         self.splitter.setSizes([625, 260])
@@ -995,19 +1050,19 @@ class ChaptersWidget(QWidget):
         bottom_right = self.search_input.mapToGlobal(
             QPoint(self.search_input.width(), self.search_input.height() + 2)
         )
-        x = bottom_right.x() - popup_w
-        y = bottom_right.y()
+        x = bottom_right.x() - popup_w + self.range_popup.SHADOW_PADDING
+        y = bottom_right.y() - self.range_popup.SHADOW_PADDING
 
         screen = self.search_input.screen() or self.screen()
         if screen:
             screen_geom = screen.availableGeometry()
-            if x + popup_w > screen_geom.right():
-                x = screen_geom.right() - popup_w - 5
-            if x < screen_geom.left():
-                x = screen_geom.left() + 5
-            if y + popup_h > screen_geom.bottom():
+            if x + popup_w - self.range_popup.SHADOW_PADDING > screen_geom.right():
+                x = screen_geom.right() - popup_w + self.range_popup.SHADOW_PADDING - 5
+            if x + self.range_popup.SHADOW_PADDING < screen_geom.left():
+                x = screen_geom.left() - self.range_popup.SHADOW_PADDING + 5
+            if y + popup_h - self.range_popup.SHADOW_PADDING > screen_geom.bottom():
                 top_right = self.search_input.mapToGlobal(QPoint(self.search_input.width(), 0))
-                y = max(screen_geom.top() + 5, top_right.y() - popup_h - 4)
+                y = max(screen_geom.top() + 5, top_right.y() - popup_h + self.range_popup.SHADOW_PADDING - 4)
 
         self.range_popup.move(x, y)
         self.range_popup.show()
@@ -1428,7 +1483,7 @@ class ChaptersWidget(QWidget):
             stats_muted_color = "#888888"
 
         self.chapters_label.setText(
-            f'<b>Главы</b>&nbsp;&nbsp;<span style="font-weight:normal; color:{stats_muted_color};">Глав: {total_chapters} · Переводов: {total_translations} · Отмечено: {selected_translations}</span>'
+            f'<span style="font-weight:normal; color:{stats_muted_color};">Глав: {total_chapters} · Переводов: {total_translations} · Отмечено: {selected_translations}</span>'
         )
 
         is_visible = total_translations > 0

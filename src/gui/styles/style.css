@@ -1,9 +1,10 @@
 /* =========================================================================
    Справочная таблица дизайн-токенов оформления (Theme Tokens Template):
-   SURFACE_0           - Корневой холст MainWindow, статус-бар
-   SURFACE_1           - Панели первого уровня: mainToolBar, novelInfoBar, translationFilterBar, chapterTree, downloadPanel
-   SURFACE_2           - Приподнятые карточки настроек settingsCard, активные блоки
-   SURFACE_INSET       - Углубленные поля ввода QLineEdit
+   SURFACE_CANVAS      - Корневой холст MainWindow, статус-бар, скроллбары
+   SURFACE_CONTENT     - Листы первого уровня: mainToolBar, novelInfoBar, translationFilterBar, chapterTree, downloadPanel, карточки
+   SURFACE_CONTROL     - Вторичные кнопки (QPushButton, QToolButton) и чипы
+   SURFACE_INSET       - Углубленные поля ввода QLineEdit, QComboBox, чекбоксы
+   SURFACE_FLOAT       - Всплывающие слои: меню, дропдауны, попапы, оверлеи
    SURFACE_ALT         - Чередующаяся строка дерева глав
    SURFACE_HOVER       - Фон элементов при наведении
    SURFACE_PRESSED     - Фон элементов при нажатии
@@ -21,10 +22,6 @@
    ACCENT              - Акцентный цвет действий и фокуса
    ACCENT_HOVER        - Акцентный цвет при наведении
    ACCENT_PRESSED      - Акцентный цвет при нажатии
-   BTN_PRIMARY_BG      - Фон основной кнопки действий
-   BTN_PRIMARY_HOVER   - Фон основной кнопки при наведении
-   BTN_PRIMARY_PRESSED - Фон основной кнопки при нажатии
-   FOCUS_OUTLINE       - Контур клавиатурного фокуса
    SELECTION           - Фон выделения
    SELECTION_TEXT      - Текст выделения
    SUCCESS             - Зеленый цвет успеха
@@ -53,17 +50,17 @@ QWidget {
 
 QMainWindow,
 QMainWindow > QWidget#centralWidget {
-    background-color: {{SURFACE_0}};
+    background-color: {{SURFACE_CANVAS}};
 }
 
 QDialog {
-    background-color: {{SURFACE_1}};
+    background-color: {{SURFACE_CONTENT}};
     color: {{TEXT_PRIMARY}};
 }
 
 /* Базовые кнопки */
 QPushButton {
-    background-color: {{SURFACE_2}};
+    background-color: {{SURFACE_CONTROL}};
     border: 1px solid {{BORDER_CONTROL}};
     border-radius: 4px;
     padding: 5px 10px;
@@ -143,7 +140,7 @@ QComboBox::drop-down {
 }
 
 QComboBox QAbstractItemView {
-    background-color: {{MENU_BG}};
+    background-color: {{SURFACE_FLOAT}};
     border: 1px solid {{MENU_BORDER}};
     selection-background-color: {{SELECTION}};
     selection-color: {{SELECTION_TEXT}};
@@ -237,7 +234,7 @@ QCheckBox::indicator:checked:disabled {
 /* Полосы прокрутки и области скролла */
 QScrollBar:vertical {
     border: none;
-    background-color: {{SURFACE_0}};
+    background-color: {{SURFACE_CANVAS}};
     width: 10px;
     margin: 0;
 }
@@ -260,7 +257,7 @@ QScrollBar::sub-line:vertical {
 
 QScrollBar:horizontal {
     border: none;
-    background-color: {{SURFACE_0}};
+    background-color: {{SURFACE_CANVAS}};
     height: 10px;
     margin: 0;
 }
@@ -293,7 +290,7 @@ QAbstractScrollArea::corner {
 
 /* Контекстные меню */
 QMenu {
-    background-color: {{MENU_BG}};
+    background-color: {{SURFACE_FLOAT}};
     border: 1px solid {{MENU_BORDER}};
     padding: 2px;
 }
@@ -327,7 +324,7 @@ QToolTip {
 
 /* Строка состояния */
 QStatusBar {
-    background-color: {{SURFACE_0}};
+    background-color: {{SURFACE_CANVAS}};
     border-top: 1px solid {{BORDER_SUBTLE}};
     color: {{TEXT_SECONDARY}};
 }
@@ -339,7 +336,7 @@ QSplitter::handle {
 }
 
 QSplitter::handle:horizontal {
-    width: 4px;
+    width: 6px;
 }
 
 QSplitter::handle:vertical {
@@ -371,7 +368,7 @@ QProgressBar::chunk {
 
 /* Главная панель инструментов */
 QToolBar#mainToolBar {
-    background-color: {{SURFACE_1}};
+    background-color: {{SURFACE_CONTENT}};
     border: none;
     border-bottom: 1px solid {{BORDER_SUBTLE}};
     padding: 0px;
@@ -404,7 +401,7 @@ QToolButton#loadButton:pressed {
 
 /* Кнопка быстрого переключения темы в панели инструментов */
 QPushButton#themeButton {
-    background-color: {{SURFACE_2}};
+    background-color: {{SURFACE_CONTROL}};
     border: 1px solid {{BORDER_CONTROL}};
     border-radius: 4px;
     padding: 0px;
@@ -421,15 +418,15 @@ QPushButton#themeButton:pressed {
 }
 
 QPushButton#themeButton:focus {
-    border-color: {{FOCUS_OUTLINE}};
+    border-color: {{ACCENT}};
 }
 
 /* Кнопки диалогов и авторизации со специальными ролями */
 QPushButton#primaryDialogBtn,
 QPushButton#authLoginBtn {
-    background-color: {{BTN_PRIMARY_BG}};
+    background-color: {{ACCENT}};
     color: {{TEXT_INVERSE}};
-    border: 1px solid {{BTN_PRIMARY_BG}};
+    border: 1px solid {{ACCENT}};
     border-radius: 4px;
     padding: 5px 15px;
     font-weight: 500;
@@ -437,14 +434,14 @@ QPushButton#authLoginBtn {
 
 QPushButton#primaryDialogBtn:hover,
 QPushButton#authLoginBtn:hover {
-    background-color: {{BTN_PRIMARY_HOVER}};
-    border-color: {{BTN_PRIMARY_HOVER}};
+    background-color: {{ACCENT_HOVER}};
+    border-color: {{ACCENT_HOVER}};
 }
 
 QPushButton#primaryDialogBtn:pressed,
 QPushButton#authLoginBtn:pressed {
-    background-color: {{BTN_PRIMARY_PRESSED}};
-    border-color: {{BTN_PRIMARY_PRESSED}};
+    background-color: {{ACCENT_PRESSED}};
+    border-color: {{ACCENT_PRESSED}};
 }
 
 QPushButton#authTokenBtn {
@@ -488,7 +485,7 @@ QPushButton#authLogoutBtn:pressed {
 /* Меню профиля авторизации */
 QMenu#authMenu {
     border: 1px solid {{MENU_BORDER}};
-    background-color: {{MENU_BG}};
+    background-color: {{SURFACE_FLOAT}};
     padding: 5px;
 }
 
@@ -510,10 +507,60 @@ QLabel#authUsernameLabel {
 /* Тонкий горизонтальный разделитель меню */
 QFrame#menuSeparator {
     border: none;
-    border-top: 1px solid {{BORDER_CONTROL}};
-    background: transparent;
+    background-color: {{BORDER_CONTROL}};
     max-height: 1px;
-    margin: 2px 4px;
+    height: 1px;
+    margin: 0px 4px;
+}
+
+/* =========================================================================
+   Верхняя панель инструментов и элементы шапки (Header & Main Toolbar)
+   ========================================================================= */
+
+QToolBar#mainToolBar {
+    background-color: {{HEADER_BG}};
+    border: none;
+    padding: 0px;
+    margin: 0px;
+}
+
+QWidget#addressWidget {
+    background: transparent;
+    background-color: transparent;
+}
+
+/* Кнопки верхней панели (Тема, Вход/Аватар, О программе) */
+QPushButton#themeButton,
+QPushButton#authButton,
+QPushButton#aboutButton {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 0px;
+    margin: 0px;
+    color: {{TEXT_PRIMARY}};
+}
+
+QPushButton#themeButton:hover,
+QPushButton#authButton:hover,
+QPushButton#aboutButton:hover,
+QPushButton#themeButton:pressed,
+QPushButton#authButton:pressed,
+QPushButton#aboutButton:pressed {
+    background-color: {{HEADER_BTN_HOVER}};
+    border: none;
+}
+
+QToolButton#loadButton {
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 0px;
+}
+
+QToolButton#loadButton:hover {
+    background-color: {{SURFACE_HOVER}};
 }
 
 /* =========================================================================
@@ -521,9 +568,12 @@ QFrame#menuSeparator {
    ========================================================================= */
 
 QFrame#novelInfoBar {
-    background-color: {{SURFACE_1}};
-    border: 1px solid {{BORDER_SUBTLE}};
-    border-radius: 6px;
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+    margin: 0px;
 }
 
 QFrame#novelInfoBar QLabel {
@@ -532,6 +582,10 @@ QFrame#novelInfoBar QLabel {
 
 #novelTitleLabel {
     color: {{TEXT_PRIMARY}};
+}
+
+#novelSubtitleLabel {
+    color: {{TEXT_SECONDARY}};
 }
 
 #novelTitleLabel[state="error"] {
@@ -552,9 +606,10 @@ QFrame#novelInfoBar QLabel {
    ========================================================================= */
 
 QFrame#translationFilterBar {
-    background-color: {{SURFACE_1}};
-    border: 1px solid {{BORDER_SUBTLE}};
-    border-radius: 6px;
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
 }
 
 QScrollArea#translationFilterScroll {
@@ -568,24 +623,21 @@ QScrollArea#translationFilterScroll > QWidget > QWidget {
     background: transparent;
 }
 
-/* Кнопки навигации влево/вправо при переполнении */
+/* Кнопки навигации влево/вправо при переполнении (дымка поверх чипов) */
 QToolButton#filterNavBtn {
-    background-color: {{SURFACE_2}};
-    border: 1px solid {{BORDER_CARD}};
-    border-radius: 3px;
-    color: {{TEXT_SECONDARY}};
-    font-size: 10px;
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
     padding: 0px;
+    margin: 0px;
 }
 
-QToolButton#filterNavBtn:hover {
-    background-color: {{SURFACE_HOVER}};
-    color: {{TEXT_PRIMARY}};
-    border-color: {{BORDER_HOVER}};
-}
-
+QToolButton#filterNavBtn:hover,
 QToolButton#filterNavBtn:pressed {
-    background-color: {{SURFACE_PRESSED}};
+    background: transparent;
+    background-color: transparent;
+    border: none;
 }
 
 QToolButton#filterNavBtn:disabled {
@@ -596,8 +648,8 @@ QToolButton#filterNavBtn:disabled {
 
 /* Виджет чипа ветки */
 QToolButton#branchChip {
-    border: 1px solid {{CHIP_BORDER}};
-    border-radius: 4px;
+    border: none;
+    border-radius: 6px;
     padding: 0px;
     margin: 0px;
     background: transparent;
@@ -609,47 +661,41 @@ QToolButton#branchChip::menu-indicator {
 }
 
 QToolButton#branchChip[active="true"] {
-    border-color: {{CHIP_BORDER}};
-    background-color: {{CHIP_BG}};
+    background-color: {{BRANCH_CHIP_ACTIVE_BG}};
 }
 
 QToolButton#branchChip[active="true"]:hover,
 QToolButton#branchChip[active="true"][menu_open="true"] {
-    border-color: {{BORDER_HOVER}};
-    background-color: {{CHIP_HOVER_BG}};
+    background-color: {{BRANCH_CHIP_ACTIVE_BG}};
 }
 
 QToolButton#branchChip[active="false"] {
-    border-color: {{BORDER_DISABLED}};
-    background-color: transparent;
+    background-color: {{BRANCH_CHIP_INACTIVE_BG}};
 }
 
 QToolButton#branchChip[active="false"]:hover,
 QToolButton#branchChip[active="false"][menu_open="true"] {
-    border-color: {{BORDER_HOVER}};
-    background-color: {{SURFACE_HOVER}};
+    background-color: {{BRANCH_CHIP_INACTIVE_BG}};
 }
 
 QToolButton#branchChip[empty="true"],
 QToolButton#branchChip[active="true"][empty="true"] {
-    border-color: {{BORDER_DISABLED}};
-    background-color: transparent;
+    background-color: {{BRANCH_CHIP_INACTIVE_BG}};
 }
 
 QToolButton#branchChip[empty="true"]:hover,
 QToolButton#branchChip[empty="true"][menu_open="true"],
 QToolButton#branchChip[active="true"][empty="true"]:hover,
 QToolButton#branchChip[active="true"][empty="true"][menu_open="true"] {
-    border-color: {{BORDER_HOVER}};
-    background-color: {{SURFACE_HOVER}};
+    background-color: {{BRANCH_CHIP_INACTIVE_BG}};
 }
 
 QToolButton#branchChip[dragging="true"],
 QToolButton#branchChip[dragging="true"]:hover,
 QToolButton#branchChip[active="true"][dragging="true"]:hover,
 QToolButton#branchChip[active="false"][dragging="true"]:hover {
-    border: 1px solid {{FOCUS_OUTLINE}};
-    background-color: {{CHIP_ACTIVE_BG}};
+    border: 1px solid {{ACCENT}};
+    background-color: {{BRANCH_CHIP_ACTIVE_BG}};
 }
 
 QToolButton#branchChip[dragging="true"] QLabel#branchChipTitle {
@@ -657,7 +703,6 @@ QToolButton#branchChip[dragging="true"] QLabel#branchChipTitle {
 }
 
 QToolButton#branchChip[dragging="true"] QToolButton#branchChipMenuBtn {
-    border-left-color: {{CHIP_ACTIVE_BORDER}};
     color: {{ACCENT}};
 }
 
@@ -668,7 +713,7 @@ QToolButton#branchChip[active="false"][kbd_focus="true"]:hover,
 QToolButton#branchChip[kbd_focus="true"][menu_open="true"],
 QToolButton#branchChip[active="true"][kbd_focus="true"][menu_open="true"],
 QToolButton#branchChip[active="false"][kbd_focus="true"][menu_open="true"] {
-    border-color: {{FOCUS_OUTLINE}};
+    border: 1px solid {{ACCENT}};
     outline: none;
 }
 
@@ -702,68 +747,9 @@ QToolButton#branchChipMenuBtn {
     background: transparent;
     background-color: transparent;
     border: none;
-    border-left: 1px solid {{CHIP_BORDER}};
-    border-top-right-radius: 3px;
-    border-bottom-right-radius: 3px;
-    border-top-left-radius: 0px;
-    border-bottom-left-radius: 0px;
+    border-radius: 4px;
     margin: 0px;
-    padding: 0px 2px;
-    color: {{TEXT_SECONDARY}};
-    font-size: 11px;
-}
-
-QToolButton#branchChip[empty="true"] QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[active="true"][empty="true"] QToolButton#branchChipMenuBtn {
-    border-left: 1px solid {{BORDER_DISABLED}};
-    color: {{TEXT_SECONDARY}};
-}
-
-QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn {
-    background: transparent;
-    background-color: transparent;
-    border: none;
-    border-left: 1px solid {{BORDER_DISABLED}};
-    border-top-right-radius: 3px;
-    border-bottom-right-radius: 3px;
-    border-top-left-radius: 0px;
-    border-bottom-left-radius: 0px;
-    color: {{TEXT_DISABLED}};
-}
-
-/* Подсветка разделителя при наведении на чип или открытом меню */
-QToolButton#branchChip:hover QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[empty="true"]:hover QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[empty="true"][menu_open="true"] QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[active="true"][empty="true"]:hover QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[active="true"][empty="true"][menu_open="true"] QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[active="false"]:hover QToolButton#branchChipMenuBtn,
-QToolButton#branchChip[active="false"][menu_open="true"] QToolButton#branchChipMenuBtn {
-    border-left-color: {{BORDER_HOVER}};
-}
-
-/* Подсветка кнопки меню при прямом наведении на нее */
-QToolButton#branchChipMenuBtn:hover,
-QToolButton#branchChipMenuBtn[btn_hovered="true"],
-QToolButton#branchChip[menu_open="true"] QToolButton#branchChipMenuBtn {
-    background-color: {{CHIP_HOVER_BG}};
-    color: {{TEXT_PRIMARY}};
-}
-
-QToolButton#branchChip[empty="true"] QToolButton#branchChipMenuBtn:hover,
-QToolButton#branchChip[empty="true"] QToolButton#branchChipMenuBtn[btn_hovered="true"],
-QToolButton#branchChip[active="true"][empty="true"] QToolButton#branchChipMenuBtn:hover,
-QToolButton#branchChip[active="true"][empty="true"] QToolButton#branchChipMenuBtn[btn_hovered="true"] {
-    background-color: {{SURFACE_HOVER}};
-    border-left-color: {{BORDER_HOVER}};
-    color: {{TEXT_PRIMARY}};
-}
-
-QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn:hover,
-QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn[btn_hovered="true"] {
-    background-color: {{SURFACE_HOVER}};
-    border-left-color: {{BORDER_HOVER}};
+    padding: 0px;
     color: {{TEXT_SECONDARY}};
 }
 
@@ -772,16 +758,45 @@ QToolButton#branchChipMenuBtn::menu-indicator {
     width: 0px;
 }
 
+/* Подсветка кнопки меню при прямом наведении на нее */
+QToolButton#branchChip[active="true"] QToolButton#branchChipMenuBtn:hover,
+QToolButton#branchChip[active="true"] QToolButton#branchChipMenuBtn[btn_hovered="true"],
+QToolButton#branchChip[active="true"][menu_open="true"] QToolButton#branchChipMenuBtn {
+    background-color: {{CHIP_BTN_ACTIVE_HOVER}};
+    color: {{TEXT_PRIMARY}};
+}
+
+QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn:hover,
+QToolButton#branchChip[active="false"] QToolButton#branchChipMenuBtn[btn_hovered="true"],
+QToolButton#branchChip[active="false"][menu_open="true"] QToolButton#branchChipMenuBtn {
+    background-color: {{CHIP_BTN_INACTIVE_HOVER}};
+    color: {{TEXT_SECONDARY}};
+}
+
+QToolButton#branchChip[empty="true"] QToolButton#branchChipMenuBtn:hover,
+QToolButton#branchChip[empty="true"] QToolButton#branchChipMenuBtn[btn_hovered="true"] {
+    background-color: {{CHIP_BTN_INACTIVE_HOVER}};
+    color: {{TEXT_SECONDARY}};
+}
+
 /* Всплывающее окно переводчиков */
 QFrame#branchTeamsMenu {
     background: transparent;
     border: none;
 }
 
-QFrame#branchTeamsMenu QWidget,
+QFrame#branchTeamsMenu QWidget#menuHeaderWidget,
 QFrame#branchTeamsMenu QLabel {
     background: transparent;
     background-color: transparent;
+}
+
+QFrame#branchTeamsMenu QFrame#menuSeparator {
+    border: none;
+    background-color: {{BORDER_CONTROL}};
+    max-height: 1px;
+    height: 1px;
+    margin: 0px 4px;
 }
 
 QToolButton#teamMenuItem {
@@ -805,7 +820,7 @@ QToolButton#teamMenuItem QLabel {
 
 /* Быстрые кнопки Все / Снять в меню */
 QPushButton#menuQuickBtn {
-    background-color: {{SURFACE_2}};
+    background-color: {{SURFACE_CONTROL}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 3px;
     padding: 1px 7px;
@@ -820,7 +835,7 @@ QPushButton#menuQuickBtn[btn_hovered="true"] {
 }
 
 QPushButton#menuQuickBtn[kbd_focus="true"] {
-    border-color: {{FOCUS_OUTLINE}};
+    border-color: {{ACCENT}};
     outline: none;
 }
 
@@ -858,6 +873,37 @@ QToolButton#filterResetOrderBtn:disabled {
 
 ChaptersWidget {
     background: transparent;
+}
+
+/* Заголовки колонок глав и настроек */
+QLabel#chaptersTitleLabel,
+QLabel#settingsTitleLabel {
+    color: {{TEXT_PRIMARY}};
+    font-weight: bold;
+    background: transparent;
+}
+
+/* Единая карточка-подложка для фильтров, поиска и дерева глав */
+QFrame#chaptersCard {
+    background-color: {{SURFACE_CONTENT}};
+    border: none;
+    border-radius: 8px;
+}
+
+/* Тонкий горизонтальный разделитель между фильтрами/поиском и деревом глав, а также секциями настроек */
+QFrame#chaptersSeparator,
+QFrame#settingsSeparator {
+    border: none;
+    background-color: {{BORDER_SUBTLE}};
+    max-height: 1px;
+    height: 1px;
+    margin: 2px 0px;
+}
+
+/* Метка статистики глав в строке поиска */
+QLabel#chaptersLabel {
+    background: transparent;
+    font-size: 11px;
 }
 
 /* Иконки-кнопки управления выбором глав */
@@ -948,7 +994,7 @@ QComboBox#rangeComboBox QAbstractItemView::item {
 }
 
 QPushButton#rangeResetBtn {
-    background-color: {{SURFACE_2}};
+    background-color: {{SURFACE_CONTROL}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 3px;
     padding: 1px 7px;
@@ -970,7 +1016,7 @@ QPushButton#rangeResetBtn:disabled {
 
 /* Оверлей пустого состояния (Empty State) при активных фильтрах */
 QFrame#emptyStateOverlay {
-    background-color: {{SURFACE_2}};
+    background-color: {{SURFACE_FLOAT}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 8px;
     padding: 12px 16px;
@@ -1013,48 +1059,53 @@ QPushButton#emptyStateResetBtn:hover {
 }
 
 QPushButton#emptyStateResetAllBtn {
-    background-color: {{SELECTION}};
-    border: 1px solid {{ACCENT}};
+    background-color: {{BTN_ERROR_BG}};
     border-radius: 4px;
     padding: 3px 12px;
     font-size: 11px;
     font-weight: bold;
-    color: {{SELECTION_TEXT}};
+    color: {{ON_ERROR}};
     min-height: 22px;
     margin-top: 4px;
 }
 
 QPushButton#emptyStateResetAllBtn:hover {
-    background-color: {{ACCENT}};
-    color: {{TEXT_INVERSE}};
+    background-color: {{BTN_ERROR_HOVER}};
 }
 
 /* Дерево глав */
-QTreeView#chapterTree {
-    background-color: {{SURFACE_1}};
+QTreeView#chapterTree,
+QTreeWidget#chapterTree,
+QTreeView#chapterTree::viewport,
+QTreeWidget#chapterTree::viewport {
+    background: transparent;
+    background-color: transparent;
     alternate-background-color: {{SURFACE_ALT}};
-    border: 1px solid {{BORDER_SUBTLE}};
-    border-radius: 6px;
+    border: none;
+    border-radius: 0px 0px 8px 8px;
 }
 
-QTreeView#chapterTree::item {
+QTreeView#chapterTree::item,
+QTreeWidget#chapterTree::item {
     height: 25px;
     color: {{TEXT_PRIMARY}};
     border: none;
     padding: 0px;
 }
 
-QTreeView#chapterTree::item:selected {
+QTreeView#chapterTree::item:selected,
+QTreeWidget#chapterTree::item:selected {
     background-color: {{SELECTION}};
     color: {{SELECTION_TEXT}};
     border: none;
 }
 
-QTreeView#chapterTree QHeaderView::section {
-    background-color: {{SURFACE_2}};
+QTreeView#chapterTree QHeaderView::section,
+QTreeWidget#chapterTree QHeaderView::section {
+    background-color: {{SURFACE_CONTENT}};
     color: {{TEXT_PRIMARY}};
     padding: 4px;
-    border: 1px solid {{BORDER_SUBTLE}};
+    border: none;
 }
 
 /* Индикаторы чекбоксов дерева глав */
@@ -1092,17 +1143,11 @@ QTreeView#chapterTree::indicator:indeterminate:disabled {
    Панель настроек скачивания (SettingsWidget)
    ========================================================================= */
 
-/* Контейнер настроек */
-QFrame#contentFrame {
-    border: none;
-    background: transparent;
-}
-
-/* Карточки настроек */
+/* Единая карточка-подложка настроек */
 QFrame#settingsCard {
-    background-color: {{SURFACE_2}};
-    border: 1px solid {{BORDER_CARD}};
-    border-radius: 6px;
+    background-color: {{SURFACE_CONTENT}};
+    border: none;
+    border-radius: 8px;
 }
 
 QFrame#settingsCard QLabel {
@@ -1128,7 +1173,7 @@ QLabel#settingsSectionHeader {
 
 /* Переключатели-чипы форматов книги */
 QPushButton#formatChip {
-    background-color: {{SURFACE_2}};
+    background-color: {{SURFACE_CONTROL}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 6px;
     color: {{TEXT_SECONDARY}};
@@ -1162,7 +1207,7 @@ QPushButton#formatChip:checked:hover {
 }
 
 QPushButton#formatChip:checked:focus {
-    border-color: {{FOCUS_OUTLINE}};
+    border-color: {{ACCENT}};
 }
 
 /* Кнопка очистки кэша */
@@ -1187,9 +1232,9 @@ QPushButton#clearCacheButton:pressed {
 
 /* Нижняя панель скачивания */
 QFrame#downloadPanel {
-    background-color: {{SURFACE_1}};
-    border: 1px solid {{BORDER_SUBTLE}};
-    border-radius: 6px;
+    background-color: {{SURFACE_CONTENT}};
+    border: none;
+    border-radius: 8px;
 }
 
 QFrame#downloadPanel QLabel {
@@ -1198,22 +1243,22 @@ QFrame#downloadPanel QLabel {
 
 /* Главная кнопка скачивания */
 #downloadButton {
-    background-color: {{BTN_PRIMARY_BG}};
+    background-color: {{ACCENT}};
     color: {{TEXT_INVERSE}};
     font-weight: bold;
-    border: 1px solid {{BTN_PRIMARY_BG}};
+    border: 1px solid {{ACCENT}};
     border-radius: 5px;
     padding: 8px 16px;
 }
 
 #downloadButton:hover {
-    background-color: {{BTN_PRIMARY_HOVER}};
-    border-color: {{BTN_PRIMARY_HOVER}};
+    background-color: {{ACCENT_HOVER}};
+    border-color: {{ACCENT_HOVER}};
 }
 
 #downloadButton:pressed {
-    background-color: {{BTN_PRIMARY_PRESSED}};
-    border-color: {{BTN_PRIMARY_PRESSED}};
+    background-color: {{ACCENT_PRESSED}};
+    border-color: {{ACCENT_PRESSED}};
 }
 
 #downloadButton:disabled {
@@ -1247,17 +1292,54 @@ QLabel#downloadSummaryLabel[state="idle"] {
    ========================================================================= */
 
 QDialog#previewDialog {
-    background-color: {{SURFACE_1}};
+    background-color: {{SURFACE_CANVAS}};
 }
 
-QDialog#previewDialog QPushButton {
-    min-width: 20px;
-    padding: 4px 8px;
+QToolBar#previewToolBar {
+    background-color: {{HEADER_BG}};
+    border: none;
+    padding: 3px 8px;
+    margin: 0px;
+    spacing: 4px;
 }
 
-QDialog#previewDialog QLabel {
+QToolBar#previewToolBar::separator {
+    background-color: {{BORDER_SUBTLE}};
+    width: 1px;
+    margin: 4px 6px;
+}
+
+QToolBar#previewToolBar QLabel#previewFontSizeLabel {
     color: {{TEXT_PRIMARY}};
+    font-size: 12px;
     font-weight: bold;
+    background: transparent;
+}
+
+QToolBar#previewToolBar QPushButton {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 3px 8px;
+    min-width: 24px;
+    color: {{TEXT_PRIMARY}};
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QToolBar#previewToolBar QPushButton:hover,
+QToolBar#previewToolBar QPushButton:pressed {
+    background-color: {{HEADER_BTN_HOVER}};
+    border: none;
+}
+
+QTextBrowser#previewContentArea {
+    background-color: {{SURFACE_CANVAS}};
+    color: {{TEXT_PRIMARY}};
+    border: none;
+    selection-background-color: {{ACCENT}};
+    selection-color: {{TEXT_INVERSE}};
 }
 
 /* =========================================================================
@@ -1265,7 +1347,7 @@ QDialog#previewDialog QLabel {
    ========================================================================= */
 
 QDialog#downloadDialog {
-    background-color: {{SURFACE_0}};
+    background-color: {{SURFACE_CANVAS}};
 }
 
 QDialog#downloadDialog QWidget#dialogHeader,
@@ -1306,7 +1388,7 @@ QDialog#downloadDialog QLabel#elapsedTimeLabel {
 
 /* Карточки шагов (StepWidget) */
 QDialog#downloadDialog QFrame#downloadStep {
-    background-color: {{SURFACE_1}};
+    background-color: {{SURFACE_CONTENT}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 6px;
 }

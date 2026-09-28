@@ -347,7 +347,7 @@ class UrlLineEdit(CursorAdaptiveLineEdit):
         self.load_button.setToolTip("Загрузить")
         self.load_button.setAccessibleName("Загрузить")
         self.load_button.setVisible(False)
-        self.load_button.setCursor(Qt.CursorShape.ArrowCursor)
+        self.load_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.load_button.setFixedSize(22, 22)
 
         self.setTextMargins(self.TEXT_MARGIN_LEFT, 0, self.TEXT_MARGIN_RIGHT, 0)

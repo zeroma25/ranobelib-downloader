@@ -173,11 +173,7 @@ def clean_novel_title(raw_title: Optional[str]) -> str:
     return re.sub(r"\s*\((?:Новелла|Novel)\)\s*$", "", text, flags=re.IGNORECASE).strip()
 
 
-def format_novel_title(
-    novel_info: Mapping[str, Any],
-    *,
-    combine_rus_eng: bool = False,
-) -> str:
+def format_novel_title(novel_info: Mapping[str, Any]) -> str:
     """Форматирование названия новеллы для отображения."""
     if not isinstance(novel_info, (dict, Mapping)):
         return "Без названия"
@@ -185,20 +181,34 @@ def format_novel_title(
     rus = clean_novel_title(novel_info.get("rus_name"))
     eng = clean_novel_title(novel_info.get("eng_name"))
 
-    if combine_rus_eng and rus and eng and rus.lower() != eng.lower():
-        return f"{rus} / {eng}"
-
     return rus or eng or clean_novel_title(novel_info.get("name")) or "Без названия"
+
+
+def get_novel_title_parts(
+    novel_info: Optional[Mapping[str, Any]],
+) -> Tuple[str, Optional[str]]:
+    """Возвращает основное (русское) и вторичное (английское) название новеллы."""
+    if not isinstance(novel_info, (dict, Mapping)):
+        return ("Без названия", None)
+
+    rus = clean_novel_title(novel_info.get("rus_name"))
+    eng = clean_novel_title(novel_info.get("eng_name"))
+    name = clean_novel_title(novel_info.get("name"))
+
+    if rus and eng and rus.lower() != eng.lower():
+        return (rus, eng)
+
+    main = rus or eng or name or "Без названия"
+    return (main, None)
 
 
 def get_novel_display_name(
     novel_info: Optional[Mapping[str, Any]] = None,
     *,
     fallback_id: Optional[Any] = None,
-    combine_rus_eng: bool = False,
 ) -> str:
     """Получение отображаемого названия новеллы с автоматическим fallback на ID."""
-    title = format_novel_title(novel_info, combine_rus_eng=combine_rus_eng) if novel_info else ""
+    title = format_novel_title(novel_info) if novel_info else ""
     if not title or title == "Без названия":
         nid = ""
         if fallback_id is not None and str(fallback_id).strip():

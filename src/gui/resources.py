@@ -212,6 +212,20 @@ SVG_CHEVRON_DOWN = (
     '</svg>'
 )
 
+SVG_CHEVRON_LEFT = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" '
+    'd="m15 18-6-6 6-6"/>'
+    '</svg>'
+)
+
+SVG_CHEVRON_RIGHT = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" '
+    'd="m9 6 6 6-6 6"/>'
+    '</svg>'
+)
+
 SVG_THEME_SYSTEM = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">'
@@ -247,6 +261,8 @@ THEME_DEPENDENT_SVGS = {
     SVG_RANGE_FILTER,
     SVG_RANGE_FILTER_ACTIVE,
     SVG_CHEVRON_DOWN,
+    SVG_CHEVRON_LEFT,
+    SVG_CHEVRON_RIGHT,
     SVG_URL_LOAD,
     SVG_URL_CANCEL,
     SVG_URL_SPINNER,
@@ -302,7 +318,15 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
     elif svg_str == SVG_CACHE_SAVED:
         themed = themed.replace('fill="#e0e0e0"', f'fill="{tokens.text_secondary}"')
-    elif svg_str in (SVG_SEARCH, SVG_URL_GLOBE, SVG_RANGE_FILTER, SVG_CHEVRON_DOWN, SVG_TAG):
+    elif svg_str in (
+        SVG_SEARCH,
+        SVG_URL_GLOBE,
+        SVG_RANGE_FILTER,
+        SVG_CHEVRON_DOWN,
+        SVG_CHEVRON_LEFT,
+        SVG_CHEVRON_RIGHT,
+        SVG_TAG,
+    ):
         themed = themed.replace('stroke="#888888"', f'stroke="{tokens.text_secondary}"')
         themed = themed.replace('fill="#888888"', f'fill="{tokens.text_secondary}"')
     elif svg_str == SVG_RANGE_FILTER_ACTIVE:

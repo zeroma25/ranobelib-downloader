@@ -2,6 +2,7 @@
 Диалог для предпросмотра содержимого главы
 """
 
+import html as html_lib
 import os
 import re
 import threading
@@ -9,8 +10,17 @@ from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 import uuid
 
 from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
-from PyQt6.QtGui import QTextCursor
-from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QTextBrowser, QToolBar, QVBoxLayout
+from PyQt6.QtGui import QColor, QTextCursor
+from PyQt6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QLabel,
+    QPushButton,
+    QTextBrowser,
+    QToolBar,
+    QVBoxLayout,
+)
 
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..branches import find_branch, format_team_names
@@ -249,6 +259,7 @@ class PreviewDialog(QDialog):
 
         self._preview_state: str = "loading"  # 'loading', 'content', 'error'
         self._last_error_message: Optional[str] = None
+        self._chapter_name: Optional[str] = self.chapter_info.get("name")
 
         self._setup_ui()
         try:
@@ -273,13 +284,23 @@ class PreviewDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setObjectName("previewDialog")
 
-        self._update_window_title(self.chapter_info.get("name"))
         self.resize(800, 600)
 
         main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
 
         toolbar = QToolBar()
+        toolbar.setObjectName("previewToolBar")
         toolbar.setMovable(False)
+        toolbar.setFloatable(False)
+        toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+
+        self._toolbar_shadow = QGraphicsDropShadowEffect(toolbar)
+        self._toolbar_shadow.setBlurRadius(8)
+        self._toolbar_shadow.setOffset(0, 2)
+        self._toolbar_shadow.setColor(QColor(0, 0, 0, 40))
+        toolbar.setGraphicsEffect(self._toolbar_shadow)
 
         decrease_font_btn = QPushButton("А⁻")
         decrease_font_btn.setToolTip("Уменьшить шрифт")
@@ -287,6 +308,7 @@ class PreviewDialog(QDialog):
         toolbar.addWidget(decrease_font_btn)
 
         self.font_size_label = QLabel(f"{self.font_size}px")
+        self.font_size_label.setObjectName("previewFontSizeLabel")
         self.font_size_label.setMinimumWidth(40)
         self.font_size_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         toolbar.addWidget(self.font_size_label)
@@ -309,9 +331,13 @@ class PreviewDialog(QDialog):
         self.content_area.setReadOnly(True)
         self.content_area.setOpenExternalLinks(False)
         self.content_area.document().setDocumentMargin(15)
+        self.content_area.setFrameShape(QFrame.Shape.NoFrame)
         self.content_area.setObjectName("previewContentArea")
         main_layout.addWidget(self.content_area)
 
+        toolbar.raise_()
+
+        self._update_window_title(self.chapter_info.get("name"))
         self._apply_font_size()
 
     def _setup_content_styles(self):
@@ -334,6 +360,14 @@ class PreviewDialog(QDialog):
             line-height: 1.3;
             color: {text_color};
             background-color: transparent;
+        }}
+
+        .chapter-heading {{
+            text-align: center;
+            font-weight: bold;
+            margin: 0.5em 0 1.5em 0;
+            text-indent: 0;
+            color: {text_color};
         }}
 
         p {{
@@ -459,7 +493,7 @@ class PreviewDialog(QDialog):
         self.content_loader.content_loaded.connect(self._on_content_loaded)
         self.content_loader.error_occurred.connect(self._on_content_error)
         self.content_loader.chapter_cached.connect(self.chapter_cached.emit)
-        self.content_loader.title_loaded.connect(self._update_window_title)
+        self.content_loader.title_loaded.connect(self._on_title_loaded)
         self.content_loader.start()
 
     def _on_content_loaded(self, content: str, temp_files: list):
@@ -474,11 +508,42 @@ class PreviewDialog(QDialog):
         except Exception as e:
             self._on_content_error(f"Ошибка обработки содержимого: {e}")
 
+    def _on_title_loaded(self, chapter_name: str) -> None:
+        """Обработка получения названия главы из загрузчика."""
+        self._chapter_name = chapter_name
+        self.chapter_info["name"] = chapter_name
+        self._update_window_title(chapter_name)
+        if self._preview_state == "content" and self.original_content:
+            self._update_content_display(reset_scroll=False)
+
+    def _format_chapter_title(self) -> str:
+        """Форматирует заголовок главы в соответствии с настройками книги (group_by_volumes)."""
+        volume = str(self.chapter_info.get("volume", "1"))
+        number = str(self.chapter_info.get("number", "1"))
+        name = getattr(self, "_chapter_name", None) or self.chapter_info.get("name")
+
+        group_by_volumes = bool(settings.get("group_by_volumes", True))
+
+        if not group_by_volumes and volume not in ("0", ""):
+            title = f"Том {volume} Глава {number}"
+        else:
+            title = f"Глава {number}"
+
+        if name:
+            title += f" - {name}"
+
+        return title
+
     def _update_window_title(self, chapter_name: str = None):
         """Обновляет заголовок окна индивидуальным названием главы"""
-        chapter_title = f"Глава {self.chapter_info.get('number', '?')}"
         if chapter_name:
-            chapter_title += f" - {chapter_name}"
+            self._chapter_name = chapter_name
+            self.chapter_info["name"] = chapter_name
+
+        chapter_title = f"Глава {self.chapter_info.get('number', '?')}"
+        name = getattr(self, "_chapter_name", None) or self.chapter_info.get("name")
+        if name:
+            chapter_title += f" - {name}"
 
         branch_info = find_branch(self.chapter_info, self.branch_id)
         team_name = format_team_names(branch_info)
@@ -498,7 +563,13 @@ class PreviewDialog(QDialog):
         anchor = prev_cursor.anchor()
         position = prev_cursor.position()
 
-        styled_content = self._setup_content_styles() + self.original_content
+        chapter_title = self._format_chapter_title()
+        title_html = (
+            f'<h3 align="center" class="chapter-heading">'
+            f'{html_lib.escape(chapter_title)}'
+            f'</h3>\n'
+        )
+        styled_content = self._setup_content_styles() + title_html + self.original_content
         self.content_area.setHtml(styled_content)
 
         if not reset_scroll:
