@@ -47,7 +47,7 @@ from ..branches import (
     parse_volume_number,
 )
 from ..cache import ChapterCache
-from ..novel_service import get_novel_display_name
+from ..novel_service import get_chapter_norm_key, get_novel_display_name
 from .branch_visual import (
     BRANCH_SHAPES,
     BranchVisualSpec,
@@ -1137,9 +1137,8 @@ class ChaptersWidget(QWidget):
         merged_chapters: List[Dict[str, Any]] = []
         chapter_by_vol_num: Dict[Tuple[str, str], Dict[str, Any]] = {}
         for raw_ch in chapters_data or []:
-            vol_str = str(raw_ch.get("volume", "0"))
-            num_str = str(raw_ch.get("number", "0"))
-            key = (vol_str, num_str)
+            key = get_chapter_norm_key(raw_ch)
+            vol_str, num_str = key
             if key not in chapter_by_vol_num:
                 ch_copy = dict(raw_ch)
                 ch_copy["branches"] = list(raw_ch.get("branches", []) or [])

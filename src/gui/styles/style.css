@@ -529,7 +529,8 @@ QWidget#addressWidget {
     background-color: transparent;
 }
 
-/* Кнопки верхней панели (Тема, Вход/Аватар, О программе) */
+/* Кнопки верхней панели (Тема, Вход/Аватар, О программе) и кнопка информации о новелле */
+QPushButton#novelInfoButton,
 QPushButton#themeButton,
 QPushButton#authButton,
 QPushButton#aboutButton {
@@ -592,13 +593,133 @@ QFrame#novelInfoBar QLabel {
     color: {{ERROR}};
 }
 
-#novelInfoIcon {
-    font-size: 14px;
-    color: {{TEXT_SECONDARY}};
+/* Кнопка информации о новелле*/
+QPushButton#novelInfoButton:hover,
+QPushButton#novelInfoButton:pressed {
+    background-color: {{SURFACE_CONTENT}};
+    border: none;
 }
 
-#novelInfoIcon:hover {
-    color: {{ACCENT}};
+/* =========================================================================
+   Всплывающая боковая панель информации о новелле (NovelInfoDrawer)
+   ========================================================================= */
+
+QWidget#novelInfoDrawerOverlay {
+    background: transparent;
+}
+
+QFrame#novelInfoDrawerPanel {
+    background-color: {{SURFACE_CONTENT}};
+    border-right: 1px solid {{BORDER_SUBTLE}};
+    border-top: none;
+    border-bottom: none;
+    border-left: none;
+}
+
+QFrame#novelInfoDrawerHeader {
+    background: transparent;
+    border-bottom: 1px solid {{BORDER_SUBTLE}};
+}
+
+#drawerTitleLabel {
+    font-size: 13px;
+    font-weight: bold;
+    color: {{TEXT_PRIMARY}};
+}
+
+QPushButton#drawerCloseButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 0px;
+    margin: 0px;
+    color: {{TEXT_PRIMARY}};
+}
+
+QPushButton#drawerCloseButton:hover,
+QPushButton#drawerCloseButton:pressed {
+    background-color: {{SURFACE_HOVER}};
+    border: none;
+}
+
+QScrollArea#drawerScrollArea {
+    background: transparent;
+    border: none;
+}
+
+QWidget#drawerContentWidget {
+    background: transparent;
+}
+
+#drawerCoverLabel {
+    padding: 2px;
+}
+
+#drawerNovelTitle {
+    font-size: 14px;
+    font-weight: 600;
+    color: {{TEXT_PRIMARY}};
+    margin: 0px;
+    padding: 0px;
+}
+
+#drawerNovelSubtitle {
+    font-size: 12px;
+    color: {{TEXT_SECONDARY}};
+    margin: 0px;
+    padding: 0px;
+}
+
+QFrame#drawerMetaCard {
+    background: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+    margin: 0px;
+}
+
+.drawerMetaItemKey,
+.drawerSectionTitle {
+    font-size: 11px;
+    font-weight: normal;
+    color: {{TEXT_SECONDARY}};
+    margin: 0px;
+    padding: 0px;
+}
+
+.drawerMetaItemValue {
+    font-size: 12px;
+    font-weight: 600;
+    color: {{TEXT_PRIMARY}};
+    margin: 0px;
+    padding: 0px;
+}
+
+.drawerChip {
+    background-color: {{DRAWER_CHIP_BG}};
+    border: 1px solid {{DRAWER_CHIP_BORDER}};
+    border-radius: 4px;
+    color: {{TEXT_PRIMARY}};
+    font-size: 12px;
+    font-weight: normal;
+    padding: 2px 2px;
+    margin: 0px;
+}
+
+.drawerChipAge {
+    background-color: {{DRAWER_AGE_CHIP_BG}};
+    border: 1px solid {{ERROR}};
+    border-radius: 4px;
+    color: {{ERROR}};
+    font-size: 12px;
+    font-weight: normal;
+    padding: 2px 2px;
+    margin: 0px;
+}
+
+#drawerSummaryText {
+    font-size: 12px;
+    color: {{TEXT_PRIMARY}};
 }
 
 /* =========================================================================

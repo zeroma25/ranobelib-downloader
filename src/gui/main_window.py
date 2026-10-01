@@ -3,13 +3,12 @@
 """
 
 import base64
-import html as html_lib
 import logging
 import threading
 from typing import Any, Dict, List, Optional
 from collections import OrderedDict
 
-from PyQt6.QtCore import QSettings, QSize, Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QEvent, QSettings, QSize, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -40,17 +39,18 @@ from ..novel_service import (
     NovelLoadError,
     NovelNotFoundError,
     NovelService,
-    extract_summary_html,
     get_novel_title_parts,
 )
 from ..settings import settings
 from .auth_manager import AuthManager
 from .chapters_widget import ChaptersWidget
 from .download_dialog import DownloadDialog
+from .novel_info_drawer import NovelInfoDrawer
 from .resources import (
     SVG_THEME_SYSTEM,
     SVG_THEME_LIGHT,
     SVG_THEME_DARK,
+    SVG_NOVEL_INFO,
     get_svg_icon,
 )
 from .theme import (
@@ -129,7 +129,8 @@ class NovelInfoWorker(QThread):
             chapters_data = list(load_result.chapters)
 
             thumb_b64 = None
-            cover_url = (novel_info.get("cover", {}) or {}).get("thumbnail")
+            cover_dict = novel_info.get("cover", {}) or {}
+            cover_url = cover_dict.get("default") or cover_dict.get("thumbnail")
             if cover_url:
                 thumb_b64 = self.thumb_cache.get(cover_url)
                 if thumb_b64 is None:
@@ -179,7 +180,9 @@ class MainWindow(QMainWindow):
         self.novel_title_label: Optional[QLabel] = None
         self.novel_subtitle_label: Optional[QLabel] = None
         self.novel_titles_layout: Optional[QVBoxLayout] = None
-        self.info_icon_label: Optional[QLabel] = None
+        self.info_button: Optional[QPushButton] = None
+        self.novel_info_drawer: Optional[NovelInfoDrawer] = None
+        self._current_thumb_b64: Optional[str] = None
         self.about_button: Optional[QPushButton] = None
         self._cover_thumb_cache: "OrderedDict[str, str]" = OrderedDict()
         self._MAX_CACHED_THUMBS = 50
@@ -214,22 +217,39 @@ class MainWindow(QMainWindow):
             button_height = self.url_input.height() if self.url_input else 30
             self.auth_manager.configure_auth_button(self.auth_button, button_height)
         self._update_theme_button_state(user_mode)
+        if self.info_button:
+            self.info_button.setIcon(get_svg_icon(SVG_NOVEL_INFO))
+        novel_info_drawer = self.__dict__.get("novel_info_drawer")
+        if novel_info_drawer:
+            novel_info_drawer.update_theme()
+
+    def _sync_layers_order(self) -> None:
+        """Синхронизирует порядок наложения слоев интерфейса."""
+        if self.centralWidget() and self.main_toolbar:
+            self.centralWidget().stackUnder(self.main_toolbar)
+            self.main_toolbar.raise_()
+        novel_info_drawer = self.__dict__.get("novel_info_drawer")
+        if novel_info_drawer and novel_info_drawer.isVisible():
+            novel_info_drawer.ensure_active()
 
     def _apply_toolbar_layout_margins(self) -> None:
         """Гарантирует нулевые отступы макета главного тулбара для точного выравнивания по сетке."""
         if self.main_toolbar and self.main_toolbar.layout():
             self.main_toolbar.layout().setContentsMargins(0, 0, 0, 0)
             self.main_toolbar.layout().setSpacing(0)
-        if self.centralWidget() and self.main_toolbar:
-            self.centralWidget().stackUnder(self.main_toolbar)
-            self.main_toolbar.raise_()
+        self._sync_layers_order()
+
+    def hideEvent(self, event: Any) -> None:
+        """Снятие глобальных фильтров дочерних оверлеев при скрытии окна."""
+        super().hideEvent(event)
+        novel_info_drawer = self.__dict__.get("novel_info_drawer")
+        if novel_info_drawer and hasattr(novel_info_drawer, "deactivate_filter"):
+            novel_info_drawer.deactivate_filter()
 
     def showEvent(self, event):
-        """Перехват события первого отображения окна для настройки кнопок."""
+        """Перехват события первого отображения окна для настройки кнопок и слоев."""
         super().showEvent(event)
-        if self.centralWidget() and self.main_toolbar:
-            self.centralWidget().stackUnder(self.main_toolbar)
-            self.main_toolbar.raise_()
+        self._sync_layers_order()
         if not self._initial_layout_done:
             self._apply_toolbar_layout_margins()
             button_height = self.url_input.height()
@@ -239,14 +259,20 @@ class MainWindow(QMainWindow):
                 self.auth_manager.configure_auth_button(self.auth_button, button_height)
             if self.about_button:
                 self.about_button.setFixedSize(button_height, button_height)
+            if self.info_button:
+                self.info_button.setFixedSize(button_height, button_height)
             self._initial_layout_done = True
 
     def resizeEvent(self, event):
-        """Гарантирует отрисовку тени тулбара поверх центрального виджета при изменении размера окна."""
+        """Гарантирует корректный порядок наложения слоев при изменении размера окна."""
         super().resizeEvent(event)
-        if self.centralWidget() and self.main_toolbar:
-            self.centralWidget().stackUnder(self.main_toolbar)
-            self.main_toolbar.raise_()
+        self._sync_layers_order()
+
+    def changeEvent(self, event):
+        """Обработка системных событий окна (например, сворачивание и восстановление)."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_layers_order()
 
     def createPopupMenu(self):
         """Отключает контекстное меню скрытия тулбаров и панелей."""
@@ -320,10 +346,17 @@ class MainWindow(QMainWindow):
         novel_info_layout.setSpacing(6)
         novel_info_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        self.info_icon_label = QLabel("🛈")
-        self.info_icon_label.setObjectName("novelInfoIcon")
-        self.info_icon_label.setVisible(False)
-        novel_info_layout.addWidget(self.info_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.info_button = QPushButton()
+        self.info_button.setObjectName("novelInfoButton")
+        self.info_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.info_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.info_button.setIcon(get_svg_icon(SVG_NOVEL_INFO))
+        self.info_button.setIconSize(QSize(18, 18))
+        self.info_button.setFixedSize(32, 32)
+        self.info_button.setToolTip("Информация о новелле")
+        self.info_button.setAccessibleName("Информация о новелле")
+        self.info_button.setVisible(False)
+        novel_info_layout.addWidget(self.info_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.novel_titles_layout = QVBoxLayout()
         self.novel_titles_layout.setContentsMargins(0, 0, 0, 0)
@@ -360,6 +393,8 @@ class MainWindow(QMainWindow):
         self.chapters_widget = ChaptersWidget(self.cache)
         main_layout.addWidget(self.chapters_widget, 1)
 
+        self.novel_info_drawer = NovelInfoDrawer(self, parser=self.parser)
+
         self._apply_toolbar_layout_margins()
 
     def _setup_connections(self):
@@ -374,7 +409,29 @@ class MainWindow(QMainWindow):
             self.auth_button.clicked.connect(self._show_auth_menu)
         if self.about_button:
             self.about_button.clicked.connect(self._show_about)
+        if self.info_button:
+            self.info_button.clicked.connect(self._toggle_novel_info_drawer)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
+
+    def _toggle_novel_info_drawer(self) -> None:
+        """Переключает отображение боковой всплывающей панели с информацией о новелле."""
+        if not self.novel_info_drawer or not self.novel_info:
+            return
+        if self.novel_info_drawer.is_open:
+            self.novel_info_drawer.close_drawer(animated=True)
+        else:
+            thumb_b64 = self._current_thumb_b64
+            if not thumb_b64 and self.novel_info:
+                cover_dict = self.novel_info.get("cover", {}) or {}
+                cover_url = cover_dict.get("default") or cover_dict.get("thumbnail")
+                if cover_url:
+                    thumb_b64 = self._cover_thumb_cache.get(cover_url)
+            self.novel_info_drawer.set_novel_data(
+                self.novel_info,
+                self.chapters_data,
+                thumb_b64,
+            )
+            self.novel_info_drawer.open_drawer(animated=True)
 
     def _cycle_theme_mode(self) -> None:
         """Циклическое переключение темы оформления: system -> light -> dark -> system."""
@@ -605,66 +662,22 @@ class MainWindow(QMainWindow):
 
         main_title, sub_title = get_novel_title_parts(self.novel_info)
 
-        details_html = ""
-
-        if self.novel_info.get("authors"):
-            author_name = html_lib.escape(self.novel_info["authors"][0].get("name", "Неизвестен"))
-            details_html += f"<p><b>Автор:</b> {author_name}</p>"
-
-        status_id = self.novel_info.get("status_id")
-        status_map = {1: "Выпускается", 2: "Завершен", 3: "Заморожен"}
-        if status_id in status_map:
-            details_html += f"<p><b>Статус:</b> {status_map[status_id]}</p>"
-
-        novel_genres_list = self.novel_info.get("genres")
-        if novel_genres_list:
-            genre_names = sorted(
-                [html_lib.escape(g.get("name", "")) for g in novel_genres_list if g and g.get("name")]
-            )
-            if genre_names:
-                details_html += f"<p><b>Жанры:</b> {', '.join(genre_names)}</p>"
-
-        novel_tags_list = self.novel_info.get("tags")
-        if novel_tags_list:
-            tag_names = sorted(
-                [html_lib.escape(t.get("name", "")) for t in novel_tags_list if t and t.get("name")]
-            )
-            if tag_names:
-                tags_text = ", ".join([f"#{name}" for name in tag_names])
-                details_html += f"<p><b>Теги:</b> {tags_text}</p>"
-
-        summary_html = extract_summary_html(
-            self.novel_info,
-            parser=self.parser,
-            default_text="Описание отсутствует.",
-        )
-        summary = summary_html.replace("\n", "<br>")
-        summary = summary.replace("<p>", '<p style="margin-top: 0px; margin-bottom: 5px;">')
-        details_html += f'<div style="margin-top: 10px;"><b>Описание:</b><div style="margin-top: 4px;">{summary}</div></div>'
-
-        cover_url = (self.novel_info.get("cover", {}) or {}).get("thumbnail")
+        cover_dict = self.novel_info.get("cover", {}) or {}
+        cover_url = cover_dict.get("default") or cover_dict.get("thumbnail")
 
         if cover_url and thumb_b64 and cover_url not in self._cover_thumb_cache:
             self._cover_thumb_cache[cover_url] = thumb_b64
             while len(self._cover_thumb_cache) > self._MAX_CACHED_THUMBS:
                 self._cover_thumb_cache.popitem(last=False)
 
-        tooltip_html = ""
-        if thumb_b64:
-            tooltip_html = (
-                f'<div style="width: 450px;">'
-                f'<table border="0" style="border-spacing: 0;">'
-                f"<tr>"
-                f'<td valign="top" style="padding-right: 10px;">'
-                f'<img src="data:image/jpeg;base64,{thumb_b64}" style="max-width: 120px; display: block;"/>'
-                f"</td>"
-                f'<td valign="top">{details_html}</td>'
-                f"</tr>"
-                f"</table>"
-                f"</div>"
+        self.__dict__["_current_thumb_b64"] = thumb_b64
+        novel_info_drawer = self.__dict__.get("novel_info_drawer")
+        if novel_info_drawer and getattr(novel_info_drawer, "is_open", False):
+            novel_info_drawer.set_novel_data(
+                self.novel_info,
+                self.chapters_data,
+                thumb_b64,
             )
-        else:
-            tooltip_html = f'<div style="width: 400px;">{details_html}</div>'
 
         if self.novel_title_label:
             self.novel_title_label.setText(main_title)
@@ -676,9 +689,9 @@ class MainWindow(QMainWindow):
             else:
                 self.novel_subtitle_label.setText("")
                 self.novel_subtitle_label.setVisible(False)
-        if self.info_icon_label:
-            self.info_icon_label.setToolTip(tooltip_html)
-            self.info_icon_label.setVisible(True)
+        if self.info_button:
+            self.info_button.setToolTip("Информация о новелле")
+            self.info_button.setVisible(True)
 
         self.chapters_widget.set_api_components(self.api, self.parser, self.image_handler)
         self.chapters_widget.update_chapters(self.novel_info, self.chapters_data)
@@ -696,6 +709,11 @@ class MainWindow(QMainWindow):
         if self.__dict__.get("novel_info") is not None:
             return
 
+        self.__dict__["_current_thumb_b64"] = None
+        novel_info_drawer = self.__dict__.get("novel_info_drawer")
+        if novel_info_drawer and getattr(novel_info_drawer, "is_open", False):
+            novel_info_drawer.close_drawer(animated=False)
+
         novel_title_label = self.__dict__.get("novel_title_label")
         if novel_title_label:
             novel_title_label.setText(error_message)
@@ -704,9 +722,9 @@ class MainWindow(QMainWindow):
         if novel_subtitle_label:
             novel_subtitle_label.setText("")
             novel_subtitle_label.setVisible(False)
-        info_icon_label = self.__dict__.get("info_icon_label")
-        if info_icon_label:
-            info_icon_label.setVisible(False)
+        info_button = self.__dict__.get("info_button")
+        if info_button:
+            info_button.setVisible(False)
 
         chapters_widget = self.__dict__.get("chapters_widget")
         if chapters_widget:

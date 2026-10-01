@@ -104,6 +104,9 @@ class ThemeTokens:
     branch_chip_inactive_bg: str # Фон отключенного чипа ветки перевода
     chip_btn_active_hover: str   # Фон кнопки меню чипа при наведении (активный чип)
     chip_btn_inactive_hover: str # Фон кнопки меню чипа при наведении (неактивный чип)
+    drawer_chip_bg: str          # Фон чипов жанров и тегов
+    drawer_chip_border: str      # Рамка чипов жанров и тегов
+    drawer_age_chip_bg: str      # Фон чипа возрастного ограничения
     row_hover_bg: str
 
     # Бейдж кэша маркеров глав
@@ -197,6 +200,9 @@ DARK_TOKENS = ThemeTokens(
     branch_chip_inactive_bg="#202021",
     chip_btn_active_hover="#333336",
     chip_btn_inactive_hover="#272729",
+    drawer_chip_bg="#242425",
+    drawer_chip_border="#414143",
+    drawer_age_chip_bg="#2b2323",
     row_hover_bg="#28292d",
     # Бейдж кэша
     badge_outer="#121214",
@@ -279,6 +285,9 @@ LIGHT_TOKENS = ThemeTokens(
     branch_chip_inactive_bg="#ffffff",
     chip_btn_active_hover="#ebebeb",
     chip_btn_inactive_hover="#f5f5f5",
+    drawer_chip_bg="#f9f9f9",
+    drawer_chip_border="#e5e5e5",
+    drawer_age_chip_bg="#fef0ef",
     row_hover_bg="#f0f2f5",
     # Бейдж кэша
     badge_outer="#ffffff",

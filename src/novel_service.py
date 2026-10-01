@@ -272,3 +272,24 @@ def extract_summary_html(
     summary_html = summary_html.strip()
     summary_html = re.sub(r"^(?:<br\s*/?>\s*)+", "", summary_html, flags=re.IGNORECASE)
     return summary_html or default_text
+
+
+def get_chapter_norm_key(chapter: Any) -> Tuple[str, str]:
+    """Возвращает нормализованный ключ главы (volume, number) в виде кортежа строк."""
+    if not isinstance(chapter, Mapping):
+        return ("0", "0")
+    vol_str = str(chapter.get("volume", "0"))
+    num_str = str(chapter.get("number", "0"))
+    return (vol_str, num_str)
+
+
+def count_unique_chapters(chapters_data: Optional[Any]) -> int:
+    """Подсчет количества уникальных глав по правилам нормализации списка глав (volume, number)."""
+    if not chapters_data:
+        return 0
+    unique_keys = set()
+    for raw_ch in chapters_data:
+        if isinstance(raw_ch, Mapping):
+            unique_keys.add(get_chapter_norm_key(raw_ch))
+    return len(unique_keys)
+

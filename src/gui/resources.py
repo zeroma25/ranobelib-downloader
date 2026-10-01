@@ -248,6 +248,12 @@ SVG_THEME_DARK = (
     '</svg>'
 )
 
+SVG_NOVEL_INFO = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="#fff" d="M3 6h18v12H3zM2 4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h20a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1zm11 5h6v2h-6zm5 4h-5v2h5zM6 13h1v3h2v-5H6zm3-5H7v2h2z"/>'
+    '</svg>'
+)
+
 
 THEME_DEPENDENT_SVGS = {
     SVG_SELECT_ALL,
@@ -270,6 +276,7 @@ THEME_DEPENDENT_SVGS = {
     SVG_THEME_SYSTEM,
     SVG_THEME_LIGHT,
     SVG_THEME_DARK,
+    SVG_NOVEL_INFO,
     SVG_STEP_PREPARE,
     SVG_STEP_DOWNLOAD,
     SVG_STEP_IMAGES,
@@ -311,6 +318,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_THEME_SYSTEM,
         SVG_THEME_LIGHT,
         SVG_THEME_DARK,
+        SVG_NOVEL_INFO,
     ):
         themed = themed.replace('fill="#fff"', f'fill="{tokens.text_primary}"')
         themed = themed.replace('fill="#ffffff"', f'fill="{tokens.text_primary}"')
