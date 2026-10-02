@@ -48,7 +48,7 @@ from .resources import (
     SVG_CHEVRON_LEFT,
     SVG_CHEVRON_RIGHT,
     SVG_RESET_ORDER,
-    SVG_TAG,
+    SVG_TRANSLATE,
     get_svg_icon,
 )
 from .theme import get_current_tokens, get_theme_manager
@@ -150,9 +150,10 @@ def get_disabled_team_badge_stylesheet(font_pt: Optional[float] = None) -> str:
 CHIP_HEIGHT = 26
 FILTER_BAR_HEIGHT = 30
 FILTER_BUTTON_SIZE = 24
-FILTER_BUTTON_ICON_SIZE = 22
+FILTER_BUTTON_ICON_SIZE = 18
 FADE_BUTTON_WIDTH = 38
 NAV_BUTTON_HIT_WIDTH = 20
+NAV_BUTTON_ICON_SIZE = 18
 SCROLL_STEP = 160
 POPUP_DEBOUNCE_DELAY = 0.25
 POPUP_MIN_WIDTH = 160
@@ -251,11 +252,14 @@ class ScrollFadeSmokeOverlay(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if not painter.isActive():
+            return
 
         rect = self.rect()
         w = float(rect.width())
+        if w <= 0:
+            painter.end()
+            return
 
         tokens = get_current_tokens()
         bg_hex = getattr(tokens, "surface_content", "#1c1c1c")
@@ -265,6 +269,7 @@ class ScrollFadeSmokeOverlay(QWidget):
         gradient = QLinearGradient(0.0, 0.0, w, 0.0)
         if self.direction == "left":
             gradient.setColorAt(0.0, QColor(r, g, b, 255))
+            gradient.setColorAt(0.10, QColor(r, g, b, 255))
             gradient.setColorAt(0.35, QColor(r, g, b, 230))
             gradient.setColorAt(0.70, QColor(r, g, b, 100))
             gradient.setColorAt(1.0, QColor(r, g, b, 0))
@@ -272,6 +277,7 @@ class ScrollFadeSmokeOverlay(QWidget):
             gradient.setColorAt(0.0, QColor(r, g, b, 0))
             gradient.setColorAt(0.30, QColor(r, g, b, 100))
             gradient.setColorAt(0.65, QColor(r, g, b, 230))
+            gradient.setColorAt(0.90, QColor(r, g, b, 255))
             gradient.setColorAt(1.0, QColor(r, g, b, 255))
 
         painter.fillRect(rect, gradient)
@@ -341,12 +347,17 @@ class ScrollFadeNavButton(QToolButton):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        if not painter.isActive():
+            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         rect = self.rect()
         w = float(rect.width())
         h = float(rect.height())
+        if w <= 0 or h <= 0:
+            painter.end()
+            return
 
         tokens = get_current_tokens()
 
@@ -357,13 +368,13 @@ class ScrollFadeNavButton(QToolButton):
             else getattr(tokens, "text_secondary", "#888888")
         )
 
-        icon_size = 24.0
+        icon_size = NAV_BUTTON_ICON_SIZE
         y = (h - icon_size) / 2.0
         if self.direction == "left":
-            x = -3.0
+            x = (w - icon_size) / 2.0 - 1.0
             svg_data = SVG_CHEVRON_LEFT
         else:
-            x = w - icon_size + 3.0
+            x = (w - icon_size) / 2.0 + 1.0
             svg_data = SVG_CHEVRON_RIGHT
 
         themed_svg = svg_data.replace('stroke="#888888"', f'stroke="{arrow_color}"')
@@ -1532,7 +1543,12 @@ class ChipsContainerWidget(QWidget):
             geom = chip.geometry()
             mid_x = geom.x() + geom.width() // 2
             if cursor_x < mid_x:
-                indicator_x = max(2, geom.x() - 3)
+                if idx == 0:
+                    indicator_x = max(3, geom.x() // 2)
+                else:
+                    prev_geom = chips[idx - 1].geometry()
+                    prev_end = prev_geom.x() + prev_geom.width()
+                    indicator_x = (prev_end + geom.x()) // 2
                 return idx, indicator_x
 
         last_geom = chips[-1].geometry()
@@ -1543,6 +1559,8 @@ class ChipsContainerWidget(QWidget):
         super().paintEvent(event)
         if self._drop_indicator_x is not None:
             painter = QPainter(self)
+            if not painter.isActive():
+                return
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             pen = QPen(QColor(get_focus_outline_color()), 3)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -1615,13 +1633,14 @@ class TranslationFilterWidget(QFrame):
 
         self.reset_btn = QToolButton(self)
         self.reset_btn.setObjectName("filterResetOrderBtn")
-        self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
+        self.reset_btn.setIcon(get_svg_icon(SVG_TRANSLATE, disabled_opacity=0.75))
         self.reset_btn.setIconSize(QSize(FILTER_BUTTON_ICON_SIZE, FILTER_BUTTON_ICON_SIZE))
         self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
         self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
         self.reset_btn.setFixedSize(FILTER_BUTTON_SIZE, FILTER_BUTTON_SIZE)
         self.reset_btn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
+        self.reset_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.reset_btn.setVisible(False)
         self.reset_btn.setEnabled(False)
         self.reset_btn.clicked.connect(self.reset_branch_order)
@@ -1637,7 +1656,7 @@ class TranslationFilterWidget(QFrame):
 
         self.chips_container = ChipsContainerWidget(self)
         self.chips_layout = QHBoxLayout(self.chips_container)
-        self.chips_layout.setContentsMargins(0, 2, 0, 2)
+        self.chips_layout.setContentsMargins(6, 2, 6, 2)
         self.chips_layout.setSpacing(6)
         self.chips_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.chips_layout.addStretch()
@@ -1781,7 +1800,7 @@ class TranslationFilterWidget(QFrame):
         if hasattr(self, "reset_btn"):
             self.reset_btn.setVisible(False)
             self.reset_btn.setEnabled(False)
-            self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
+            self.reset_btn.setIcon(get_svg_icon(SVG_TRANSLATE, disabled_opacity=0.75))
             self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
             self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
             self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
@@ -2005,7 +2024,7 @@ class TranslationFilterWidget(QFrame):
                 self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.reset_btn.setEnabled(True)
             else:
-                self.reset_btn.setIcon(get_svg_icon(SVG_TAG, disabled_opacity=0.75))
+                self.reset_btn.setIcon(get_svg_icon(SVG_TRANSLATE, disabled_opacity=0.75))
                 self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
                 self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
                 self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)

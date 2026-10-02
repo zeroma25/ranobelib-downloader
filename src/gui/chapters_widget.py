@@ -61,7 +61,7 @@ from .resources import (
     SVG_SEARCH,
     SVG_SELECT_ALL,
     SVG_SELECT_DEFAULT,
-    SVG_TAG,
+    SVG_TRANSLATE,
     get_svg_icon,
     get_svg_pixmap,
 )
@@ -711,7 +711,7 @@ class EmptyStateOverlay(QFrame):
         if branches_active:
             active_count += 1
             self._add_filter_row(
-                SVG_TAG,
+                SVG_TRANSLATE,
                 "Ветки: отключены некоторые переводы",
                 "Включить все",
                 self._reset_branches,

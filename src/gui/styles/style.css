@@ -968,24 +968,23 @@ QPushButton#menuQuickBtn:disabled {
 
 /* Кнопка сброса порядка веток */
 QToolButton#filterResetOrderBtn {
-    background-color: transparent;
-    border: 1px solid transparent;
+    background: transparent;
+    border: none;
     border-radius: 4px;
-    padding: 1px;
+    padding: 0px;
+    margin: 0px;
+    color: {{TEXT_PRIMARY}};
 }
 
-QToolButton#filterResetOrderBtn:hover {
-    background-color: {{SURFACE_HOVER}};
-    border-color: {{BORDER_CONTROL}};
-}
-
+QToolButton#filterResetOrderBtn:hover,
 QToolButton#filterResetOrderBtn:pressed {
-    background-color: {{SURFACE_PRESSED}};
+    background-color: {{SURFACE_HOVER}};
+    border: none;
 }
 
 QToolButton#filterResetOrderBtn:disabled {
-    background-color: transparent;
-    border-color: transparent;
+    background: transparent;
+    border: none;
 }
 
 /* =========================================================================
