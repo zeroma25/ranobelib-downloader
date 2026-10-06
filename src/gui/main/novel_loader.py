@@ -1,0 +1,394 @@
+"""
+Поток и контроллер загрузки информации о новелле.
+"""
+
+import base64
+import logging
+import threading
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from PyQt6.QtCore import QThread, pyqtSignal
+
+from ...api import OperationCancelledError, RanobeLibAPI
+from ...novel_service import (
+    LicensedContentError,
+    NoChaptersError,
+    NovelLoadError,
+    NovelNotFoundError,
+    NovelService,
+    get_novel_title_parts,
+)
+from ...parser import RanobeLibParser
+from ..utils import set_widget_property, show_error_message
+
+if TYPE_CHECKING:
+    from .window import MainWindow
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_get(obj: Any, attr: str, default: Any = None) -> Any:
+    """Безопасное получение атрибута из объекта без падения на QObject RuntimeError."""
+    if obj is None:
+        return default
+    obj_dict = getattr(obj, "__dict__", None)
+    if isinstance(obj_dict, dict) and attr in obj_dict:
+        return obj_dict[attr]
+    try:
+        return getattr(obj, attr, default)
+    except RuntimeError:
+        return default
+
+
+def _resolve_worker_cls():
+    """Разрешает класс воркера с поддержкой моков patch('src.gui.main_window.NovelInfoWorker')."""
+    import sys
+    shim = sys.modules.get("src.gui.main_window")
+    if shim is not None and hasattr(shim, "NovelInfoWorker"):
+        return getattr(shim, "NovelInfoWorker")
+    return NovelInfoWorker
+
+
+class NovelInfoWorker(QThread):
+    """Рабочий поток для загрузки информации о новелле"""
+
+    info_loaded = pyqtSignal(dict, list, object)
+    error = pyqtSignal(str)
+    cancelled = pyqtSignal()
+
+    def __init__(
+        self,
+        api: RanobeLibAPI,
+        parser: RanobeLibParser,
+        slug: str,
+        is_authenticated: bool,
+        thumb_cache: dict,
+        novel_service: Optional[NovelService] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ):
+        super().__init__()
+        self.api = api
+        self.parser = parser
+        self.slug = slug
+        self.is_authenticated = is_authenticated
+        self.thumb_cache = thumb_cache
+        self.novel_service = novel_service if novel_service is not None else NovelService(api)
+        self.cancel_event = cancel_event if cancel_event is not None else threading.Event()
+
+    def cancel(self) -> None:
+        """Идемпотентный запрос отмены операции."""
+        self.cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Проверка, была ли запрошена отмена операции."""
+        return self.cancel_event.is_set()
+
+    def _check_cancelled(self) -> None:
+        if self.cancel_event.is_set():
+            raise OperationCancelledError("Операция отменена")
+
+    def run(self):
+        try:
+            self._check_cancelled()
+            try:
+                load_result = self.novel_service.load(self.slug, cancel_event=self.cancel_event)
+            except NovelNotFoundError:
+                if not self.is_authenticated:
+                    raise ValueError(
+                        "Ошибка загрузки. Возможно, ссылка некорректна или требуется авторизация."
+                    )
+                raise ValueError("Ошибка загрузки. Возможно, ссылка некорректна.")
+            except LicensedContentError:
+                raise ValueError(
+                    "Доступ ограничен по требованию Правообладателя или РКН"
+                )
+            except NoChaptersError:
+                raise ValueError("Не удалось загрузить список глав")
+            except NovelLoadError as e:
+                raise ValueError(f"Ошибка загрузки данных новеллы: {e}")
+
+            self._check_cancelled()
+
+            novel_info = dict(load_result.novel_info)
+            chapters_data = list(load_result.chapters)
+
+            thumb_b64 = None
+            cover_dict = novel_info.get("cover", {}) or {}
+            cover_url = cover_dict.get("default") or cover_dict.get("thumbnail")
+            if cover_url:
+                thumb_b64 = self.thumb_cache.get(cover_url)
+                if thumb_b64 is None:
+                    self._check_cancelled()
+                    try:
+                        response = self.api.session.get(cover_url, timeout=10)
+                        self._check_cancelled()
+                        response.raise_for_status()
+                        self._check_cancelled()
+                        thumb_b64 = base64.b64encode(response.content).decode("ascii")
+                    except OperationCancelledError:
+                        raise
+                    except Exception as e:
+                        logger.warning("Не удалось загрузить миниатюру обложки: %s", e)
+
+            self._check_cancelled()
+            self.info_loaded.emit(novel_info, chapters_data, thumb_b64)
+        except OperationCancelledError:
+            self.cancelled.emit()
+        except Exception as e:
+            self.error.emit(str(e))
+        finally:
+            self.api.close_thread_session()
+
+
+class NovelLoaderController:
+    """Контроллер загрузки новеллы: запуск, отмена и обработка результатов."""
+
+    def __init__(self, window: "MainWindow"):
+        self.window = window
+
+    def cancel_novel_loading(self) -> None:
+        """Запрос отмены загрузки информации о новелле."""
+        worker = _safe_get(self.window, "novel_info_worker")
+        if worker is not None:
+            if worker.is_cancelled():
+                return
+            url_input = _safe_get(self.window, "url_input")
+            if url_input:
+                url_input.set_state("cancelling")
+            statusbar = _safe_get(self.window, "statusbar")
+            if statusbar:
+                statusbar.showMessage("Отмена загрузки...")
+            worker.cancel()
+
+    def load_novel(self) -> None:
+        """Запуск процесса загрузки информации о новелле по URL из поля ввода."""
+        if _safe_get(self.window, "novel_info_worker") is not None:
+            statusbar = _safe_get(self.window, "statusbar")
+            if statusbar:
+                statusbar.showMessage("Загрузка уже выполняется...", 3000)
+            return
+
+        url_input = _safe_get(self.window, "url_input")
+        url = url_input.text().strip() if url_input else ""
+        if not url:
+            show_error_message(self.window, "Ошибка", "Введите URL новеллы")
+            return
+
+        api = _safe_get(self.window, "api")
+        slug = api.extract_slug_from_url(url) if api else None
+        if not slug:
+            show_error_message(self.window, "Ошибка", "Неверный формат ссылки на новеллу")
+            return
+
+        if url_input:
+            url_input.set_state("loading")
+        statusbar = _safe_get(self.window, "statusbar")
+        if statusbar:
+            statusbar.showMessage("Загрузка информации о новелле...")
+
+        chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget and hasattr(chapters_widget, "settings_widget"):
+            chapters_widget.settings_widget.download_button.setEnabled(False)
+            if (
+                hasattr(chapters_widget.settings_widget, "summary_label")
+                and chapters_widget.settings_widget.summary_label
+            ):
+                summary = chapters_widget.settings_widget.summary_label
+                summary.setText("Загрузка новеллы...")
+                summary.setProperty("state", "idle")
+                summary.style().unpolish(summary)
+                summary.style().polish(summary)
+
+        auth_manager = _safe_get(self.window, "auth_manager")
+        is_authenticated = auth_manager.is_authenticated() if auth_manager else False
+        cover_cache = _safe_get(self.window, "_cover_thumb_cache")
+        if cover_cache is None:
+            cover_cache = {}
+            if hasattr(self.window, "__dict__"):
+                self.window.__dict__["_cover_thumb_cache"] = cover_cache
+
+        worker_cls = _resolve_worker_cls()
+        worker = worker_cls(
+            api,
+            _safe_get(self.window, "parser"),
+            slug,
+            is_authenticated,
+            cover_cache,
+        )
+        self.window.novel_info_worker = worker
+
+        worker.info_loaded.connect(
+            lambda info, chs, thumb, w=worker: self.window._on_novel_info_loaded(
+                info, chs, thumb, worker=w
+            )
+        )
+        worker.error.connect(
+            lambda err, w=worker: self.window._on_novel_info_error(err, worker=w)
+        )
+        worker.cancelled.connect(
+            lambda w=worker: self.window._on_novel_info_cancelled(worker=w)
+        )
+        worker.finished.connect(
+            lambda w=worker: self.window._on_novel_info_worker_finished(worker=w)
+        )
+        worker.start()
+
+    def on_novel_info_cancelled(self, worker: Optional[Any] = None) -> None:
+        """Обработчик отмены загрузки информации о новелле."""
+        current_worker = _safe_get(self.window, "novel_info_worker")
+        if worker is not None and worker is not current_worker:
+            return
+        statusbar = _safe_get(self.window, "statusbar")
+        if statusbar:
+            statusbar.showMessage("Загрузка отменена", 3000)
+
+    def on_novel_info_worker_finished(self, worker: Optional[Any] = None) -> None:
+        """Очистка состояния после завершения потока загрузки новеллы."""
+        current_worker = _safe_get(self.window, "novel_info_worker")
+        if worker is not None and worker is not current_worker:
+            return
+        self.window.novel_info_worker = None
+        url_input = _safe_get(self.window, "url_input")
+        if url_input:
+            url_input.set_state("idle")
+
+        novel_info = _safe_get(self.window, "novel_info")
+        chapters_data = _safe_get(self.window, "chapters_data")
+        has_valid_novel = bool(novel_info and chapters_data)
+
+        chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget:
+            if hasattr(chapters_widget, "_update_download_summary"):
+                chapters_widget._update_download_summary()
+            elif hasattr(chapters_widget, "settings_widget"):
+                chapters_widget.settings_widget.download_button.setEnabled(has_valid_novel)
+
+        if _safe_get(self.window, "_close_requested", False):
+            self.window.close()
+
+    def on_novel_info_loaded(
+        self,
+        novel_info: Dict[str, Any],
+        chapters_data: List[Dict[str, Any]],
+        thumb_b64: Optional[str],
+        worker: Optional[Any] = None,
+    ) -> None:
+        """Обработчик успешной загрузки информации о новелле."""
+        current_worker = _safe_get(self.window, "novel_info_worker")
+        if worker is not None and (
+            worker is not current_worker or worker.is_cancelled()
+        ):
+            return
+        if (
+            current_worker is not None
+            and current_worker.is_cancelled()
+        ):
+            return
+
+        self.window.novel_info = novel_info
+        self.window.chapters_data = chapters_data
+
+        main_title, sub_title = get_novel_title_parts(novel_info)
+
+        cover_dict = novel_info.get("cover", {}) or {}
+        cover_url = cover_dict.get("default") or cover_dict.get("thumbnail")
+
+        cover_cache = _safe_get(self.window, "_cover_thumb_cache")
+        max_cached = _safe_get(self.window, "_MAX_CACHED_THUMBS", 50)
+        if cover_cache is not None and cover_url and thumb_b64 and cover_url not in cover_cache:
+            cover_cache[cover_url] = thumb_b64
+            while len(cover_cache) > max_cached:
+                if hasattr(cover_cache, "popitem"):
+                    cover_cache.popitem(last=False)
+                else:
+                    break
+
+        if hasattr(self.window, "__dict__"):
+            self.window.__dict__["_current_thumb_b64"] = thumb_b64
+        else:
+            self.window._current_thumb_b64 = thumb_b64
+
+        novel_info_drawer = _safe_get(self.window, "novel_info_drawer")
+        if novel_info_drawer and getattr(novel_info_drawer, "is_open", False):
+            novel_info_drawer.set_novel_data(
+                novel_info,
+                chapters_data,
+                thumb_b64,
+            )
+
+        novel_title_label = _safe_get(self.window, "novel_title_label")
+        if novel_title_label:
+            novel_title_label.setText(main_title)
+            set_widget_property(novel_title_label, "state", "")
+
+        novel_subtitle_label = _safe_get(self.window, "novel_subtitle_label")
+        if novel_subtitle_label:
+            if sub_title:
+                novel_subtitle_label.setText(sub_title)
+                novel_subtitle_label.setVisible(True)
+            else:
+                novel_subtitle_label.setText("")
+                novel_subtitle_label.setVisible(False)
+
+        info_button = _safe_get(self.window, "info_button")
+        if info_button:
+            info_button.setToolTip("Информация о новелле")
+            info_button.setVisible(True)
+
+        chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget:
+            api = _safe_get(self.window, "api")
+            parser = _safe_get(self.window, "parser")
+            image_handler = _safe_get(self.window, "image_handler")
+            chapters_widget.set_api_components(api, parser, image_handler)
+            chapters_widget.update_chapters(novel_info, chapters_data)
+
+        statusbar = _safe_get(self.window, "statusbar")
+        if statusbar:
+            statusbar.showMessage("Информация о новелле загружена", 5000)
+
+    def on_novel_info_error(
+        self,
+        error_message: str,
+        worker: Optional[Any] = None,
+    ) -> None:
+        """Обработчик ошибки при загрузке информации о новелле."""
+        current_worker = _safe_get(self.window, "novel_info_worker")
+        if worker is not None and worker is not current_worker:
+            return
+        statusbar = _safe_get(self.window, "statusbar")
+        if statusbar:
+            statusbar.showMessage(f"Ошибка загрузки: {error_message}", 5000)
+
+        if _safe_get(self.window, "novel_info") is not None:
+            return
+
+        if hasattr(self.window, "__dict__"):
+            self.window.__dict__["_current_thumb_b64"] = None
+        else:
+            self.window._current_thumb_b64 = None
+
+        novel_info_drawer = _safe_get(self.window, "novel_info_drawer")
+        if novel_info_drawer and getattr(novel_info_drawer, "is_open", False):
+            novel_info_drawer.close_drawer(animated=False)
+
+        novel_title_label = _safe_get(self.window, "novel_title_label")
+        if novel_title_label:
+            novel_title_label.setText(error_message)
+            set_widget_property(novel_title_label, "state", "error")
+
+        novel_subtitle_label = _safe_get(self.window, "novel_subtitle_label")
+        if novel_subtitle_label:
+            novel_subtitle_label.setText("")
+            novel_subtitle_label.setVisible(False)
+
+        info_button = _safe_get(self.window, "info_button")
+        if info_button:
+            info_button.setVisible(False)
+
+        chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget:
+            chapters_widget.clear()
+
+        self.window.novel_info = None
+        self.window.chapters_data = []
