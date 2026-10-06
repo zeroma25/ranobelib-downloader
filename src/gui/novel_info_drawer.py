@@ -6,7 +6,7 @@ import base64
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, QEasingCurve, QPoint, QRect, QSignalBlocker, QSize, Qt, QVariantAnimation
+from PyQt6.QtCore import QEasingCurve, QEvent, QSignalBlocker, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import QColor, QMouseEvent, QPaintEvent, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -14,8 +14,6 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLayout,
-    QLayoutItem,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -25,99 +23,9 @@ from PyQt6.QtWidgets import (
 from ..novel_service import count_unique_chapters, extract_summary_html, get_novel_title_parts
 from .resources import SVG_URL_CANCEL, get_svg_icon
 from .utils import repolish
+from .widgets import FlowLayout
 
 logger = logging.getLogger(__name__)
-
-
-class FlowLayout(QLayout):
-    """Компоновщик с автоматическим переносом виджетов по строкам (Flow / Wrap)."""
-
-    def __init__(
-        self,
-        parent: Optional[QWidget] = None,
-        margin: int = 0,
-        h_spacing: int = 4,
-        v_spacing: int = 4,
-    ) -> None:
-        super().__init__(parent)
-        self._item_list: List[QLayoutItem] = []
-        self._h_spacing = h_spacing
-        self._v_spacing = v_spacing
-        self.setContentsMargins(margin, margin, margin, margin)
-
-    def addItem(self, item: QLayoutItem) -> None:
-        self._item_list.append(item)
-
-    def horizontalSpacing(self) -> int:
-        return self._h_spacing
-
-    def verticalSpacing(self) -> int:
-        return self._v_spacing
-
-    def count(self) -> int:
-        return len(self._item_list)
-
-    def itemAt(self, index: int) -> Optional[QLayoutItem]:
-        if 0 <= index < len(self._item_list):
-            return self._item_list[index]
-        return None
-
-    def takeAt(self, index: int) -> Optional[QLayoutItem]:
-        if 0 <= index < len(self._item_list):
-            return self._item_list.pop(index)
-        return None
-
-    def expandingDirections(self) -> Qt.Orientation:
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, width: int) -> int:
-        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
-
-    def setGeometry(self, rect: QRect) -> None:
-        super().setGeometry(rect)
-        self._do_layout(rect, test_only=False)
-
-    def sizeHint(self) -> QSize:
-        return self.minimumSize()
-
-    def minimumSize(self) -> QSize:
-        size = QSize()
-        for item in self._item_list:
-            size = size.expandedTo(item.minimumSize())
-        margins = self.contentsMargins()
-        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
-        return size
-
-    def _do_layout(self, rect: QRect, test_only: bool) -> int:
-        margins = self.contentsMargins()
-        effective_rect = rect.adjusted(
-            margins.left(), margins.top(), -margins.right(), -margins.bottom()
-        )
-        x = effective_rect.x()
-        y = effective_rect.y()
-        line_height = 0
-
-        for item in self._item_list:
-            space_x = self.horizontalSpacing()
-            space_y = self.verticalSpacing()
-            item_hint = item.sizeHint()
-            next_x = x + item_hint.width() + space_x
-            if next_x - space_x > effective_rect.right() and line_height > 0:
-                x = effective_rect.x()
-                y = y + line_height + space_y
-                next_x = x + item_hint.width() + space_x
-                line_height = 0
-
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), item_hint))
-
-            x = next_x
-            line_height = max(line_height, item_hint.height())
-
-        return y + line_height - rect.y() + margins.bottom()
 
 
 class NovelInfoDrawer(QWidget):
@@ -399,6 +307,26 @@ class NovelInfoDrawer(QWidget):
             self.subtitle_label.setText("")
             self.subtitle_label.setVisible(False)
 
+        self._populate_cover(thumb_b64)
+        self._populate_meta(novel_info, chapters_data)
+        self._populate_chips(novel_info)
+
+        summary_html = extract_summary_html(
+            novel_info,
+            parser=self.parser,
+            default_text="",
+        )
+        if summary_html.strip():
+            summary_clean = summary_html.replace("\n", "<br>")
+            summary_clean = summary_clean.replace("<p>", '<p style="margin-top: 0px; margin-bottom: 8px;">')
+            self.summary_val.setText(summary_clean)
+            self.summary_group.setVisible(True)
+        else:
+            self.summary_val.setText("")
+            self.summary_group.setVisible(False)
+
+    def _populate_cover(self, thumb_b64: Optional[str]) -> None:
+        """Загрузка, декодирование и скругление обложки новеллы с кэшированием."""
         if thumb_b64:
             dpr = float(self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else self.devicePixelRatio())
             if (
@@ -444,6 +372,12 @@ class NovelInfoDrawer(QWidget):
             self._cached_pixmap = None
             self.cover_label.setVisible(False)
 
+    def _populate_meta(
+        self,
+        novel_info: Dict[str, Any],
+        chapters_data: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        """Заполнение карточки метаданных (тип, формат, статус, главы, авторы и др.)."""
         type_obj = novel_info.get("type")
         type_str = ""
         if isinstance(type_obj, dict):
@@ -534,6 +468,8 @@ class NovelInfoDrawer(QWidget):
         )
         self.meta_card.setVisible(has_any_meta)
 
+    def _populate_chips(self, novel_info: Dict[str, Any]) -> None:
+        """Заполнение групп чипов возрастной маркировки, жанров и тегов."""
         self._clear_chips(self.genres_flow)
 
         age_obj = novel_info.get("ageRestriction")
@@ -571,20 +507,6 @@ class NovelInfoDrawer(QWidget):
             self.tags_group.setVisible(True)
         else:
             self.tags_group.setVisible(False)
-
-        summary_html = extract_summary_html(
-            novel_info,
-            parser=self.parser,
-            default_text="",
-        )
-        if summary_html.strip():
-            summary_clean = summary_html.replace("\n", "<br>")
-            summary_clean = summary_clean.replace("<p>", '<p style="margin-top: 0px; margin-bottom: 8px;">')
-            self.summary_val.setText(summary_clean)
-            self.summary_group.setVisible(True)
-        else:
-            self.summary_val.setText("")
-            self.summary_group.setVisible(False)
 
     def _get_focusable_widgets(self) -> List[QWidget]:
         """Возвращает упорядоченный список доступных для клавиатурного фокуса виджетов внутри панели."""

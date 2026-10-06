@@ -2,9 +2,9 @@
 Общие переиспользуемые виджеты и UI-фабрики приложения.
 """
 
-from typing import Optional
+from typing import List, Optional
 
-from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QEnterEvent,
     QFontMetrics,
@@ -21,6 +21,8 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QLineEdit,
     QPushButton,
     QSizePolicy,
@@ -446,6 +448,97 @@ class PathLineEdit(CursorAdaptiveLineEdit):
         button_y = (self.height() - self.browse_button.height()) // 2
         button_x = self.width() - self.browse_button.width() - 3
         self.browse_button.move(button_x, button_y)
+
+
+class FlowLayout(QLayout):
+    """Компоновщик с автоматическим переносом виджетов по строкам (Flow / Wrap)."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        margin: int = 0,
+        h_spacing: int = 4,
+        v_spacing: int = 4,
+    ) -> None:
+        super().__init__(parent)
+        self._item_list: List[QLayoutItem] = []
+        self._h_spacing = h_spacing
+        self._v_spacing = v_spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._item_list.append(item)
+
+    def horizontalSpacing(self) -> int:
+        return self._h_spacing
+
+    def verticalSpacing(self) -> int:
+        return self._v_spacing
+
+    def count(self) -> int:
+        return len(self._item_list)
+
+    def itemAt(self, index: int) -> Optional[QLayoutItem]:
+        if 0 <= index < len(self._item_list):
+            return self._item_list[index]
+        return None
+
+    def takeAt(self, index: int) -> Optional[QLayoutItem]:
+        if 0 <= index < len(self._item_list):
+            return self._item_list.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._item_list:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective_rect = rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+        x = effective_rect.x()
+        y = effective_rect.y()
+        line_height = 0
+
+        for item in self._item_list:
+            space_x = self.horizontalSpacing()
+            space_y = self.verticalSpacing()
+            item_hint = item.sizeHint()
+            next_x = x + item_hint.width() + space_x
+            if next_x - space_x > effective_rect.right() and line_height > 0:
+                x = effective_rect.x()
+                y = y + line_height + space_y
+                next_x = x + item_hint.width() + space_x
+                line_height = 0
+
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item_hint))
+
+            x = next_x
+            line_height = max(line_height, item_hint.height())
+
+        return y + line_height - rect.y() + margins.bottom()
 
 
 def create_horizontal_separator(object_name: str = "menuSeparator") -> QFrame:
