@@ -4,7 +4,7 @@
 
 from typing import Optional
 
-from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRect, QRectF, QSize, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QEnterEvent,
     QFontMetrics,
@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .resources import (
+    SVG_BROWSE_FOLDER,
     SVG_CHECKBOX_CHECKED,
     SVG_CHECKBOX_INDETERMINATE,
     SVG_CHEVRON_DOWN,
@@ -409,6 +410,42 @@ class UrlLineEdit(CursorAdaptiveLineEdit):
         button_y = (self.height() - self.load_button.height()) // 2
         button_x = self.width() - self.load_button.width() - 3
         self.load_button.move(button_x, button_y)
+
+
+class PathLineEdit(CursorAdaptiveLineEdit):
+    """Немое readonly-поле пути со встроенной кнопкой выбора каталога."""
+
+    TEXT_MARGIN_RIGHT: int = 26
+
+    browse_requested = pyqtSignal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setAccessibleName("Каталог сохранения")
+
+        self.browse_button = QToolButton(self)
+        self.browse_button.setIcon(get_svg_icon(SVG_BROWSE_FOLDER))
+        self.browse_button.setIconSize(QSize(18, 18))
+        self.browse_button.setObjectName("browseButton")
+        self.browse_button.setToolTip("Выбрать каталог сохранения")
+        self.browse_button.setAccessibleName("Выбрать каталог сохранения")
+        self.browse_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.browse_button.setFixedSize(22, 22)
+        self.browse_button.clicked.connect(self.browse_requested)
+
+        self.setTextMargins(0, 0, self.TEXT_MARGIN_RIGHT, 0)
+
+    def _get_text_end_x(self) -> float:
+        """Координата X фактического конца области ввода текста."""
+        return float(self.width() - self.TEXT_MARGIN_RIGHT)
+
+    def resizeEvent(self, event: Optional[QResizeEvent]) -> None:
+        super().resizeEvent(event)
+        button_y = (self.height() - self.browse_button.height()) // 2
+        button_x = self.width() - self.browse_button.width() - 3
+        self.browse_button.move(button_x, button_y)
 
 
 def create_horizontal_separator(object_name: str = "menuSeparator") -> QFrame:

@@ -13,7 +13,6 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMenu,
     QPushButton,
     QSizePolicy,
@@ -26,7 +25,7 @@ from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
-from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox
+from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox, PathLineEdit
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
@@ -182,7 +181,7 @@ class SettingsWidget(QWidget):
 
         main_panel_layout = QHBoxLayout(panel)
         main_panel_layout.setContentsMargins(10, 8, 10, 8)
-        main_panel_layout.setSpacing(14)
+        main_panel_layout.setSpacing(36)
 
         left_layout = QGridLayout()
         left_layout.setSpacing(8)
@@ -214,26 +213,13 @@ class SettingsWidget(QWidget):
         path_label.setObjectName("downloadSectionHeader")
         left_layout.addWidget(path_label, 1, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
 
-        path_hbox = QHBoxLayout()
-        path_hbox.setSpacing(6)
-        path_hbox.setContentsMargins(0, 0, 0, 0)
-
-        self.path_edit = QLineEdit()
+        self.path_edit = PathLineEdit()
         self.path_edit.setFixedHeight(28)
         self.path_edit.setText("downloads")
-        self.path_edit.setReadOnly(True)
-        self.path_edit.setAccessibleName("Каталог сохранения")
-        path_hbox.addWidget(self.path_edit, 1)
+        self.path_edit.browse_requested.connect(self._browse_directory)
+        self.browse_button = self.path_edit.browse_button
 
-        self.browse_button = QPushButton("...")
-        self.browse_button.setFixedWidth(32)
-        self.browse_button.setFixedHeight(28)
-        self.browse_button.setToolTip("Выбрать каталог")
-        self.browse_button.setAccessibleName("Выбрать каталог сохранения")
-        self.browse_button.clicked.connect(self._browse_directory)
-        path_hbox.addWidget(self.browse_button, 0)
-
-        left_layout.addLayout(path_hbox, 1, 1)
+        left_layout.addWidget(self.path_edit, 1, 1)
         left_layout.setColumnStretch(0, 0)
         left_layout.setColumnStretch(1, 1)
 

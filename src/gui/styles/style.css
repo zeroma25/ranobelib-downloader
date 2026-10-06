@@ -1361,6 +1361,22 @@ QFrame#downloadPanel QLabel {
     background: transparent;
 }
 
+/* Кнопка выбора каталога внутри поля пути */
+QToolButton#browseButton {
+    border: none;
+    background: transparent;
+    border-radius: 3px;
+    padding: 2px;
+}
+
+QToolButton#browseButton:hover {
+    background-color: {{SURFACE_HOVER}};
+}
+
+QToolButton#browseButton:pressed {
+    background-color: {{SURFACE_PRESSED}};
+}
+
 /* Главная кнопка скачивания */
 #downloadButton {
     background-color: {{ACCENT}};
