@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
+from PyQt6.QtWidgets import QApplication
 
 from .theme import DARK_TOKENS, LIGHT_TOKENS, get_current_tokens
 
@@ -342,3 +343,57 @@ def draw_team_badge(
     painter.drawText(text_rect, int(alignment) | int(Qt.AlignmentFlag.AlignVCenter), text)
 
     painter.restore()
+
+
+def get_disabled_popup_text_color() -> str:
+    """Возвращает цвет отключенного текста для бейджей."""
+    return get_current_tokens().text_disabled
+
+
+def get_team_badge_stylesheet(
+    base_color: Any,
+    is_dark: bool,
+    font_pt: Optional[float] = None,
+) -> str:
+    """Генерирует QSS стиль для микро-бейджа команды с адаптивным размером шрифта."""
+    bg, border, text = get_team_badge_colors(base_color, is_dark)
+    if font_pt is None:
+        try:
+            base_pt = QApplication.font().pointSizeF()
+            font_pt = max(6.0, base_pt - 0.5) if base_pt > 0 else 8.5
+        except Exception:
+            font_pt = 8.5
+
+    return (
+        f"color: {text.name(QColor.NameFormat.HexRgb)}; "
+        f"background-color: rgba({bg.red()}, {bg.green()}, {bg.blue()}, {bg.alphaF():.2f}); "
+        f"border: 1px solid rgba({border.red()}, {border.green()}, {border.blue()}, {border.alphaF():.2f}); "
+        f"border-radius: {int(BADGE_RADIUS)}px; "
+        f"padding: 1px {int(BADGE_PAD_H)}px; "
+        f"font-weight: 500; "
+        f"font-size: {font_pt:.1f}pt;"
+    )
+
+
+def get_disabled_team_badge_stylesheet(font_pt: Optional[float] = None) -> str:
+    """Генерирует QSS стиль для отключённого микро-бейджа команды с адаптивным размером шрифта."""
+    disabled_color = get_disabled_popup_text_color()
+    if font_pt is None:
+        try:
+            base_pt = QApplication.font().pointSizeF()
+            font_pt = max(6.0, base_pt - 0.5) if base_pt > 0 else 8.5
+        except Exception:
+            font_pt = 8.5
+
+    return (
+        f"color: {disabled_color}; "
+        f"text-decoration: line-through; "
+        f"font-style: normal; "
+        f"background-color: transparent; "
+        f"border: 1px solid transparent; "
+        f"border-radius: {int(BADGE_RADIUS)}px; "
+        f"padding: 1px {int(BADGE_PAD_H)}px; "
+        f"font-weight: normal; "
+        f"font-size: {font_pt:.1f}pt;"
+    )
+
