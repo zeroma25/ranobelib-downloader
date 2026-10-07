@@ -1,0 +1,294 @@
+"""
+Геометрическая раскладка строк дерева глав и колонок маркеров.
+"""
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QFontMetrics
+from PyQt6.QtWidgets import (
+    QApplication,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QWidget,
+)
+
+from ..branch_visual import (
+    BADGE_PAD_H,
+    BADGE_SLACK,
+    LANE_WIDTH,
+    OVERFLOW_WIDTH,
+    BranchVisualSpec,
+    MarkerDescriptor,
+)
+
+CHAPTER_KEY_ROLE = Qt.ItemDataRole.UserRole + 10
+TRANSLATION_KEY_ROLE = Qt.ItemDataRole.UserRole + 11
+MARKER_DESCRIPTORS_ROLE = Qt.ItemDataRole.UserRole + 12
+MARKER_STATES_ROLE = Qt.ItemDataRole.UserRole + 13
+BRANCH_ID_ROLE = Qt.ItemDataRole.UserRole + 15
+BRANCH_SHAPE_ROLE = Qt.ItemDataRole.UserRole + 16
+TEAM_COLOR_ROLE = Qt.ItemDataRole.UserRole + 17
+TEAM_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+def _get_team_font(base_font: QFont) -> QFont:
+    """Возвращает компактный шрифт для бейджа команды с весом Medium (500) и компенсацией ширины."""
+    f = QFont(base_font)
+    f.setWeight(QFont.Weight.Medium)
+    pt_size = f.pointSizeF()
+    if pt_size > 6.0:
+        f.setPointSizeF(max(6.0, pt_size - 0.5))
+    elif f.pointSize() > 6:
+        f.setPointSize(f.pointSize() - 1)
+    return f
+
+
+class TeamFontCache:
+    """Кэш шрифта и метрик команды для исключения избыточных вычислений в цикле отрисовки."""
+
+    def __init__(self):
+        self._cached_base_font: Optional[QFont] = None
+        self._team_font: Optional[QFont] = None
+        self._team_fm: Optional[QFontMetrics] = None
+
+    def get_font_and_metrics(self, base_font: QFont) -> Tuple[QFont, QFontMetrics]:
+        """Возвращает кэшированные шрифт и метрики для микро-бейджа команды."""
+        if (
+            self._team_font is not None
+            and self._team_fm is not None
+            and self._cached_base_font is not None
+            and self._cached_base_font.pointSizeF() == base_font.pointSizeF()
+            and self._cached_base_font.family() == base_font.family()
+            and self._cached_base_font.pixelSize() == base_font.pixelSize()
+            and self._cached_base_font.weight() == base_font.weight()
+        ):
+            return self._team_font, self._team_fm
+
+        self._cached_base_font = QFont(base_font)
+        self._team_font = _get_team_font(base_font)
+        self._team_fm = QFontMetrics(self._team_font)
+        return self._team_font, self._team_fm
+
+
+@dataclass
+class RowGeometry:
+    """Геометрическая раскладка строки дерева."""
+
+    is_compact_row: bool
+    is_child_leaf: bool
+    text_rect: QRectF
+    title_rect: QRectF
+    team_rect: Optional[QRectF]
+    lane_rects: Dict[int, QRectF]
+    overflow_rect: Optional[QRectF]
+    hidden_count: int
+    title_text: str
+    team_text: str
+    team_color: Optional[QColor]
+    is_title_elided: bool
+    is_team_elided: bool
+
+
+def calculate_row_geometry(
+    option: QStyleOptionViewItem,
+    index,
+    widget: Optional[QWidget] = None,
+    branch_specs: Optional[Sequence[BranchVisualSpec]] = None,
+    visible_lane_count: int = 0,
+    team_font_cache: Optional[TeamFontCache] = None,
+    delegate: Optional[QStyledItemDelegate] = None,
+) -> RowGeometry:
+    """Чистый расчет раскладки элементов строки дерева (маркеры, заголовок, бейдж, overflow)."""
+    options = QStyleOptionViewItem(option)
+    if delegate is not None:
+        delegate.initStyleOption(options, index)
+
+    style = widget.style() if widget else QApplication.style()
+    text_rect_raw = (
+        style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, options, widget)
+        if style
+        else options.rect
+    )
+    text_rect = QRectF(text_rect_raw)
+
+    descriptors: Optional[List[MarkerDescriptor]] = index.data(MARKER_DESCRIPTORS_ROLE)
+    trans_key = index.data(TRANSLATION_KEY_ROLE)
+    branch_id = index.data(BRANCH_ID_ROLE)
+
+    is_compact_row = descriptors is not None
+    is_child_leaf = not is_compact_row and (trans_key is not None and branch_id is not None)
+
+    if not is_compact_row:
+        return RowGeometry(
+            is_compact_row=False,
+            is_child_leaf=is_child_leaf,
+            text_rect=text_rect,
+            title_rect=text_rect,
+            team_rect=None,
+            lane_rects={},
+            overflow_rect=None,
+            hidden_count=0,
+            title_text=options.text,
+            team_text="",
+            team_color=None,
+            is_title_elided=False,
+            is_team_elided=False,
+        )
+
+    right_edge = text_rect.right() - 2.0
+    specs_list = branch_specs if branch_specs is not None else []
+    total_specs = len(specs_list)
+    capacity_without_overflow = max(
+        0, int((right_edge - text_rect.left()) // LANE_WIDTH)
+    )
+
+    has_tree_overflow = total_specs > 0 and total_specs > min(
+        visible_lane_count,
+        capacity_without_overflow,
+    )
+
+    if has_tree_overflow:
+        overflow_width = min(float(OVERFLOW_WIDTH), max(0.0, text_rect.width()))
+        overflow_rect = QRectF(
+            text_rect.right() - overflow_width,
+            text_rect.top(),
+            overflow_width,
+            text_rect.height(),
+        )
+        lanes_right = overflow_rect.left()
+    else:
+        overflow_width = 0.0
+        overflow_rect = None
+        lanes_right = right_edge
+
+    visible_lanes = visible_lane_count
+    max_possible_lanes = max(0, int((lanes_right - text_rect.left()) // LANE_WIDTH))
+    effective_lanes = min(visible_lanes, max_possible_lanes)
+    lanes_w = effective_lanes * LANE_WIDTH
+    lanes_left = max(text_rect.left(), lanes_right - lanes_w)
+
+    lane_rects: Dict[int, QRectF] = {}
+    for i in range(effective_lanes):
+        lx = lanes_left + i * LANE_WIDTH
+        lane_rects[i] = QRectF(lx, text_rect.top(), LANE_WIDTH, text_rect.height())
+
+    hidden_count = sum(1 for d in (descriptors or []) if d.lane_index >= effective_lanes)
+
+    title_text = options.text
+    fm = widget.fontMetrics() if widget else QFontMetrics(options.font)
+
+    is_single_translation = len(descriptors or []) == 1
+    team_rect: Optional[QRectF] = None
+    team_text = ""
+    team_color: Optional[QColor] = None
+    is_title_elided = False
+    is_team_elided = False
+
+    if is_single_translation and descriptors:
+        desc = descriptors[0]
+        if desc.lane_index in lane_rects:
+            anchor_right = lane_rects[desc.lane_index].left()
+        elif overflow_rect is not None:
+            anchor_right = overflow_rect.left()
+        else:
+            anchor_right = lanes_right
+
+        avail_text_w = max(0.0, anchor_right - text_rect.left() - 4.0)
+        team_display = desc.team_display_name
+        team_color = QColor(desc.color_key)
+
+        if team_display and avail_text_w > 0:
+            if team_font_cache is not None:
+                team_font, fm_team = team_font_cache.get_font_and_metrics(options.font)
+            else:
+                team_font = _get_team_font(options.font)
+                fm_team = QFontMetrics(team_font)
+
+            badge_pad_total = 2.0 * BADGE_PAD_H
+            raw_team_w = fm_team.horizontalAdvance(team_display)
+            team_full_w = raw_team_w + badge_pad_total + BADGE_SLACK
+            title_full_w = fm.horizontalAdvance(options.text)
+            gap = 6.0
+
+            if title_full_w + team_full_w + gap <= avail_text_w:
+                team_text = team_display
+                actual_team_w = team_full_w
+                is_team_elided = False
+                rem_title_w = max(0.0, avail_text_w - actual_team_w - gap)
+                title_text = options.text
+                is_title_elided = False
+            else:
+                min_title_ratio = 0.6
+                min_title_w = avail_text_w * min_title_ratio
+                max_team_space = max(0.0, avail_text_w - min_title_w - gap)
+                available_team_space = max(avail_text_w - title_full_w - gap, max_team_space)
+
+                min_team_w = 40.0
+                if available_team_space >= min_team_w:
+                    alloc_team_w = min(team_full_w, available_team_space)
+                    inner_alloc_w = max(0.0, alloc_team_w - badge_pad_total - BADGE_SLACK)
+                    team_text = fm_team.elidedText(
+                        team_display, Qt.TextElideMode.ElideRight, int(inner_alloc_w)
+                    )
+                    actual_team_w = (
+                        fm_team.horizontalAdvance(team_text) + badge_pad_total + BADGE_SLACK
+                    )
+                    is_team_elided = team_text != team_display
+
+                    rem_title_w = max(0.0, avail_text_w - actual_team_w - gap)
+                    title_text = fm.elidedText(
+                        options.text, Qt.TextElideMode.ElideRight, int(rem_title_w)
+                    )
+                    is_title_elided = title_text != options.text
+                else:
+                    team_text = ""
+                    actual_team_w = 0.0
+                    is_team_elided = True
+                    title_text = fm.elidedText(
+                        options.text, Qt.TextElideMode.ElideRight, int(avail_text_w)
+                    )
+                    is_title_elided = title_text != options.text
+
+            if actual_team_w > 0:
+                team_rect = QRectF(
+                    anchor_right - actual_team_w - 4.0,
+                    text_rect.top(),
+                    actual_team_w,
+                    text_rect.height(),
+                )
+        else:
+            title_text = fm.elidedText(
+                options.text, Qt.TextElideMode.ElideRight, int(avail_text_w)
+            )
+            is_title_elided = title_text != options.text
+
+        title_boundary = (team_rect.left() - 4.0) if team_rect else (anchor_right - 2.0)
+    else:
+        avail_text_w = max(0.0, lanes_left - text_rect.left() - 4.0)
+        title_text = fm.elidedText(
+            options.text, Qt.TextElideMode.ElideRight, int(avail_text_w)
+        )
+        is_title_elided = title_text != options.text
+        title_boundary = lanes_left
+
+    title_w = max(0.0, title_boundary - text_rect.left() - 2.0)
+    title_rect = QRectF(text_rect.left(), text_rect.top(), title_w, text_rect.height())
+
+    return RowGeometry(
+        is_compact_row=True,
+        is_child_leaf=False,
+        text_rect=text_rect,
+        title_rect=title_rect,
+        team_rect=team_rect,
+        lane_rects=lane_rects,
+        overflow_rect=overflow_rect,
+        hidden_count=hidden_count,
+        title_text=title_text,
+        team_text=team_text,
+        team_color=team_color,
+        is_title_elided=is_title_elided,
+        is_team_elided=is_team_elided,
+    )
