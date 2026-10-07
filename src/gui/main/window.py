@@ -595,8 +595,11 @@ class MainWindow(QMainWindow):
                 worker.wait(1000)
 
         chapters_widget = _safe_get(self, "chapters_widget")
-        if chapters_widget and hasattr(chapters_widget, "settings_widget"):
-            chapters_widget.settings_widget.flush_pending_settings()
+        if chapters_widget:
+            if hasattr(chapters_widget, "cancel_cache_workers"):
+                chapters_widget.cancel_cache_workers()
+            if hasattr(chapters_widget, "settings_widget"):
+                chapters_widget.settings_widget.flush_pending_settings()
         self._save_settings()
         cache = _safe_get(self, "cache")
         if cache:

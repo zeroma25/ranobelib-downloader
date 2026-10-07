@@ -399,6 +399,12 @@ class ChaptersWidget(QWidget):
                 cached = set()
             self.chapters_tree.set_cached_chapters(cached)
 
+    def cancel_cache_workers(self, timeout_ms: int = 2000) -> None:
+        """Отменяет активные операции кэширования в дереве глав и ожидает их завершения."""
+        if hasattr(self, "chapters_tree") and hasattr(self.chapters_tree, "cancel_cache_workers"):
+            self.chapters_tree.cancel_cache_workers(timeout_ms)
+
+
     def flush_filter_updates(self):
         """Принудительно выполняет отложенное обновление дерева глав."""
         if hasattr(self, "_filter_timer") and self._filter_timer.isActive():

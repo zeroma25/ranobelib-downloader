@@ -415,3 +415,55 @@ class DownloadService:
         finally:
             if novel_id is not None:
                 self.cleanup_temp_folder(novel_id, temp_dir)
+
+    def execute_cache_only(
+        self,
+        *,
+        novel_info: Mapping[str, Any],
+        chapters: Sequence[Mapping[str, Any]],
+        options: Optional[Union[DownloadOptions, Mapping[str, Any]]] = None,
+        branch_id: Optional[Union[str, int]] = None,
+        save_dir: Optional[str] = None,
+        all_chapters: Optional[Sequence[Mapping[str, Any]]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
+        on_progress: Optional[Callable[[str, int], None]] = None,
+        on_chapter_progress: Optional[Callable[[int, int, Dict[str, Any], float, float], None]] = None,
+        event_sink: Optional[EventSink] = None,
+        on_image_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> DownloadResult:
+        """Headless-выполнение сохранения глав новеллы в локальный кэш без создания файлов книг."""
+        from .branches import normalize_chapter_selections
+
+        if options is None:
+            opts = settings.snapshot(cache_chapters=True)
+        elif isinstance(options, DownloadOptions):
+            opts = options if options.cache_chapters else replace(options, cache_chapters=True)
+        elif isinstance(options, Mapping):
+            opts_dict = dict(options)
+            opts_dict["cache_chapters"] = True
+            opts = settings.snapshot(**opts_dict)
+        else:
+            raise TypeError(
+                f"Параметр options должен быть DownloadOptions или Mapping, получен {type(options).__name__}"
+            )
+
+        branch_id_str = str(branch_id) if branch_id is not None else None
+        norm_chapters = normalize_chapter_selections(chapters, default_branch_id=branch_id_str)
+
+        request = DownloadRequest.for_cache(
+            novel_info=novel_info,
+            chapters=norm_chapters,
+            options=opts,
+            branch_id=branch_id_str,
+            save_dir=save_dir,
+            all_chapters=all_chapters,
+        )
+
+        return self.execute(
+            request=request,
+            on_status=on_status,
+            on_progress=on_progress,
+            on_chapter_progress=on_chapter_progress,
+            event_sink=event_sink,
+            on_image_progress=on_image_progress,
+        )

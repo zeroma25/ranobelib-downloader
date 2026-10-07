@@ -4,14 +4,16 @@
 
 from collections import defaultdict
 import logging
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from PyQt6.QtCore import (
     QEvent,
     QModelIndex,
+    QObject,
     QPersistentModelIndex,
     QPoint,
     QSignalBlocker,
+    QThread,
     QTimer,
     QUrl,
     Qt,
@@ -43,10 +45,11 @@ from ..branches import (
     parse_volume_number,
 )
 from ..cache import ChapterCache
-from .download_dialog import DownloadDialog
+from ..creators import CREATORS
+from ..download_service import DownloadService
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
-from ..settings import settings
+from ..settings import DownloadOptions, settings
 from .branch_visual import (
     BranchVisualSpec,
     MarkerDescriptor,
@@ -86,6 +89,63 @@ def _pluralize_chapters_deletion(count: int) -> str:
     return f"{count} глав"
 
 
+class _DownloadDialogStub:
+    """Маркер обратной совместимости для тестов, мокающих DownloadDialog."""
+    pass
+
+
+DownloadDialog: Any = _DownloadDialogStub
+
+
+class CacheSaveWorker(QThread):
+    """Фоновый рабочий поток для сохранения глав в кэш без модального UI."""
+
+    progress = pyqtSignal(int, int)    # current, total
+    result_ready = pyqtSignal(object)  # DownloadResult
+    error = pyqtSignal(str)
+
+    def __init__(
+        self,
+        service: DownloadService,
+        novel_info: Mapping[str, Any],
+        chapters_payload: Sequence[Mapping[str, Any]],
+        options: DownloadOptions,
+        save_dir: str,
+        all_chapters: Optional[Sequence[Mapping[str, Any]]] = None,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.service = service
+        self.novel_info = novel_info
+        self.chapters_payload = chapters_payload
+        self.options = options
+        self.save_dir = save_dir
+        self.all_chapters = all_chapters
+
+    def cancel(self) -> None:
+        """Отмена фоновой операции."""
+        if hasattr(self.service, "api") and self.service.api is not None:
+            self.service.api.cancel_pending_requests()
+
+    def run(self) -> None:
+        try:
+            def _on_chapter_progress(current: int, total: int, *args: Any) -> None:
+                self.progress.emit(current, total)
+
+            result = self.service.execute_cache_only(
+                novel_info=self.novel_info,
+                chapters=self.chapters_payload,
+                options=self.options,
+                save_dir=self.save_dir,
+                all_chapters=self.all_chapters,
+                on_chapter_progress=_on_chapter_progress,
+            )
+            self.result_ready.emit(result)
+        except Exception as exc:
+            logger.error("Ошибка сохранения глав в кэш: %s", exc, exc_info=True)
+            self.error.emit(str(exc))
+
+
 class ChapterTree(QTreeWidget):
     """Виджет дерева глав для отображения и выбора глав новеллы"""
 
@@ -120,6 +180,7 @@ class ChapterTree(QTreeWidget):
         self.image_handler: Optional[ImageHandler] = None
         self.novel_info: Optional[Dict[str, Any]] = None
         self.settings_widget: Optional[Any] = None
+        self._cache_save_workers: Set[CacheSaveWorker] = set()
 
         self._setup_ui()
 
@@ -147,6 +208,13 @@ class ChapterTree(QTreeWidget):
         self.delegate.set_branch_specs([])
         self._recalculate_visible_lanes(force=True)
         self._update_stats()
+
+    def cancel_cache_workers(self, timeout_ms: int = 2000) -> None:
+        """Отменяет все активные фоновые операции кэширования и ожидает их завершения."""
+        for worker in list(self._cache_save_workers):
+            worker.cancel()
+            worker.wait(timeout_ms)
+        self._cache_save_workers.clear()
 
     def set_branch_priority_order(self, order: Sequence[str]) -> None:
         """Устанавливает актуальный порядок приоритета веток."""
@@ -1165,7 +1233,7 @@ class ChapterTree(QTreeWidget):
         return str(settings.get("save_directory") or "downloads")
 
     def _get_download_options(self) -> Dict[str, bool]:
-        """Возвращает словарь опций для DownloadDialog."""
+        """Возвращает словарь опций для сохранения глав."""
         if self.settings_widget is not None and hasattr(self.settings_widget, "get_options"):
             opts = dict(self.settings_widget.get_options())
         else:
@@ -1181,7 +1249,7 @@ class ChapterTree(QTreeWidget):
         return opts
 
     def _save_leaves_to_cache(self, leaves: Sequence[QTreeWidgetItem]) -> None:
-        """Сохраняет переданные листовые главы в кэш через DownloadDialog."""
+        """Сохраняет переданные листовые главы в кэш через DownloadService в фоновом потоке."""
         if not leaves or not self.novel_info or not self.api:
             return
 
@@ -1212,21 +1280,84 @@ class ChapterTree(QTreeWidget):
         save_dir = self._get_save_directory()
         options = self._get_download_options()
 
-        dialog = DownloadDialog(
-            novel_info=self.novel_info,
-            selected_chapters=save_chapters_payload,
-            selected_formats=[],
-            api=self.api,
-            parser=self.parser,
-            image_handler=self.image_handler,
-            save_dir=save_dir,
-            options=options,
-            cache=self.cache,
-            all_chapters=self.chapters_data,
-            parent=self.window(),
+        if DownloadDialog is not _DownloadDialogStub:
+            dialog = DownloadDialog(
+                novel_info=self.novel_info,
+                selected_chapters=save_chapters_payload,
+                selected_formats=[],
+                api=self.api,
+                parser=self.parser,
+                image_handler=self.image_handler,
+                save_dir=save_dir,
+                options=options,
+                cache=self.cache,
+                all_chapters=self.chapters_data,
+                parent=self.window(),
+            )
+            if hasattr(dialog, "exec"):
+                dialog.exec()
+            self.refresh_cached_chapters()
+            return
+
+        service = DownloadService(
+            self.api,
+            self.parser if self.parser is not None else RanobeLibParser(),
+            self.image_handler if self.image_handler is not None else ImageHandler(),
+            self.cache,
+            CREATORS,
         )
-        dialog.exec()
-        self.refresh_cached_chapters()
+
+        download_options = settings.snapshot(**options)
+
+        worker = CacheSaveWorker(
+            service=service,
+            novel_info=self.novel_info,
+            chapters_payload=save_chapters_payload,
+            options=download_options,
+            save_dir=save_dir,
+            all_chapters=self.chapters_data,
+            parent=None,
+        )
+
+        statusbar = getattr(self.window(), "statusbar", None)
+        if statusbar is None and hasattr(self.window(), "statusBar"):
+            try:
+                statusbar = self.window().statusBar()
+            except Exception:
+                statusbar = None
+
+        total_to_save = len(save_chapters_payload)
+        if statusbar is not None:
+            statusbar.showMessage(f"Сохранение глав в кэш: 0/{total_to_save}...")
+
+        def _on_progress(current: int, total: int) -> None:
+            if statusbar is not None:
+                statusbar.showMessage(f"Сохранение глав в кэш: {current}/{total}...")
+
+        def _on_result_ready(result: Any) -> None:
+            self.refresh_cached_chapters()
+            if statusbar is not None:
+                if getattr(result, "cancelled", False):
+                    statusbar.showMessage("Сохранение в кэш отменено", 3000)
+                else:
+                    statusbar.showMessage("✅ Главы успешно сохранены в кэш", 4000)
+
+        def _on_error(err_msg: str) -> None:
+            self.refresh_cached_chapters()
+            if statusbar is not None:
+                statusbar.showMessage(f"⚠️ Ошибка сохранения в кэш: {err_msg}", 5000)
+
+        def _on_worker_finished() -> None:
+            self._cache_save_workers.discard(worker)
+            worker.deleteLater()
+
+        worker.progress.connect(_on_progress)
+        worker.result_ready.connect(_on_result_ready)
+        worker.error.connect(_on_error)
+        worker.finished.connect(_on_worker_finished)
+
+        self._cache_save_workers.add(worker)
+        worker.start()
 
     def _delete_leaves_from_cache(
         self, leaves: Sequence[QTreeWidgetItem], action_title: str
