@@ -9,7 +9,7 @@ from PyQt6.QtCore import QPoint, QUrl, Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QMenu, QTreeWidgetItem
 
-from ..chapter_delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
+from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
 from ..preview_dialog import PreviewDialog
 
 logger = logging.getLogger(__name__)

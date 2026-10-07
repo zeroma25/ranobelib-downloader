@@ -18,7 +18,6 @@ from .geometry import (
 )
 from .item_delegate import ChapterItemDelegate
 from .painter import (
-    _get_elide_mode,
     draw_indicator_glyph,
     paint_delegate_row,
 )
@@ -36,7 +35,6 @@ __all__ = [
     "TeamFontCache",
     "calculate_row_geometry",
     "_get_team_font",
-    "_get_elide_mode",
     "draw_indicator_glyph",
     "paint_delegate_row",
     "ChapterItemDelegate",

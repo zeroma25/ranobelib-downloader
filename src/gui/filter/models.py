@@ -66,11 +66,6 @@ def get_row_hover_bg_color() -> str:
     return get_current_tokens().row_hover_bg
 
 
-def get_disabled_chip_text_color() -> str:
-    """Цвет текста отключенного чипа."""
-    return get_current_tokens().text_disabled
-
-
 @dataclass
 class TeamWidgetItem:
     """Внутреннее UI-состояние одной группы-команды."""

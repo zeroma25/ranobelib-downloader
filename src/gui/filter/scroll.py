@@ -2,8 +2,6 @@
 Компоненты области прокрутки и плавающих кнопок навигации для чипов.
 """
 
-from typing import Optional
-
 from PyQt6.QtCore import QByteArray, QRectF, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter
 from PyQt6.QtSvg import QSvgRenderer

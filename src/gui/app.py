@@ -7,7 +7,7 @@ import traceback
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from .main_window import MainWindow
+from .main import MainWindow
 from .theme import init_theme
 
 def _global_exception_handler(exc_type, exc_value, exc_traceback):

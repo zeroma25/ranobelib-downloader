@@ -30,8 +30,8 @@ from ..branch_visual import (
     BRANCH_SHAPES,
     BranchVisualSpec,
 )
-from ..chapter_tree import ChapterTree
-from ..filter_widget import TranslationFilterWidget
+from ..tree import ChapterTree
+from ..filter import TranslationFilterWidget
 from ..resources import (
     SVG_DESELECT_ALL,
     SVG_SELECT_ALL,
@@ -55,18 +55,6 @@ from .model import (
 from .range_popup import ChapterRangePopup, ChapterSearchLineEdit
 
 logger = logging.getLogger(__name__)
-
-
-def _get_current_tokens_compatible() -> Any:
-    """Возвращает токены с поддержкой обратной совместимости для патчей тестов chapters_widget."""
-    try:
-        import sys
-        shim = sys.modules.get("src.gui.chapters_widget")
-        if shim is not None and hasattr(shim, "get_current_tokens"):
-            return shim.get_current_tokens()
-    except Exception:
-        pass
-    return get_current_tokens()
 
 
 class ChaptersWidget(QWidget):
@@ -169,7 +157,7 @@ class ChaptersWidget(QWidget):
         stats_row.setSpacing(6)
 
         try:
-            stats_muted_color = _get_current_tokens_compatible().text_muted
+            stats_muted_color = get_current_tokens().text_muted
         except Exception:
             stats_muted_color = "#888888"
 
@@ -677,7 +665,7 @@ class ChaptersWidget(QWidget):
         self._last_stats = (total_chapters, total_translations, selected_translations)
         self._selected_chapters_count = selected_translations
         try:
-            stats_muted_color = _get_current_tokens_compatible().text_muted
+            stats_muted_color = get_current_tokens().text_muted
         except Exception:
             stats_muted_color = "#888888"
 

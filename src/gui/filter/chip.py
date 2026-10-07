@@ -2,7 +2,6 @@
 Виджеты чипа ветки перевода, кнопок меню и строк команд.
 """
 
-import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -45,14 +44,6 @@ from .models import (
     get_row_hover_bg_color,
 )
 from .popup import BranchTeamsPopup, TeamGridWidget
-
-
-def _get_repolish_fn() -> Any:
-    """Возвращает функцию repolish с поддержкой mock/patch в тестах через filter_widget."""
-    mod = sys.modules.get("src.gui.filter_widget")
-    if mod and hasattr(mod, "repolish"):
-        return getattr(mod, "repolish")
-    return repolish
 
 
 class TeamRowWidget(QToolButton):
@@ -451,7 +442,7 @@ class BranchChipWidget(QToolButton):
     def _start_drag(self):
         self._is_dragging = True
         set_widget_property(self, "dragging", True)
-        _get_repolish_fn()(self)
+        repolish(self)
 
         drag = QDrag(self)
         mime = QMimeData()
@@ -486,7 +477,7 @@ class BranchChipWidget(QToolButton):
             self._press_modifiers = Qt.KeyboardModifier.NoModifier
             self.setDown(False)
             set_widget_property(self, "dragging", False)
-            _get_repolish_fn()(self)
+            repolish(self)
 
     def _get_filter_widget(self) -> Optional[Any]:
         p = self.parent()
@@ -740,8 +731,8 @@ class BranchChipWidget(QToolButton):
         prev = self.property("empty")
         set_widget_property(self, "empty", is_empty)
         if self.property("empty") != prev:
-            _get_repolish_fn()(self.name_label)
-            _get_repolish_fn()(self.menu_button)
+            repolish(self.name_label)
+            repolish(self.menu_button)
 
     def _update_team_styles(self) -> None:
         """Обновляет визуальное оформление элементов команд без испускания сигналов изменения фильтров."""
@@ -779,11 +770,11 @@ class BranchChipWidget(QToolButton):
 
     def _set_menu_open(self, is_open: bool):
         set_widget_property(self, "menu_open", is_open)
-        _get_repolish_fn()(self.menu_button)
+        repolish(self.menu_button)
 
     def _update_active_property(self, active: bool):
         prev = self.property("active")
         set_widget_property(self, "active", active)
         if self.property("active") != prev:
-            _get_repolish_fn()(self.name_label)
-            _get_repolish_fn()(self.menu_button)
+            repolish(self.name_label)
+            repolish(self.menu_button)

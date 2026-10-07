@@ -38,7 +38,6 @@ from .models import (
     TOOLTIP_RESET_ORDER,
     BranchWidgetItem,
     TeamWidgetItem,
-    get_disabled_chip_text_color,
     get_focus_outline_color,
     get_row_hover_bg_color,
 )
@@ -88,7 +87,6 @@ __all__ = [
     "TOOLTIP_RESET_ORDER",
     "get_focus_outline_color",
     "get_row_hover_bg_color",
-    "get_disabled_chip_text_color",
     "get_disabled_popup_text_color",
     "get_team_badge_stylesheet",
     "get_disabled_team_badge_stylesheet",

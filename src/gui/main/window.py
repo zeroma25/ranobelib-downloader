@@ -32,8 +32,8 @@ from ...cache import ChapterCache
 from ...img import ImageHandler
 from ...parser import RanobeLibParser
 from ..auth_manager import AuthManager
-from ..chapters_widget import ChaptersWidget
-from ..download_dialog import DownloadDialog
+from ..chapters import ChaptersWidget
+from ..download import DownloadDialog
 from ..novel_info_drawer import NovelInfoDrawer
 from ..resources import SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
@@ -57,33 +57,6 @@ def _safe_get(obj: Any, attr: str, default: Any = None) -> Any:
         return getattr(obj, attr, default)
     except RuntimeError:
         return default
-
-
-def _resolve_qfiledialog():
-    """Разрешает класс QFileDialog с поддержкой моков patch('src.gui.main_window.QFileDialog')."""
-    import sys
-    shim = sys.modules.get("src.gui.main_window")
-    if shim is not None and hasattr(shim, "QFileDialog"):
-        return shim.QFileDialog
-    return QFileDialog
-
-
-def _resolve_download_dialog():
-    """Разрешает класс DownloadDialog с поддержкой моков patch('src.gui.main_window.DownloadDialog')."""
-    import sys
-    shim = sys.modules.get("src.gui.main_window")
-    if shim is not None and hasattr(shim, "DownloadDialog"):
-        return shim.DownloadDialog
-    return DownloadDialog
-
-
-def _resolve_show_error_message():
-    """Разрешает функцию show_error_message с поддержкой моков в src.gui.main_window."""
-    import sys
-    shim = sys.modules.get("src.gui.main_window")
-    if shim is not None and hasattr(shim, "show_error_message"):
-        return shim.show_error_message
-    return show_error_message
 
 
 class MainWindow(QMainWindow):
@@ -147,14 +120,10 @@ class MainWindow(QMainWindow):
 
     @property
     def novel_loader(self) -> NovelLoaderController:
-        """Контроллер загрузки новеллы (ленивая инициализация для совместимости с моками в тестах)."""
+        """Контроллер загрузки новеллы."""
         if "_novel_loader" not in self.__dict__:
             self._novel_loader = NovelLoaderController(self)
         return self._novel_loader
-
-    @novel_loader.setter
-    def novel_loader(self, value: NovelLoaderController) -> None:
-        self._novel_loader = value
 
     @property
     def settings_persistence(self) -> SettingsPersistence:
@@ -163,20 +132,12 @@ class MainWindow(QMainWindow):
             self._settings_persistence = SettingsPersistence()
         return self._settings_persistence
 
-    @settings_persistence.setter
-    def settings_persistence(self, value: SettingsPersistence) -> None:
-        self._settings_persistence = value
-
     @property
     def theme_controller(self) -> ThemeController:
         """Контроллер переключения тем оформления."""
         if "_theme_controller" not in self.__dict__:
             self._theme_controller = ThemeController()
         return self._theme_controller
-
-    @theme_controller.setter
-    def theme_controller(self, value: ThemeController) -> None:
-        self._theme_controller = value
 
     def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
         """Реакция на изменение темы оформления."""
@@ -545,20 +506,17 @@ class MainWindow(QMainWindow):
 
         save_dir = settings_widget.get_save_directory()
         if not save_dir:
-            qfiledialog_cls = _resolve_qfiledialog()
-            selected_dir = qfiledialog_cls.getExistingDirectory(self, "Выберите каталог для сохранения")
+            selected_dir = QFileDialog.getExistingDirectory(self, "Выберите каталог для сохранения")
             if not selected_dir:
                 return
             if not settings_widget.set_save_directory(selected_dir):
-                show_error_fn = _resolve_show_error_message()
-                show_error_fn(self, "Ошибка", "Не удалось подготовить выбранный каталог для сохранения")
+                show_error_message(self, "Ошибка", "Не удалось подготовить выбранный каталог для сохранения")
                 return
             save_dir = settings_widget.get_save_directory()
 
         options = settings_widget.get_options()
-        download_dialog_cls = _resolve_download_dialog()
 
-        download_dialog = download_dialog_cls(
+        download_dialog = DownloadDialog(
             novel_info,
             selected_chapters,
             selected_formats,

@@ -8,7 +8,7 @@ from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QTreeWidgetItem
 
 from ...branches import extract_branch_id, get_default_branch_chapters
-from ..chapter_delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
+from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
 
 
 def sync_volume_check_state(vol_item: Optional[QTreeWidgetItem]) -> None:

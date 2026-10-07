@@ -3,7 +3,6 @@
 """
 
 import logging
-import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from PyQt6.QtCore import QObject, QSignalBlocker, QThread, Qt, pyqtSignal
@@ -14,7 +13,7 @@ from ...download_service import DownloadService
 from ...parser import RanobeLibParser
 from ...img import ImageHandler
 from ...settings import DownloadOptions, settings
-from ..chapter_delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
+from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
 from ..utils import ask_confirmation
 
 logger = logging.getLogger(__name__)
@@ -32,21 +31,6 @@ def _pluralize_chapters_deletion(count: int) -> str:
         return f"{count} главы"
     return f"{count} глав"
 
-
-class _DownloadDialogStub:
-    """Маркер обратной совместимости для тестов, мокающих DownloadDialog."""
-    pass
-
-
-DownloadDialog: Any = _DownloadDialogStub
-
-
-def _get_confirmation_fn() -> Any:
-    """Возвращает функцию подтверждения с поддержкой monkeypatch в src.gui.chapter_tree."""
-    mod = sys.modules.get("src.gui.chapter_tree")
-    if mod and hasattr(mod, "ask_confirmation"):
-        return getattr(mod, "ask_confirmation")
-    return ask_confirmation
 
 
 class CacheSaveWorker(QThread):
@@ -158,7 +142,7 @@ class ChapterCacheController:
             return
 
         if not self.is_cache_enabled():
-            confirmed = _get_confirmation_fn()(
+            confirmed = ask_confirmation(
                 self.tree.window(),
                 "Использовать локальный кэш",
                 "Опция «Использовать локальный кэш» отключена. Включить её для сохранения в кэш?",
@@ -183,30 +167,6 @@ class ChapterCacheController:
 
         save_dir = self.get_save_directory()
         options = self.get_download_options()
-
-        # Динамическая проверка мока DownloadDialog для совместимости с тестами
-        mod = sys.modules.get("src.gui.chapter_tree")
-        tree_dialog = getattr(mod, "DownloadDialog", None) if mod else None
-        active_dialog = tree_dialog if (tree_dialog is not None and tree_dialog is not _DownloadDialogStub) else DownloadDialog
-
-        if active_dialog is not _DownloadDialogStub:
-            dialog = active_dialog(
-                novel_info=self.tree.novel_info,
-                selected_chapters=save_chapters_payload,
-                selected_formats=[],
-                api=self.tree.api,
-                parser=self.tree.parser,
-                image_handler=self.tree.image_handler,
-                save_dir=save_dir,
-                options=options,
-                cache=self.tree.cache,
-                all_chapters=self.tree.chapters_data,
-                parent=self.tree.window(),
-            )
-            if hasattr(dialog, "exec"):
-                dialog.exec()
-            self.tree.refresh_cached_chapters()
-            return
 
         service = DownloadService(
             self.tree.api,
@@ -288,7 +248,7 @@ class ChapterCacheController:
             chapters_word = _pluralize_chapters_deletion(count)
             message = f"Удалить из кэша {chapters_word}?"
 
-        if not _get_confirmation_fn()(self.tree.window(), action_title, message, default_no=True):
+        if not ask_confirmation(self.tree.window(), action_title, message, default_no=True):
             return
 
         keys_to_delete: List[Tuple[str, str, str]] = []

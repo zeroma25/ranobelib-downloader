@@ -50,7 +50,7 @@ from ..branch_visual import (
     OVERFLOW_WIDTH,
     get_team_group_color,
 )
-from ..chapter_delegate import (
+from ..delegate import (
     CHAPTER_KEY_ROLE,
     TRANSLATION_KEY_ROLE,
     MARKER_DESCRIPTORS_ROLE,
@@ -67,7 +67,6 @@ from .context_menu import ChapterTreeContextMenuBuilder
 from .selection import (
     cycle_chapter_checkbox,
     cycle_volume_checkbox,
-    get_canonical_translation_key_for_chapter,
     sync_volume_check_state,
     toggle_translation,
 )
@@ -586,12 +585,6 @@ class ChapterTree(QTreeWidget):
         """Циклирует состояние чекбокса главы: Ничего -> Перевод по умолчанию -> Все -> Ничего."""
         return cycle_chapter_checkbox(self, item)
 
-    def _get_canonical_translation_key_for_chapter(
-        self, item: QTreeWidgetItem
-    ) -> Optional[Tuple[str, str, str]]:
-        """Находит канонический ключ перевода для узла главы."""
-        return get_canonical_translation_key_for_chapter(self, item)
-
     def toggle_translation(self, trans_key: Tuple[str, str, str]) -> None:
         """Точечно инвертирует выбор конкретного перевода по клику на маркер ветки."""
         toggle_translation(self, trans_key)
@@ -791,37 +784,9 @@ class ChapterTree(QTreeWidget):
         """Формирует название главы для отображения и буфера обмена."""
         return self._context_menu_builder.get_chapter_title(chapter_data)
 
-    def _get_chapter_url(self, item: QTreeWidgetItem) -> Optional[str]:
-        """Формирует ссылку на главу на сайте ranobelib.me."""
-        return self._context_menu_builder.get_chapter_url(item)
-
-    def _copy_to_clipboard(self, text: str) -> None:
-        """Копирует текст в системный буфер обмена."""
-        self._context_menu_builder.copy_to_clipboard(text)
-
-    def _open_url(self, url: str) -> None:
-        """Открывает URL в браузере по умолчанию."""
-        self._context_menu_builder.open_url(url)
-
     def _open_preview(self, item: QTreeWidgetItem) -> None:
         """Открывает диалог предпросмотра главы."""
         self._context_menu_builder.open_preview(item)
-
-    def _is_cache_enabled(self) -> bool:
-        """Проверяет, включена ли опция использования локального кэша."""
-        return self._cache_controller.is_cache_enabled()
-
-    def _enable_cache_setting(self) -> None:
-        """Включает опцию использования локального кэша в настройках и UI."""
-        self._cache_controller.enable_cache_setting()
-
-    def _get_save_directory(self) -> str:
-        """Возвращает каталог сохранения."""
-        return self._cache_controller.get_save_directory()
-
-    def _get_download_options(self) -> Dict[str, bool]:
-        """Возвращает словарь опций для сохранения глав."""
-        return self._cache_controller.get_download_options()
 
     def _save_leaves_to_cache(self, leaves: Sequence[QTreeWidgetItem]) -> None:
         """Сохраняет переданные листовые главы в кэш через DownloadService в фоновом потоке."""
@@ -842,30 +807,6 @@ class ChapterTree(QTreeWidget):
     def _create_context_menu(self, position: QPoint) -> QMenu:
         """Создает и настраивает контекстное меню в зависимости от выбранного элемента."""
         return self._context_menu_builder.create_context_menu(position)
-
-    def _build_empty_space_menu(self, menu: QMenu) -> None:
-        """Строит контекстное меню для свободного пространства."""
-        self._context_menu_builder.build_empty_space_menu(menu)
-
-    def _build_volume_menu(self, menu: QMenu, item: QTreeWidgetItem) -> None:
-        """Строит контекстное меню при клике на том."""
-        self._context_menu_builder.build_volume_menu(menu, item)
-
-    def _build_multi_translation_chapter_menu(self, menu: QMenu, item: QTreeWidgetItem) -> None:
-        """Строит контекстное меню для узла главы с несколькими переводами."""
-        self._context_menu_builder.build_multi_translation_chapter_menu(menu, item)
-
-    def _build_single_chapter_menu(self, menu: QMenu, item: QTreeWidgetItem) -> None:
-        """Строит контекстное меню для одиночной главы или перевода."""
-        self._context_menu_builder.build_single_chapter_menu(menu, item)
-
-    def _build_multi_selection_menu(self, menu: QMenu, selected_items: Sequence[QTreeWidgetItem]) -> None:
-        """Строит контекстное меню при множественном выделении строк."""
-        self._context_menu_builder.build_multi_selection_menu(menu, selected_items)
-
-    def _adjust_selection_for_context_menu(self, position: QPoint) -> None:
-        """Нормализует выделение элементов перед показом контекстного меню."""
-        self._context_menu_builder.adjust_selection_for_context_menu(position)
 
     def _show_context_menu(self, position: QPoint):
         """Показывает контекстное меню для дерева глав."""

@@ -2,6 +2,6 @@
 Модуль графического интерфейса для RanobeLIB
 """
 
-from .main_window import MainWindow
+from .main import MainWindow
 
 __all__ = ["MainWindow"] 

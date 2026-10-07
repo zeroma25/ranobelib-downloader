@@ -40,15 +40,6 @@ def _safe_get(obj: Any, attr: str, default: Any = None) -> Any:
         return default
 
 
-def _resolve_worker_cls():
-    """Разрешает класс воркера с поддержкой моков patch('src.gui.main_window.NovelInfoWorker')."""
-    import sys
-    shim = sys.modules.get("src.gui.main_window")
-    if shim is not None and hasattr(shim, "NovelInfoWorker"):
-        return getattr(shim, "NovelInfoWorker")
-    return NovelInfoWorker
-
-
 class NovelInfoWorker(QThread):
     """Рабочий поток для загрузки информации о новелле"""
 
@@ -207,8 +198,7 @@ class NovelLoaderController:
             if hasattr(self.window, "__dict__"):
                 self.window.__dict__["_cover_thumb_cache"] = cover_cache
 
-        worker_cls = _resolve_worker_cls()
-        worker = worker_cls(
+        worker = NovelInfoWorker(
             api,
             _safe_get(self.window, "parser"),
             slug,

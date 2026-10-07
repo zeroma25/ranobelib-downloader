@@ -5,7 +5,7 @@
 from typing import Any, Tuple
 from PyQt6.QtCore import Qt
 
-from ..chapter_delegate import TRANSLATION_KEY_ROLE
+from ..delegate import TRANSLATION_KEY_ROLE
 
 
 def calculate_tree_stats(tree: Any) -> Tuple[int, int, int]:

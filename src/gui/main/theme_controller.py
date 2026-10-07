@@ -24,24 +24,6 @@ from ..utils import show_warning_message
 logger = logging.getLogger(__name__)
 
 
-def _get_set_theme_mode_fn():
-    """Разрешает set_theme_mode с поддержкой патчей тестов в src.gui.main_window."""
-    import sys
-    shim = sys.modules.get("src.gui.main_window")
-    if shim is not None and hasattr(shim, "set_theme_mode"):
-        return shim.set_theme_mode
-    return set_theme_mode
-
-
-def _get_show_warning_message_fn():
-    """Разрешает show_warning_message с поддержкой патчей тестов в src.gui.main_window."""
-    import sys
-    shim = sys.modules.get("src.gui.main_window")
-    if shim is not None and hasattr(shim, "show_warning_message"):
-        return shim.show_warning_message
-    return show_warning_message
-
-
 class ThemeController:
     """Контроллер управления режимами темы оформления (system, light, dark)."""
 
@@ -57,8 +39,7 @@ class ThemeController:
         next_idx = (order.index(curr) + 1) % len(order) if curr in order else 0
         next_mode = order[next_idx]
 
-        set_mode_fn = _get_set_theme_mode_fn()
-        applied = set_mode_fn(next_mode)
+        applied = set_theme_mode(next_mode)
         if not applied:
             logger.warning("Не удалось применить тему оформления: %s", next_mode)
             if statusbar:
@@ -74,8 +55,7 @@ class ThemeController:
 
         if not save_ok:
             logger.warning("Тема '%s' применена, но не сохранена в настройках", next_mode)
-            warn_fn = _get_show_warning_message_fn()
-            warn_fn(
+            show_warning_message(
                 parent_widget,
                 "Предупреждение",
                 "Тема оформления применена, но настройку не удалось сохранить на диск.",

@@ -20,7 +20,7 @@ from ..events import (
 )
 
 if TYPE_CHECKING:
-    from .download_dialog import DownloadWorker
+    from .download import DownloadWorker
 
 
 class QtEventSink:
