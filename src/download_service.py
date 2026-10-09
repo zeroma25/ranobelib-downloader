@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .cache import ChapterCache
+from .branches import count_canonical_volumes
 from .creators import CREATORS, BookCreator
 from .events import (
     CallbackEventSink,
@@ -154,6 +155,7 @@ def should_compress_images(
             compress_images=bool(options.get("compress_images", False)),
             add_translator=bool(options.get("add_translator", True)),
             group_by_volumes=bool(options.get("group_by_volumes", False)),
+            split_by_volumes=bool(options.get("split_by_volumes", False)),
         )
     else:
         opts = settings.snapshot()
@@ -178,6 +180,7 @@ class DownloadResult:
     created_files: Tuple[str, ...] = ()
     format_errors: Mapping[str, str] = field(default_factory=dict)
     cancelled: bool = False
+    completed_formats: Tuple[str, ...] = ()
 
 
 class DownloadService:
@@ -252,6 +255,7 @@ class DownloadService:
             sink = SafeEventSink(CompositeEventSink(sinks))
 
         created_files: List[str] = []
+        completed_formats: List[str] = []
         format_errors: Dict[str, str] = {}
 
         try:
@@ -316,13 +320,21 @@ class DownloadService:
             if request.cache_only:
                 sink.emit(StatusEvent(operation_id=operation_id, code="cache.completed", message="✅ Главы успешно сохранены в кэш"))
                 sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=100))
-                return DownloadResult(created_files=(), format_errors={}, cancelled=False)
+                return DownloadResult(
+                    created_files=(),
+                    format_errors={},
+                    cancelled=False,
+                    completed_formats=(),
+                )
 
             all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
-            total_volumes = processor.metadata_extractor.get_total_volume_count(
-                novel_info_copy,
-                list(all_chs),
-            )
+            if opts.split_by_volumes:
+                total_volumes = count_canonical_volumes(all_chs)
+            else:
+                total_volumes = processor.metadata_extractor.get_total_volume_count(
+                    novel_info_copy,
+                    list(all_chs),
+                )
             if request.all_chapters is None:
                 sink.emit(
                     MessageEvent(
@@ -370,9 +382,10 @@ class DownloadService:
                     sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=fmt_id, current=idx + 1, total=total_formats))
                     continue
 
+                format_files: List[str] = []
                 try:
                     creator = creator_cls(processor)
-                    filename = creator.create(
+                    gen = creator.create(
                         novel_info_copy,
                         chapters_list,
                         request.branch_id,
@@ -380,14 +393,51 @@ class DownloadService:
                         prepared_chapters=prepared_chapters,
                         total_volumes=total_volumes,
                     )
-                    created_files.append(filename)
-                    if self.api.cancellation_event.is_set() is True:
-                        raise OperationCancelledError("Операция отменена")
+                    if isinstance(gen, (str, bytes)) or not hasattr(gen, "__iter__"):
+                        raise TypeError(
+                            f"creator.create() вернул {type(gen).__name__} вместо итератора путей"
+                        )
+
+                    for filename in gen:
+                        created_files.append(filename)
+                        format_files.append(filename)
+                        sink.emit(
+                            StatusEvent(
+                                operation_id=operation_id,
+                                code="file.created",
+                                context={"format": str(fmt_id), "filename": filename},
+                            )
+                        )
+                        if self.api.cancellation_event.is_set() is True:
+                            raise OperationCancelledError("Операция отменена")
+
+                    if not format_files:
+                        raise RuntimeError(f"Формат {fmt_id} не создал ни одного файла")
+
+                    completed_formats.append(fmt_id)
                     created_format_name = getattr(creator, "format_name", None)
                     if not isinstance(created_format_name, str):
                         created_format_name = str(fmt_id)
-                    sink.emit(StatusEvent(operation_id=operation_id, code="format.created", message=f"✅ {created_format_name} успешно создан", context={"filename": filename, "format": created_format_name}))
-                    sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=str(fmt_id), current=idx + 1, total=total_formats))
+                    sink.emit(
+                        StatusEvent(
+                            operation_id=operation_id,
+                            code="format.created",
+                            message=f"✅ {created_format_name} успешно создан",
+                            context={
+                                "filename": format_files[0],
+                                "format": created_format_name,
+                                "paths": tuple(format_files),
+                            },
+                        )
+                    )
+                    sink.emit(
+                        FormatProgressEvent(
+                            operation_id=operation_id,
+                            format_name=str(fmt_id),
+                            current=idx + 1,
+                            total=total_formats,
+                        )
+                    )
                 except OperationCancelledError:
                     raise
                 except Exception as exc:
@@ -395,8 +445,25 @@ class DownloadService:
                     fmt_name = getattr(creator_cls, "format_name", None)
                     if not isinstance(fmt_name, str):
                         fmt_name = str(fmt_id)
-                    sink.emit(FormatFailedEvent(operation_id=operation_id, format_name=fmt_name, error=str(exc)))
-                    sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=str(fmt_id), current=idx + 1, total=total_formats))
+                    sink.emit(
+                        FormatFailedEvent(
+                            operation_id=operation_id,
+                            format_name=fmt_name,
+                            error=str(exc),
+                            context={"paths": tuple(format_files)},
+                        )
+                    )
+                    sink.emit(
+                        FormatProgressEvent(
+                            operation_id=operation_id,
+                            format_name=str(fmt_id),
+                            current=idx + 1,
+                            total=total_formats,
+                        )
+                    )
+
+            if self.api.cancellation_event.is_set() is True:
+                raise OperationCancelledError("Операция отменена")
 
             sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=100))
 
@@ -404,6 +471,7 @@ class DownloadService:
                 created_files=tuple(created_files),
                 format_errors=format_errors,
                 cancelled=False,
+                completed_formats=tuple(completed_formats),
             )
 
         except OperationCancelledError:
@@ -411,6 +479,7 @@ class DownloadService:
                 created_files=tuple(created_files),
                 format_errors=format_errors,
                 cancelled=True,
+                completed_formats=tuple(completed_formats),
             )
         finally:
             if novel_id is not None:

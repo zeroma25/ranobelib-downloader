@@ -96,6 +96,7 @@ class Settings:
             "compress_images": True,
             "add_translator": False,
             "group_by_volumes": True,
+            "split_by_volumes": False,
             "save_directory": "downloads",
             "selected_formats": ["EPUB"],
             "theme_mode": DEFAULT_THEME_MODE,
@@ -217,6 +218,7 @@ class DownloadOptions:
     compress_images: bool
     add_translator: bool
     group_by_volumes: bool
+    split_by_volumes: bool
 
     @classmethod
     def from_settings(cls, s: "Settings", **overrides: Any) -> "DownloadOptions":

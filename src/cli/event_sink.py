@@ -3,7 +3,7 @@ CLI EventSink для вывода событий pipeline в консоль и �
 """
 
 import threading
-from typing import Optional
+from typing import Mapping, Optional
 from tqdm import tqdm
 
 from ..events import (
@@ -42,7 +42,15 @@ class CLIEventSink:
                 if event.message:
                     self._write_line(event.message)
             elif isinstance(event, FormatFailedEvent):
-                self._write_line(f"❌ {event.format_name} не создан")
+                paths = (
+                    event.context.get("paths")
+                    if isinstance(event.context, (dict, Mapping))
+                    else None
+                )
+                if paths and len(paths) > 0:
+                    self._write_line(f"❌ {event.format_name} не завершен: {event.error} (создано файлов: {len(paths)})")
+                else:
+                    self._write_line(f"❌ {event.format_name} не создан")
             elif isinstance(event, NetworkRetryEvent):
                 error_type = f"Ошибка HTTP {event.status_code}" if event.status_code else "Ошибка соединения"
                 delay_str = f" через {event.delay:.1f} сек..." if event.delay > 0 else "..."

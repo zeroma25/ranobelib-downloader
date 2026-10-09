@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
-from ..events import StatusEvent
 from .base import BookCreator
 
 
@@ -18,37 +17,25 @@ class TxtCreator(BookCreator):
     extension = "txt"
     description = "Простой текст без форматирования и изображений"
 
-    def create(
+    def _create_single(
         self,
         novel_info: Dict[str, Any],
-        chapters_data: List[Dict[str, Any]],
-        selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
         *,
-        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
-        total_volumes: Optional[int] = None,
+        prepared_chapters: List[Dict[str, Any]],
+        total_volumes: int,
+        image_folder: str,
+        volume_key: Optional[str],
+        volume_label: Optional[str],
     ) -> str:
-        """Создание TXT файла с главами новеллы."""
+        """Создание одного TXT файла."""
         self._check_cancelled()
-        _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
-
-        if prepared_chapters is None:
-            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-                novel_info, chapters_data, selected_branch_id, image_folder
-            )
-
-        self.event_sink.emit(
-            StatusEvent(
-                operation_id=self.operation_id,
-                code="format.creating",
-                message=f"📦 Создание {self.format_name}...",
-                context={"format": self.format_name},
-            )
-        )
-
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
-        
-        with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as txt_filename:
+        name_suffix = f" — {volume_label}" if volume_label else ""
+
+        with self.processor.file_manager.safe_filename_context(
+            title, self.extension, save_dir, name_suffix=name_suffix
+        ) as txt_filename:
             with open(txt_filename, "w", encoding="utf-8") as f:
                 self._write_text_content(f, novel_info, prepared_chapters, total_volumes)
                 self._check_cancelled()

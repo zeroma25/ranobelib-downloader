@@ -4,7 +4,7 @@
 
 import os
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from .steps import FileResult, PipelineStep, StepState
 
@@ -25,6 +25,35 @@ class StepController:
     def _notify(self, key: str) -> None:
         if self.on_step_updated and key in self.steps:
             self.on_step_updated(key, self.steps[key])
+
+    def _build_file_result(
+        self, format_id: str, paths: Sequence[str]
+    ) -> Optional[FileResult]:
+        """Создает FileResult с суммарным размером файлов."""
+        unique_paths = []
+        seen = set()
+        for p in paths:
+            if p and p not in seen:
+                seen.add(p)
+                unique_paths.append(p)
+        if not unique_paths:
+            return None
+        total_size: Optional[int] = 0
+        for p in unique_paths:
+            if os.path.exists(p):
+                try:
+                    sz = os.path.getsize(p)
+                    if total_size is not None:
+                        total_size += sz
+                except OSError:
+                    total_size = None
+            else:
+                total_size = None
+        return FileResult(
+            format_id=format_id,
+            paths=tuple(unique_paths),
+            size_bytes=total_size,
+        )
 
     def start_step(self, key: str) -> bool:
         """Перевод шага в состояние RUNNING."""
@@ -72,7 +101,8 @@ class StepController:
         if step.started_at is None:
             step.started_at = step.finished_at
         step.error = error
-        step.file_result = file_result
+        if file_result is not None or step.file_result is None:
+            step.file_result = file_result
         self._notify(key)
         return True
 
@@ -111,21 +141,38 @@ class StepController:
             if fmt_key in self.steps:
                 self.start_step(fmt_key)
 
-        elif code == "format.created":
+        elif code == "file.created":
             fmt = str(ctx.get("format", ""))
             filename = str(ctx.get("filename", ""))
             fmt_key = f"format:{fmt}"
+            if fmt_key in self.steps and filename:
+                step = self.steps[fmt_key]
+                existing_paths = list(step.file_result.paths) if step.file_result else []
+                if filename not in existing_paths:
+                    existing_paths.append(filename)
+                step.file_result = self._build_file_result(fmt, existing_paths)
+                if step.state == StepState.PENDING:
+                    self.start_step(fmt_key)
+                else:
+                    self._notify(fmt_key)
 
-            size_bytes = None
-            if filename and os.path.exists(filename):
-                try:
-                    size_bytes = os.path.getsize(filename)
-                except OSError:
-                    size_bytes = None
-
-            file_res = FileResult(format_id=fmt, path=filename, size_bytes=size_bytes)
+        elif code == "format.created":
+            fmt = str(ctx.get("format", ""))
+            filename = str(ctx.get("filename", ""))
+            raw_paths = ctx.get("paths")
+            fmt_key = f"format:{fmt}"
             if fmt_key in self.steps:
-                self.finish_step(fmt_key, StepState.COMPLETED, file_result=file_res)
+                step = self.steps[fmt_key]
+                existing_paths = list(step.file_result.paths) if step.file_result else []
+                if isinstance(raw_paths, (list, tuple)):
+                    for p in raw_paths:
+                        if p and str(p) not in existing_paths:
+                            existing_paths.append(str(p))
+                elif filename and filename not in existing_paths:
+                    existing_paths.append(filename)
+                file_res = self._build_file_result(fmt, existing_paths)
+                if step.state != StepState.FAILED:
+                    self.finish_step(fmt_key, StepState.COMPLETED, file_result=file_res)
 
     def handle_format_failed(self, format_name: str, error: str) -> None:
         """Обработка ошибки создания конкретного формата."""
@@ -173,68 +220,86 @@ class StepController:
         created_files: List[str],
         is_cancelled: bool = False,
         format_errors: Optional[Dict[str, str]] = None,
+        completed_formats: Sequence[str] = (),
     ) -> None:
         """Обработка завершения загрузки: перевод оставшихся шагов в терминальные состояния."""
         errors = format_errors or {}
+        completed_fmts_set = set(completed_formats)
 
         if is_cancelled:
-            for key, step in list(self.steps.items()):
-                if step.state == StepState.RUNNING:
-                    self.finish_step(key, StepState.CANCELLED)
-                elif step.state == StepState.PENDING:
-                    self.finish_step(key, StepState.SKIPPED)
+            for key in ("prepare", "chapters", "images"):
+                if key in self.steps:
+                    st = self.steps[key]
+                    if st.state == StepState.RUNNING:
+                        self.finish_step(key, StepState.CANCELLED)
+                    elif st.state == StepState.PENDING:
+                        self.finish_step(key, StepState.SKIPPED)
         else:
-            if "prepare" in self.steps and self.steps["prepare"].state not in (
-                StepState.COMPLETED,
-                StepState.FAILED,
-            ):
-                self.finish_step("prepare", StepState.COMPLETED)
-            if "chapters" in self.steps and self.steps["chapters"].state not in (
-                StepState.COMPLETED,
-                StepState.FAILED,
-            ):
-                self.finish_step("chapters", StepState.COMPLETED)
-            if "images" in self.steps and self.steps["images"].state not in (
-                StepState.COMPLETED,
-                StepState.FAILED,
-                StepState.SKIPPED,
-            ):
-                self.finish_step("images", StepState.COMPLETED)
+            for key in ("prepare", "chapters", "images"):
+                if key in self.steps:
+                    st = self.steps[key]
+                    if st.state not in (
+                        StepState.COMPLETED,
+                        StepState.FAILED,
+                        StepState.SKIPPED,
+                    ):
+                        self.finish_step(key, StepState.COMPLETED)
 
-            for fmt in self.selected_formats:
-                fmt_key = f"format:{fmt}"
-                if fmt_key in self.steps:
-                    step = self.steps[fmt_key]
-                    if fmt in errors and step.state != StepState.FAILED:
-                        self.finish_step(fmt_key, StepState.FAILED, error=errors[fmt])
-                    elif step.state != StepState.COMPLETED and step.state != StepState.FAILED:
-                        matched_path = None
-                        for path in created_files:
-                            ext = os.path.splitext(path)[1].lstrip(".").upper()
-                            if ext == fmt.upper():
-                                matched_path = path
-                                break
+        for fmt in self.selected_formats:
+            fmt_key = f"format:{fmt}"
+            if fmt_key not in self.steps:
+                continue
+            step = self.steps[fmt_key]
 
-                        if matched_path:
-                            size_bytes = None
-                            if os.path.exists(matched_path):
-                                try:
-                                    size_bytes = os.path.getsize(matched_path)
-                                except OSError:
-                                    size_bytes = None
+            fmt_files: List[str] = []
+            for path in created_files:
+                ext = os.path.splitext(path)[1].lstrip(".").upper()
+                if ext == fmt.upper() and path not in fmt_files:
+                    fmt_files.append(path)
 
-                            self.finish_step(
-                                fmt_key,
-                                StepState.COMPLETED,
-                                file_result=FileResult(
-                                    format_id=fmt,
-                                    path=matched_path,
-                                    size_bytes=size_bytes,
-                                ),
-                            )
-                        else:
-                            err_msg = errors.get(fmt, "Файл не был создан")
-                            self.finish_step(fmt_key, StepState.FAILED, error=err_msg)
+            file_res = self._build_file_result(fmt, fmt_files) if fmt_files else None
+
+            was_started = (
+                step.state in (
+                    StepState.RUNNING,
+                    StepState.COMPLETED,
+                    StepState.FAILED,
+                    StepState.CANCELLED,
+                )
+                or bool(step.file_result and step.file_result.paths)
+            )
+
+            if fmt in errors:
+                final_state = StepState.FAILED
+                final_error = errors[fmt]
+            elif is_cancelled:
+                if fmt in completed_fmts_set and fmt_files:
+                    final_state = StepState.COMPLETED
+                    final_error = None
+                elif fmt_files or was_started:
+                    final_state = StepState.CANCELLED
+                    final_error = None
+                else:
+                    final_state = StepState.SKIPPED
+                    final_error = None
+            else:
+                if fmt_files:
+                    final_state = StepState.COMPLETED
+                    final_error = None
+                else:
+                    final_state = StepState.FAILED
+                    final_error = errors.get(fmt, "Файл не был создан")
+
+            now = time.monotonic()
+            if step.started_at is None:
+                step.started_at = now
+            if step.finished_at is None:
+                step.finished_at = now
+
+            step.state = final_state
+            step.error = final_error
+            step.file_result = file_res
+            self._notify(fmt_key)
 
     def handle_error(self, error_message: str) -> None:
         """Перевод выполняющихся шагов в FAILED, а ожидающих в SKIPPED при фатальной ошибке."""

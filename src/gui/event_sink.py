@@ -2,7 +2,7 @@
 Qt EventSink адаптер для трансляции событий pipeline в Qt-сигналы DownloadWorker.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 from ..events import (
     ChapterProgressEvent,
@@ -52,7 +52,20 @@ class QtEventSink:
         elif isinstance(event, FormatFailedEvent):
             self.worker.has_errors = True
             self.worker.format_failed.emit(event.format_name, event.error)
-            self.worker.warning_event.emit(f"❌ {event.format_name} не создан: {event.error}", True)
+            paths = (
+                event.context.get("paths")
+                if isinstance(event.context, (dict, Mapping))
+                else None
+            )
+            if paths and len(paths) > 0:
+                self.worker.warning_event.emit(
+                    f"❌ {event.format_name} не завершен: {event.error} (создано файлов: {len(paths)})",
+                    True,
+                )
+            else:
+                self.worker.warning_event.emit(
+                    f"❌ {event.format_name} не создан: {event.error}", True
+                )
 
         elif isinstance(event, ChapterSkippedEvent):
             reason = f": {event.reason}" if event.reason else ""

@@ -468,11 +468,15 @@ class DownloadDialog(QDialog):
 
         is_cancelled = self.download_worker.is_cancelled if self.download_worker else False
         format_errors = self.download_worker.format_errors if self.download_worker else {}
+        completed_formats = (
+            self.download_worker.completed_formats if self.download_worker else ()
+        )
 
         self.step_controller.handle_download_finished(
             created_files=created_files,
             is_cancelled=is_cancelled,
             format_errors=format_errors,
+            completed_formats=completed_formats,
         )
 
         self.close_btn.setText("Закрыть")

@@ -406,6 +406,8 @@ class CallbackEventSink:
     def emit(self, event: PipelineEvent) -> None:
         try:
             if isinstance(event, StatusEvent):
+                if event.code == "file.created" and not event.message:
+                    return
                 msg = event.message or event.code
                 if self._on_status:
                     self._on_status(msg)

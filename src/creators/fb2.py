@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
-from ..events import ImageWarningEvent, StatusEvent
+from ..events import ImageWarningEvent
 from .base import BookCreator
 
 
@@ -110,31 +110,31 @@ class Fb2Creator(BookCreator):
         "section", "article", "h1", "h2", "h3", "h4", "h5", "h6",
     }
 
-    def create(
+    def _create_single(
         self,
         novel_info: Dict[str, Any],
-        chapters_data: List[Dict[str, Any]],
-        selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
         *,
-        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
-        total_volumes: Optional[int] = None,
+        prepared_chapters: List[Dict[str, Any]],
+        total_volumes: int,
+        image_folder: str,
+        volume_key: Optional[str],
+        volume_label: Optional[str],
     ) -> str:
-        """Создание FB2-файла с главами новеллы."""
+        """Создание одного FB2-файла."""
         self._check_cancelled()
-        _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
-
-        if prepared_chapters is None:
-            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-                novel_info, chapters_data, selected_branch_id, image_folder
-            )
         cover_filename = novel_info.get("cover_filename")
 
-        description_xml = self._build_description_xml(novel_info, cover_filename)
+        description_xml = self._build_description_xml(
+            novel_info, cover_filename, volume_key=volume_key
+        )
 
         title = self.processor.metadata_extractor.extract_title_author_summary(novel_info)[0]
-        
-        with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as fb2_filename:
+        name_suffix = f" — {volume_label}" if volume_label else ""
+
+        with self.processor.file_manager.safe_filename_context(
+            title, self.extension, save_dir, name_suffix=name_suffix
+        ) as fb2_filename:
             with open(fb2_filename, "w", encoding="utf-8") as f:
                 f.write('<?xml version="1.0" encoding="utf-8"?>\n')
                 f.write(f'<FictionBook xmlns="{self._FB2_NAMESPACE}" xmlns:l="{self._XLINK_NAMESPACE}">\n')
@@ -273,7 +273,13 @@ class Fb2Creator(BookCreator):
         inner = element.decode_contents().strip()
         return [f"<p>{inner}</p>"] if inner else []
 
-    def _build_description_xml(self, novel_info: Dict[str, Any], cover_filename: Optional[str]) -> str:
+    def _build_description_xml(
+        self,
+        novel_info: Dict[str, Any],
+        cover_filename: Optional[str],
+        *,
+        volume_key: Optional[str] = None,
+    ) -> str:
         """Создание XML-блока <description> для FB2."""
         title, author, annotation, genres = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         year = self.processor.metadata_extractor.extract_year(novel_info) or str(datetime.datetime.now().year)
@@ -351,7 +357,7 @@ class Fb2Creator(BookCreator):
     <program-used>{self._PROGRAM_NAME}</program-used>
     <date value="{doc_date}">{doc_date}</date>
     {src_url_xml}
-    <id>ranobelib-{novel_info.get('id')}</id>
+    <id>{self._document_id(novel_info, volume_key)}</id>
     <version>1.0</version>
   </document-info>
 </description>"""
@@ -368,15 +374,6 @@ class Fb2Creator(BookCreator):
         all_referenced_images: Set[str] = set()
 
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
-
-        self.event_sink.emit(
-            StatusEvent(
-                operation_id=self.operation_id,
-                code="format.creating",
-                message="📦 Создание FB2...",
-                context={"format": "FB2"},
-            )
-        )
         
         for i, prep in enumerate(prepared_chapters, 1):
             self._check_cancelled()

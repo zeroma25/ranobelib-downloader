@@ -20,6 +20,7 @@ from .branches import (
     extract_branch_id,
     find_branch,
     format_team_names,
+    normalize_volume_key,
     parse_chapter_number,
     parse_volume_number,
 )
@@ -101,23 +102,62 @@ class FileManager:
         )
         return downloads_dir, image_folder
 
-    def _sanitize_stem(self, title: str) -> str:
-        """Очистка имени файла от запрещенных символов и ограничение длины."""
-        stem = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "", title)
-        stem = re.sub(r"\s+", " ", stem).strip(" .")
+    def _sanitize_stem(self, title: str, *, name_suffix: str = "") -> str:
+        """Очистка имени файла от запрещенных символов и ограничение длины с защищенным суффиксом."""
+        clean_suffix = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "", name_suffix)
+        if clean_suffix:
+            has_leading_space = clean_suffix.startswith(" ")
+            clean_suffix = re.sub(r"\s+", " ", clean_suffix).rstrip(" .")
+            if has_leading_space and not clean_suffix.startswith(" "):
+                clean_suffix = f" {clean_suffix}"
+        else:
+            clean_suffix = ""
+
+        suffix_bytes = len(clean_suffix.encode("utf-8"))
+        max_title_bytes = self._MAX_STEM_UTF8_BYTES - suffix_bytes
+        if max_title_bytes < 1:
+            raise ValueError(
+                f"Суффикс имени файла слишком длинный ({suffix_bytes} байт) "
+                f"и не оставляет места для названия в лимите {self._MAX_STEM_UTF8_BYTES} байт."
+            )
+
+        clean_title = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "", title)
+        clean_title = re.sub(r"\s+", " ", clean_title).strip(" .")
+        clean_title = clean_title or "Без названия"
+
+        encoded_title = clean_title.encode("utf-8")
+        if len(encoded_title) > max_title_bytes:
+            truncated = encoded_title[:max_title_bytes].decode("utf-8", errors="ignore").strip(" .")
+            clean_title = truncated or encoded_title[:max_title_bytes].decode("utf-8", errors="ignore")
+            if not clean_title:
+                raise ValueError("Суффикс имени файла не оставляет места для названия.")
+
+        stem = f"{clean_title}{clean_suffix}"
         if stem.split(".")[0].upper() in self._WINDOWS_RESERVED:
-            stem = f"_{stem}"
-        encoded = stem.encode("utf-8")
-        if len(encoded) > self._MAX_STEM_UTF8_BYTES:
-            stem = encoded[:self._MAX_STEM_UTF8_BYTES].decode("utf-8", errors="ignore").strip(" .")
+            if len(f"_{stem}".encode("utf-8")) > self._MAX_STEM_UTF8_BYTES:
+                allowed_title_bytes = max_title_bytes - 1
+                if allowed_title_bytes < 1:
+                    raise ValueError("Суффикс имени файла не оставляет места для названия.")
+                truncated = encoded_title[:allowed_title_bytes].decode("utf-8", errors="ignore").strip(" .")
+                clean_title = truncated or encoded_title[:allowed_title_bytes].decode("utf-8", errors="ignore")
+                if not clean_title:
+                    raise ValueError("Суффикс имени файла не оставляет места для названия.")
+            stem = f"_{clean_title}{clean_suffix}"
         return stem or "Без названия"
 
-    def get_safe_filename(self, title: str, extension: str, save_dir: Optional[str] = None) -> str:
+    def get_safe_filename(
+        self,
+        title: str,
+        extension: str,
+        save_dir: Optional[str] = None,
+        *,
+        name_suffix: str = "",
+    ) -> str:
         """Создание безопасного имени файла и обеспечение его уникальности."""
         downloads_dir = save_dir if save_dir else settings.get("save_directory")
         os.makedirs(downloads_dir, exist_ok=True)
         
-        stem = self._sanitize_stem(title)
+        stem = self._sanitize_stem(title, name_suffix=name_suffix)
         
         for counter in range(0, 1000):
             suffix = "" if counter == 0 else f" ({counter})"
@@ -132,9 +172,16 @@ class FileManager:
         raise OSError(f"Не удалось подобрать уникальное имя для «{stem}»")
 
     @contextmanager
-    def safe_filename_context(self, title: str, extension: str, save_dir: Optional[str] = None):
+    def safe_filename_context(
+        self,
+        title: str,
+        extension: str,
+        save_dir: Optional[str] = None,
+        *,
+        name_suffix: str = "",
+    ):
         """Контекстный менеджер для безопасного создания файла с удалением при ошибке."""
-        path = self.get_safe_filename(title, extension, save_dir)
+        path = self.get_safe_filename(title, extension, save_dir, name_suffix=name_suffix)
         try:
             yield path
         except Exception:
@@ -613,7 +660,8 @@ class ChapterLoader:
                     raise
                 except Exception as exc:
                     num = str(ch_data.get("chapter", {}).get("number", "?"))
-                    vol = str(ch_data.get("chapter", {}).get("volume", "0"))
+                    raw_vol = ch_data.get("chapter", {}).get("volume", "0") if isinstance(ch_data.get("chapter"), Mapping) else "0"
+                    vol = str(raw_vol)
                     failed.append(num)
                     sink.emit(
                         ChapterSkippedEvent(
@@ -626,6 +674,7 @@ class ChapterLoader:
                     )
                     prep = {
                         "volume": vol,
+                        "canonical_volume": normalize_volume_key(raw_vol),
                         "number": num,
                         "name": ch_data.get("chapter", {}).get("name"),
                         "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
@@ -793,8 +842,12 @@ class ChapterLoader:
         ch_info = ch_data.get("chapter", {}) if isinstance(ch_data, Mapping) else {}
         branch = ch_data.get("branch") if isinstance(ch_data, Mapping) else None
 
-        volume = str(ch_info.get("volume", "0"))
-        number = str(ch_info.get("number", "0"))
+        raw_volume = ch_info.get("volume", "0")
+        volume = str(raw_volume)
+        canonical_volume = normalize_volume_key(raw_volume)
+
+        raw_number = ch_info.get("number", "0")
+        number = str(raw_number)
         branch_id = extract_branch_id(branch)
 
         novel_id = str(novel_info.get("id"))
@@ -838,6 +891,7 @@ class ChapterLoader:
 
         return {
             "volume": volume,
+            "canonical_volume": canonical_volume,
             "number": number,
             "name": chapter_name,
             "html": processed_html,

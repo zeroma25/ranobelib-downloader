@@ -60,12 +60,8 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
 
 def _print_download_summary(result: DownloadResult) -> None:
     """Печать итогового отчета о созданных файлах и ошибках форматов в CLI."""
-    if result.cancelled:
-        print("\n⛔️ Прервано пользователем.")
-        return
-
     if result.created_files:
-        if result.format_errors:
+        if result.format_errors or result.cancelled:
             print("\n📁 Успешно созданы файлы:")
         else:
             print("\n📁 Созданы файлы:")
@@ -76,7 +72,10 @@ def _print_download_summary(result: DownloadResult) -> None:
         print("\n❌ Не удалось создать форматы:")
         for fmt, err in result.format_errors.items():
             print(f"• {fmt}: {err}")
-    elif not result.created_files:
+
+    if result.cancelled:
+        print("\n⛔️ Прервано пользователем.")
+    elif not result.created_files and not result.format_errors:
         print("\n❌ Ни одного файла не было создано")
 
 

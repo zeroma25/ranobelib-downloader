@@ -409,3 +409,27 @@ def parse_volume_number(volume_str: Any) -> tuple:
         return (0, int(str(volume_str)))
     except (TypeError, ValueError):
         return (1, str(volume_str))
+
+
+def normalize_volume_key(value: Any) -> str:
+    """Канонический номер тома: преобразование в строку, strip пробелов, замена пустой строки или 'None' на '0'."""
+    if value is None:
+        return "0"
+    val_str = str(value).strip()
+    if val_str == "" or val_str.lower() == "none":
+        return "0"
+    return val_str
+
+
+def count_canonical_volumes(chapters: Sequence[Mapping[str, Any]]) -> int:
+    """Подсчет количества уникальных канонических томов среди глав (минимум 1)."""
+    keys = set()
+    for item in chapters:
+        if not isinstance(item, (dict, Mapping)):
+            continue
+        ch = item.get("chapter", item) if isinstance(item.get("chapter"), (dict, Mapping)) else item
+        raw_vol = ch.get("volume", "0") if isinstance(ch, (dict, Mapping)) else "0"
+        if raw_vol is None:
+            raw_vol = "0"
+        keys.add(normalize_volume_key(raw_vol))
+    return max(len(keys), 1)

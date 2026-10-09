@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup, Tag
 
-from ..events import ImageWarningEvent, StatusEvent
+from ..events import ImageWarningEvent
 from .base import BookCreator
 
 
@@ -22,38 +22,26 @@ class HtmlCreator(BookCreator):
     extension = "html"
     description = "Веб-страница со встроенными изображениями для чтения в браузере"
 
-    def create(
+    def _create_single(
         self,
         novel_info: Dict[str, Any],
-        chapters_data: List[Dict[str, Any]],
-        selected_branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
         *,
-        prepared_chapters: Optional[List[Dict[str, Any]]] = None,
-        total_volumes: Optional[int] = None,
+        prepared_chapters: List[Dict[str, Any]],
+        total_volumes: int,
+        image_folder: str,
+        volume_key: Optional[str],
+        volume_label: Optional[str],
     ) -> str:
-        """Создание HTML файла с главами новеллы."""
+        """Создание одного HTML файла."""
         self._check_cancelled()
-        _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
-
-        if prepared_chapters is None:
-            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
-                novel_info, chapters_data, selected_branch_id, image_folder
-            )
         cover_filename = novel_info.get("cover_filename")
-
-        self.event_sink.emit(
-            StatusEvent(
-                operation_id=self.operation_id,
-                code="format.creating",
-                message=f"📦 Создание {self.format_name}...",
-                context={"format": self.format_name},
-            )
-        )
-
         title, _, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
-        
-        with self.processor.file_manager.safe_filename_context(title, self.extension, save_dir) as html_filename:
+        name_suffix = f" — {volume_label}" if volume_label else ""
+
+        with self.processor.file_manager.safe_filename_context(
+            title, self.extension, save_dir, name_suffix=name_suffix
+        ) as html_filename:
             with open(html_filename, "w", encoding="utf-8") as f:
                 self._write_html_content(
                     f,

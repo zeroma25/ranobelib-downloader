@@ -169,6 +169,12 @@ class SettingsWidget(QWidget):
         )
         card_layout.addWidget(self.option_checkboxes["group_by_volumes"])
 
+        self.option_checkboxes["split_by_volumes"] = GlyphCheckBox("Каждый том в отдельный файл")
+        self.option_checkboxes["split_by_volumes"].setToolTip(
+            "Сохранять каждый том новеллы в отдельный файл книги"
+        )
+        card_layout.addWidget(self.option_checkboxes["split_by_volumes"])
+
         main_layout.addWidget(self.settings_card)
         main_layout.addStretch()
 
@@ -499,7 +505,14 @@ class SettingsWidget(QWidget):
             
         chain.append(self.clear_cache_button)
 
-        for key in ["download_cover", "download_images", "compress_images", "add_translator", "group_by_volumes"]:
+        for key in [
+            "download_cover",
+            "download_images",
+            "compress_images",
+            "add_translator",
+            "group_by_volumes",
+            "split_by_volumes",
+        ]:
             checkbox = self.option_checkboxes.get(key)
             if checkbox is not None:
                 chain.append(checkbox)

@@ -3,11 +3,12 @@
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
+from urllib.parse import quote
 
 from ..api import OperationCancelledError
-from ..branches import parse_volume_number
-from ..events import EventSink, NULL_EVENT_SINK, ensure_operation_id
+from ..branches import count_canonical_volumes, normalize_volume_key, parse_volume_number
+from ..events import EventSink, NULL_EVENT_SINK, StatusEvent, ensure_operation_id
 
 if TYPE_CHECKING:
     from ..settings import DownloadOptions
@@ -36,8 +37,23 @@ class BookCreator(ABC):
         self.event_sink: EventSink = getattr(processor, "event_sink", NULL_EVENT_SINK)
         self.operation_id: str = ensure_operation_id(getattr(processor, "operation_id", None))
 
+    @staticmethod
+    def _volume_label(key: Optional[str], multi: bool) -> Optional[str]:
+        """Формирует текстовую метку тома для имени файла."""
+        if not multi or key is None:
+            return None
+        if key == "0":
+            return "Без тома"
+        return f"Том {key}"
 
-    @abstractmethod
+    @staticmethod
+    def _document_id(novel_info: Dict[str, Any], volume_key: Optional[str]) -> str:
+        """Формирует уникальный технический идентификатор документа/тома."""
+        novel_id = novel_info.get("id")
+        if volume_key is None:
+            return f"ranobelib-{novel_id}"
+        return f"ranobelib-{novel_id}-volume-{quote(str(volume_key), safe='')}"
+
     def create(
         self,
         novel_info: Dict[str, Any],
@@ -47,8 +63,103 @@ class BookCreator(ABC):
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
         total_volumes: Optional[int] = None,
+    ) -> Iterator[str]:
+        """Шаблонный метод создания книг в указанном формате."""
+        self._check_cancelled()
+        _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
+
+        if prepared_chapters is None:
+            prepared_chapters = self.processor.chapter_loader.prepare_chapters(
+                novel_info,
+                chapters_data,
+                selected_branch_id,
+                image_folder,
+                event_sink=self.event_sink,
+            )
+
+        self._check_cancelled()
+
+        if not self.options.split_by_volumes:
+            resolved_total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
+            self.event_sink.emit(
+                StatusEvent(
+                    operation_id=self.operation_id,
+                    code="format.creating",
+                    message=f"📦 Создание {self.format_name}...",
+                    context={"format": self.format_name},
+                )
+            )
+            single_path = self._create_single(
+                novel_info,
+                save_dir=save_dir,
+                prepared_chapters=prepared_chapters or [],
+                total_volumes=resolved_total_volumes,
+                image_folder=image_folder,
+                volume_key=None,
+                volume_label=None,
+            )
+            yield single_path
+            return
+
+        if not prepared_chapters:
+            raise ValueError("Нет подготовленных глав для разделения по томам")
+
+        if total_volumes is not None:
+            resolved_total_volumes = total_volumes
+        else:
+            resolved_total_volumes = count_canonical_volumes(chapters_data)
+
+        groups_map: Dict[str, List[Dict[str, Any]]] = {}
+        for prep in prepared_chapters:
+            canon_key = prep.get("canonical_volume")
+            if canon_key is None:
+                raw_vol = prep.get("volume")
+                canon_key = normalize_volume_key(raw_vol)
+            groups_map.setdefault(str(canon_key), []).append(prep)
+
+        sorted_groups = sorted(
+            groups_map.items(), key=lambda kv: parse_volume_number(kv[0])
+        )
+
+        resolved_total_volumes = max(resolved_total_volumes, len(sorted_groups))
+        multi = len(sorted_groups) > 1 or resolved_total_volumes > 1
+
+        self.event_sink.emit(
+            StatusEvent(
+                operation_id=self.operation_id,
+                code="format.creating",
+                message=f"📦 Создание {self.format_name}...",
+                context={"format": self.format_name},
+            )
+        )
+
+        for vol_key, group_chapters in sorted_groups:
+            self._check_cancelled()
+            label = self._volume_label(vol_key, multi)
+            single_path = self._create_single(
+                novel_info,
+                save_dir=save_dir,
+                prepared_chapters=group_chapters,
+                total_volumes=resolved_total_volumes,
+                image_folder=image_folder,
+                volume_key=vol_key,
+                volume_label=label,
+            )
+            yield single_path
+
+    @abstractmethod
+    def _create_single(
+        self,
+        novel_info: Dict[str, Any],
+        save_dir: Optional[str] = None,
+        *,
+        prepared_chapters: List[Dict[str, Any]],
+        total_volumes: int,
+        image_folder: str,
+        volume_key: Optional[str],
+        volume_label: Optional[str],
     ) -> str:
-        """Создать файл книги и вернуть путь к нему."""
+        """Создать один файл книги и вернуть путь к нему."""
 
     @property
     def options(self) -> "DownloadOptions":

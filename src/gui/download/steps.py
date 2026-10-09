@@ -5,7 +5,7 @@
 from dataclasses import dataclass
 from enum import Enum
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -19,7 +19,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .formatters import format_duration, format_file_size
+from .formatters import (
+    format_duration,
+    format_file_size,
+    format_files_count,
+    format_multi_files_tooltip,
+)
 from ..resources import (
     SVG_BTN_OPEN_FILE,
     SVG_BTN_OPEN_FOLDER,
@@ -56,8 +61,22 @@ class FileResult:
     """Результат создания файла книги."""
 
     format_id: str
-    path: str
+    path: str = ""
     size_bytes: Optional[int] = None
+    paths: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        seen = set()
+        cleaned_paths = []
+        source_paths = list(self.paths) if self.paths else ([self.path] if self.path else [])
+        for p in source_paths:
+            if p and p not in seen:
+                seen.add(p)
+                cleaned_paths.append(p)
+        paths_tuple = tuple(cleaned_paths)
+        first_path = paths_tuple[0] if paths_tuple else ""
+        object.__setattr__(self, "paths", paths_tuple)
+        object.__setattr__(self, "path", first_path)
 
 
 @dataclass
@@ -214,9 +233,55 @@ class StepWidget(QFrame):
         self.error_widget.hide()
         self.dynamic_layout.addWidget(self.error_widget)
 
+    def _render_file_row(self, file_res: FileResult) -> None:
+        count = len(file_res.paths)
+        self.badge_label.setText(file_res.format_id)
+        repolish(self.badge_label)
+
+        size_str = format_file_size(file_res.size_bytes)
+        self.file_size_label.setText(f"({size_str})" if size_str else "")
+
+        if count <= 1:
+            base_name = os.path.basename(file_res.path)
+            self.file_name_label.setText(base_name)
+            self.file_name_label.setToolTip(file_res.path)
+
+            self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FILE))
+            self.open_file_btn.setToolTip("Открыть файл")
+            self.open_file_btn.show()
+
+            file_exists = os.path.exists(file_res.path) if file_res.path else False
+            self.open_file_btn.setEnabled(file_exists)
+
+            self.open_folder_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
+            self.open_folder_btn.setToolTip("Показать файл в папке")
+            dir_path = os.path.dirname(file_res.path) if file_res.path else ""
+            self.open_folder_btn.setEnabled(
+                file_exists or (bool(dir_path) and os.path.exists(dir_path))
+            )
+            self.open_folder_btn.show()
+        else:
+            self.file_name_label.setText(format_files_count(count))
+            self.file_name_label.setToolTip(format_multi_files_tooltip(file_res.paths))
+
+            first_path = file_res.paths[0] if file_res.paths else ""
+            first_dir = os.path.dirname(os.path.abspath(first_path)) if first_path else ""
+
+            self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
+            self.open_file_btn.setToolTip("Открыть папку")
+            self.open_file_btn.show()
+
+            dir_exists = bool(first_dir and os.path.isdir(first_dir))
+            self.open_file_btn.setEnabled(dir_exists)
+            self.open_folder_btn.hide()
+
     def _on_open_file_clicked(self) -> None:
-        if self.step.file_result and self.step.file_result.path:
-            self.open_file_requested.emit(self.step.file_result.path)
+        if self.step.file_result:
+            if len(self.step.file_result.paths) > 1:
+                if self.step.file_result.paths:
+                    self.open_folder_requested.emit(self.step.file_result.paths[0])
+            elif self.step.file_result.path:
+                self.open_file_requested.emit(self.step.file_result.path)
 
     def _on_open_folder_clicked(self) -> None:
         if self.step.file_result and self.step.file_result.path:
@@ -254,7 +319,15 @@ class StepWidget(QFrame):
     def _on_theme_changed(self, *args) -> None:
         """Слушатель смены темы оформления для обновления SVG иконок."""
         self._update_marker_pixmap()
-        self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FILE))
+        if (
+            hasattr(self, "step")
+            and self.step is not None
+            and self.step.file_result is not None
+            and len(self.step.file_result.paths) > 1
+        ):
+            self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
+        else:
+            self.open_file_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FILE))
         self.open_folder_btn.setIcon(get_svg_icon(SVG_BTN_OPEN_FOLDER))
 
     def render(self, step: PipelineStep) -> None:
@@ -273,19 +346,25 @@ class StepWidget(QFrame):
 
         self._update_marker_pixmap()
 
-        if state == StepState.PENDING:
+        has_files = bool(step.file_result and (step.file_result.paths or step.file_result.path))
+
+        if has_files and step.file_result:
+            self.title_label.hide()
+            self._render_file_row(step.file_result)
+            self.file_row_widget.show()
+        else:
             self.title_label.show()
+            self.file_row_widget.hide()
+
+        if state == StepState.PENDING:
             self.status_label.setText("В очереди")
             self.status_label.show()
-            self.file_row_widget.hide()
             self.dynamic_container.hide()
             self.progress_bar.hide()
             self.error_widget.hide()
 
         elif state == StepState.RUNNING:
-            self.title_label.show()
-            self.file_row_widget.hide()
-            if step.key in ("chapters", "images"):
+            if not has_files and step.key in ("chapters", "images"):
                 self.status_label.show()
                 self.dynamic_container.show()
                 self.progress_bar.show()
@@ -299,45 +378,21 @@ class StepWidget(QFrame):
 
         elif state == StepState.COMPLETED:
             self.progress_bar.hide()
-
-            if step.file_result:
-                self.title_label.hide()
+            self.error_widget.hide()
+            self.dynamic_container.hide()
+            if has_files:
                 self.status_label.hide()
-                self.badge_label.setText(step.file_result.format_id)
-                repolish(self.badge_label)
-                base_name = os.path.basename(step.file_result.path)
-                self.file_name_label.setText(base_name)
-                self.file_name_label.setToolTip(step.file_result.path)
-
-                size_str = format_file_size(step.file_result.size_bytes)
-                self.file_size_label.setText(f"({size_str})" if size_str else "")
-
-                file_exists = os.path.exists(step.file_result.path)
-                self.open_file_btn.setEnabled(file_exists)
-                self.open_folder_btn.setEnabled(
-                    file_exists or os.path.exists(os.path.dirname(step.file_result.path))
-                )
-
-                self.file_row_widget.show()
-                self.dynamic_container.hide()
-                self.error_widget.hide()
             else:
-                self.title_label.show()
                 if step.started_at and step.finished_at:
                     dur = step.finished_at - step.started_at
                     self.status_label.setText(format_duration(dur))
                 else:
                     self.status_label.setText("Готово")
                 self.status_label.show()
-                self.file_row_widget.hide()
-                self.error_widget.hide()
-                self.dynamic_container.hide()
 
         elif state == StepState.FAILED:
-            self.title_label.show()
             self.status_label.setText("Ошибка")
             self.status_label.show()
-            self.file_row_widget.hide()
             self.progress_bar.hide()
 
             err_text = step.error or "Произошла ошибка при выполнении шага"
@@ -347,19 +402,15 @@ class StepWidget(QFrame):
             self.dynamic_container.show()
 
         elif state == StepState.CANCELLED:
-            self.title_label.show()
             self.status_label.setText("Отменено")
             self.status_label.show()
-            self.file_row_widget.hide()
             self.progress_bar.hide()
             self.error_widget.hide()
             self.dynamic_container.hide()
 
         elif state == StepState.SKIPPED:
-            self.title_label.show()
             self.status_label.setText("Пропущено")
             self.status_label.show()
-            self.file_row_widget.hide()
             self.progress_bar.hide()
             self.error_widget.hide()
             self.dynamic_container.hide()

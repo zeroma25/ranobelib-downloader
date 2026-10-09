@@ -2,7 +2,7 @@
 Фоновый рабочий поток для скачивания глав и сборки книг.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
@@ -60,6 +60,7 @@ class DownloadWorker(QThread):
         self.is_cache_only = False
         self.created_files: List[str] = []
         self.format_errors: Dict[str, str] = {}
+        self.completed_formats: Tuple[str, ...] = ()
 
     def cancel(self) -> None:
         """Сигнал потоку на остановку."""
@@ -120,6 +121,7 @@ class DownloadWorker(QThread):
             )
             self.created_files = list(result.created_files)
             self.format_errors = dict(result.format_errors)
+            self.completed_formats = tuple(result.completed_formats)
             if result.cancelled:
                 self.is_cancelled = True
             elif result.format_errors:
