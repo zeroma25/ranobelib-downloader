@@ -10,6 +10,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QMenu, QTreeWidgetItem
 
 from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
+from ..floating import FloatingMenu
 from ..preview_dialog import PreviewDialog
 
 logger = logging.getLogger(__name__)
@@ -136,9 +137,9 @@ class ChapterTreeContextMenuBuilder:
         except Exception as e:
             logger.error("Ошибка при открытии предпросмотра: %s", e, exc_info=True)
 
-    def create_context_menu(self, position: QPoint) -> QMenu:
+    def create_context_menu(self, position: QPoint) -> FloatingMenu:
         """Создает и настраивает контекстное меню в зависимости от выбранного элемента."""
-        menu = QMenu(self.tree)
+        menu = FloatingMenu(self.tree)
 
         item = self.tree.itemAt(position)
         selected_items = self.tree.selectedItems()
@@ -325,6 +326,7 @@ class ChapterTreeContextMenuBuilder:
             global_pos = (
                 viewport.mapToGlobal(position) if viewport is not None else self.tree.mapToGlobal(position)
             )
-            menu.exec(global_pos)
+            pad = getattr(menu, "SHADOW_PADDING", 0)
+            menu.exec(global_pos - QPoint(pad, pad))
         finally:
             menu.deleteLater()

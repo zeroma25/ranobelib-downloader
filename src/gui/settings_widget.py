@@ -4,7 +4,7 @@
 
 from typing import Any, Dict, List
 
-from PyQt6.QtCore import pyqtSignal, QSize, QTimer, Qt
+from PyQt6.QtCore import pyqtSignal, QPoint, QSize, QTimer, Qt
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QAbstractButton,
@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
+from .floating import FloatingMenu
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
 from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox, PathLineEdit
@@ -411,9 +412,9 @@ class SettingsWidget(QWidget):
                 result.error or "Неизвестная ошибка.",
             )
 
-    def _create_clear_cache_menu(self) -> QMenu:
+    def _create_clear_cache_menu(self) -> FloatingMenu:
         """Создание меню очистки кэша с поддержкой подменю новелл и элидирования."""
-        menu = QMenu(self)
+        menu = FloatingMenu(self)
         menu.setToolTipsVisible(True)
 
         action_clear_all = menu.addAction("Очистить весь кэш")
@@ -450,7 +451,9 @@ class SettingsWidget(QWidget):
         menu = self._create_clear_cache_menu()
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         try:
-            menu.exec(self.clear_cache_button.mapToGlobal(self.clear_cache_button.rect().bottomLeft()))
+            pad = getattr(menu, "SHADOW_PADDING", 0)
+            btn_pos = self.clear_cache_button.mapToGlobal(self.clear_cache_button.rect().bottomLeft())
+            menu.exec(btn_pos - QPoint(pad, pad - 3))
         finally:
             menu.deleteLater()
 

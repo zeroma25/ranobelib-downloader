@@ -6,14 +6,15 @@ from typing import Optional
 
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QAction, QCursor, QHideEvent, QKeyEvent, QMouseEvent
-from PyQt6.QtWidgets import QMenu, QPushButton, QWidget
+from PyQt6.QtWidgets import QPushButton, QWidget
 
+from ..floating import FloatingMenu
 from ..resources import get_svg_icon
 from ..utils import repolish, set_widget_property
 from .theme_controller import ThemeController
 
 
-class HeaderMenu(QMenu):
+class HeaderMenu(FloatingMenu):
     """Переиспользуемое меню темы и информации о приложении."""
 
     def __init__(self, button: QPushButton, parent: Optional[QWidget] = None) -> None:
@@ -58,9 +59,10 @@ class HeaderMenu(QMenu):
         origin = self._button.mapToGlobal(QPoint(0, 0))
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, False)
         set_widget_property(self._button, "menuOpen", True)
+        pad = self.SHADOW_PADDING
         self.popup(QPoint(
-            origin.x() + self._button.width() - menu_width,
-            origin.y() + self._button.height() + 3,
+            origin.x() + self._button.width() - menu_width + pad,
+            origin.y() + self._button.height() + 3 - pad,
         ))
         self.setActiveAction(self.theme_action)
 

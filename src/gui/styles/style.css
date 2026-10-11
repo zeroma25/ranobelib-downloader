@@ -295,6 +295,13 @@ QMenu {
     padding: 2px;
 }
 
+QMenu[floating="true"] {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    padding: 2px;
+}
+
 QMenu::item {
     padding: 5px 30px 5px 20px;
     background-color: transparent;
