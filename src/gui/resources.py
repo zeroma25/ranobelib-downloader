@@ -226,6 +226,13 @@ SVG_CHEVRON_RIGHT = (
     '</svg>'
 )
 
+SVG_MENU = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-width="2" '
+    'd="M4 6h16M4 12h16M4 18h16"/>'
+    '</svg>'
+)
+
 SVG_THEME_SYSTEM = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">'
@@ -279,6 +286,7 @@ THEME_DEPENDENT_SVGS = {
     SVG_URL_CANCEL,
     SVG_URL_SPINNER,
     SVG_URL_GLOBE,
+    SVG_MENU,
     SVG_THEME_SYSTEM,
     SVG_THEME_LIGHT,
     SVG_THEME_DARK,
@@ -322,6 +330,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_RESET_ORDER,
         SVG_URL_LOAD,
         SVG_URL_CANCEL,
+        SVG_MENU,
         SVG_THEME_SYSTEM,
         SVG_THEME_LIGHT,
         SVG_THEME_DARK,

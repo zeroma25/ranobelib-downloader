@@ -35,10 +35,11 @@ from ..auth_manager import AuthManager
 from ..chapters import ChaptersWidget
 from ..download import DownloadDialog
 from ..novel_info_drawer import NovelInfoDrawer
-from ..resources import SVG_NOVEL_INFO, get_svg_icon
+from ..resources import SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
 from ..utils import show_error_message
 from ..widgets import PANEL_BAR_HEIGHT, ElidedLabel, UrlLineEdit
+from .header_menu import HeaderMenu
 from .novel_loader import NovelLoaderController
 from .settings_persistence import SettingsPersistence
 from .theme_controller import ThemeController
@@ -86,7 +87,8 @@ class MainWindow(QMainWindow):
         self.info_button: Optional[QPushButton] = None
         self.novel_info_drawer: Optional[NovelInfoDrawer] = None
         self._current_thumb_b64: Optional[str] = None
-        self.about_button: Optional[QPushButton] = None
+        self.menu_button: Optional[QPushButton] = None
+        self._header_menu: Optional[HeaderMenu] = None
         self._cover_thumb_cache: "OrderedDict[str, str]" = OrderedDict()
         self._MAX_CACHED_THUMBS = 50
         self._initial_layout_done = False
@@ -147,7 +149,12 @@ class MainWindow(QMainWindow):
             url_input = _safe_get(self, "url_input")
             button_height = url_input.height() if url_input else 30
             auth_manager.configure_auth_button(auth_button, button_height)
-        self._update_theme_button_state(user_mode)
+        header_menu = _safe_get(self, "_header_menu")
+        if header_menu:
+            header_menu.refresh_theme(user_mode)
+        menu_button = _safe_get(self, "menu_button")
+        if menu_button:
+            menu_button.setIcon(get_svg_icon(SVG_MENU))
         info_button = _safe_get(self, "info_button")
         if info_button:
             info_button.setIcon(get_svg_icon(SVG_NOVEL_INFO))
@@ -177,6 +184,9 @@ class MainWindow(QMainWindow):
     def hideEvent(self, event: Any) -> None:
         """Снятие глобальных фильтров дочерних оверлеев при скрытии окна."""
         super().hideEvent(event)
+        header_menu = _safe_get(self, "_header_menu")
+        if header_menu:
+            header_menu.close()
         novel_info_drawer = _safe_get(self, "novel_info_drawer")
         if novel_info_drawer and hasattr(novel_info_drawer, "deactivate_filter"):
             novel_info_drawer.deactivate_filter()
@@ -189,16 +199,13 @@ class MainWindow(QMainWindow):
             self._apply_toolbar_layout_margins()
             url_input = _safe_get(self, "url_input")
             button_height = url_input.height() if url_input else 32
-            theme_button = _safe_get(self, "theme_button")
-            if theme_button:
-                theme_button.setFixedSize(button_height, button_height)
             auth_button = _safe_get(self, "auth_button")
             auth_manager = _safe_get(self, "auth_manager")
             if auth_button and auth_manager:
                 auth_manager.configure_auth_button(auth_button, button_height)
-            about_button = _safe_get(self, "about_button")
-            if about_button:
-                about_button.setFixedSize(button_height, button_height)
+            menu_button = _safe_get(self, "menu_button")
+            if menu_button:
+                menu_button.setFixedSize(button_height, button_height)
             info_button = _safe_get(self, "info_button")
             if info_button:
                 info_button.setFixedSize(button_height, button_height)
@@ -249,28 +256,23 @@ class MainWindow(QMainWindow):
         self.load_button = self.url_input.load_button
         address_layout.addWidget(self.url_input)
 
-        self.theme_button = QPushButton()
-        self.theme_button.setObjectName("themeButton")
-        self.theme_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.theme_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.theme_button.setIconSize(QSize(18, 18))
-        self.theme_button.setFixedSize(32, 32)
-        address_layout.addWidget(self.theme_button)
-
         self.auth_button = QPushButton("Вход")
         self.auth_button.setObjectName("authButton")
         self.auth_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auth_button.setToolTip("Авторизация на сайте RanobeLIB")
         address_layout.addWidget(self.auth_button)
 
-        self.about_button = QPushButton("?")
-        self.about_button.setObjectName("aboutButton")
-        self.about_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.about_button.setToolTip("О программе")
-        font = self.about_button.font()
-        font.setBold(True)
-        self.about_button.setFont(font)
-        address_layout.addWidget(self.about_button)
+        self.menu_button = QPushButton()
+        self.menu_button.setObjectName("menuButton")
+        self.menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.menu_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.menu_button.setIcon(get_svg_icon(SVG_MENU))
+        self.menu_button.setIconSize(QSize(18, 18))
+        self.menu_button.setFixedSize(32, 32)
+        self.menu_button.setToolTip("Меню")
+        self.menu_button.setAccessibleName("Меню приложения")
+        address_layout.addWidget(self.menu_button)
+        self._header_menu = HeaderMenu(self.menu_button, self)
 
         address_widget = QWidget()
         address_widget.setObjectName("addressWidget")
@@ -342,13 +344,13 @@ class MainWindow(QMainWindow):
         self.url_input.returnPressed.connect(self._on_url_return_pressed)
         if self.load_button:
             self.load_button.clicked.connect(self._on_load_button_clicked)
-        if hasattr(self, "theme_button") and self.theme_button:
-            self.theme_button.clicked.connect(self._cycle_theme_mode)
-            self._update_theme_button_state()
         if self.auth_button:
             self.auth_button.clicked.connect(self._show_auth_menu)
-        if self.about_button:
-            self.about_button.clicked.connect(self._show_about)
+        if self.menu_button:
+            self.menu_button.clicked.connect(self._show_header_menu)
+        if self._header_menu:
+            self._header_menu.theme_action.triggered.connect(self._cycle_theme_mode)
+            self._header_menu.about_action.triggered.connect(self._show_about)
         if self.info_button:
             self.info_button.clicked.connect(self._toggle_novel_info_drawer)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
@@ -380,16 +382,17 @@ class MainWindow(QMainWindow):
         """Циклическое переключение темы оформления: system -> light -> dark -> system."""
         self.theme_controller.cycle_theme_mode(
             parent_widget=self,
-            theme_button=_safe_get(self, "theme_button"),
             statusbar=_safe_get(self, "statusbar"),
         )
+        header_menu = _safe_get(self, "_header_menu")
+        if header_menu:
+            header_menu.refresh_theme()
 
-    def _update_theme_button_state(self, mode: Optional[str] = None) -> None:
-        """Обновляет иконку, подсказку и доступное имя кнопки темы."""
-        self.theme_controller.update_theme_button_state(
-            _safe_get(self, "theme_button"),
-            mode=mode,
-        )
+    def _show_header_menu(self) -> None:
+        """Показ меню темы и информации о приложении."""
+        header_menu = _safe_get(self, "_header_menu")
+        if header_menu:
+            header_menu.show_menu()
 
     def _on_url_return_pressed(self):
         """Обработка нажатия Enter в поле ввода URL."""

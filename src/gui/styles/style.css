@@ -314,6 +314,14 @@ QMenu::separator {
     margin: 4px 6px;
 }
 
+QMenu#headerMenu::item {
+    padding-left: 10px;
+}
+
+QMenu#headerMenu::icon {
+    left: 6px;
+}
+
 /* Всплывающие подсказки */
 QToolTip {
     background-color: {{TOOLTIP_BG}};
@@ -397,28 +405,6 @@ QToolButton#loadButton:hover {
 
 QToolButton#loadButton:pressed {
     background-color: {{SURFACE_PRESSED}};
-}
-
-/* Кнопка быстрого переключения темы в панели инструментов */
-QPushButton#themeButton {
-    background-color: {{SURFACE_CONTROL}};
-    border: 1px solid {{BORDER_CONTROL}};
-    border-radius: 4px;
-    padding: 0px;
-}
-
-QPushButton#themeButton:hover {
-    background-color: {{SURFACE_HOVER}};
-    border-color: {{BORDER_HOVER}};
-}
-
-QPushButton#themeButton:pressed {
-    background-color: {{SURFACE_PRESSED}};
-    border-color: {{ACCENT}};
-}
-
-QPushButton#themeButton:focus {
-    border-color: {{ACCENT}};
 }
 
 /* Кнопки диалогов и авторизации со специальными ролями */
@@ -529,11 +515,10 @@ QWidget#addressWidget {
     background-color: transparent;
 }
 
-/* Кнопки верхней панели (Тема, Вход/Аватар, О программе) и кнопка информации о новелле */
+/* Кнопки верхней панели (Вход/Аватар, Меню) и кнопка информации о новелле */
 QPushButton#novelInfoButton,
-QPushButton#themeButton,
 QPushButton#authButton,
-QPushButton#aboutButton {
+QPushButton#menuButton {
     background: transparent;
     background-color: transparent;
     border: none;
@@ -543,12 +528,12 @@ QPushButton#aboutButton {
     color: {{TEXT_PRIMARY}};
 }
 
-QPushButton#themeButton:hover,
 QPushButton#authButton:hover,
-QPushButton#aboutButton:hover,
-QPushButton#themeButton:pressed,
+QPushButton#menuButton:hover,
 QPushButton#authButton:pressed,
-QPushButton#aboutButton:pressed {
+QPushButton#menuButton:pressed,
+QPushButton#menuButton:focus,
+QPushButton#menuButton[menuOpen="true"] {
     background-color: {{HEADER_BTN_HOVER}};
     border: none;
 }
