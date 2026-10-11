@@ -126,7 +126,7 @@ class ElidedLabel(QLabel):
 
         max_w = self.maximumWidth()
         if max_w < QWIDGETSIZE_MAX:
-            natural_w = metrics.horizontalAdvance(self._full_text) + margins.left() + margins.right()
+            natural_w = metrics.horizontalAdvance(self._full_text) + margins.left() + margins.right() + 2
             return QSize(max(self.minimumWidth(), min(natural_w, max_w)), height)
 
         return QSize(self.minimumWidth(), height)

@@ -4,12 +4,24 @@
 
 import logging
 import secrets
+import time
 from typing import Any, Callable, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
 from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, QUrl
-from PyQt6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget, QWidgetAction, QDialog, QLineEdit, QHBoxLayout, QTextBrowser
+from PyQt6.QtGui import QIcon, QKeyEvent, QPainter, QPainterPath, QPixmap
+from PyQt6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
 
 try:
     from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -20,6 +32,7 @@ except ImportError:
 
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import AuthRestoreStatus, OAuthCallback, RanobeLibAuth, normalize_direct_token, parse_oauth_callback
+from .floating import FLOATING_SHADOW_PADDING, paint_floating_card
 from .resources import SVG_AUTH_USER, get_svg_icon
 from .widgets import ElidedLabel
 
@@ -270,6 +283,100 @@ class TokenInputDialog(QDialog):
             QMessageBox.warning(self, "Ошибка", "Пожалуйста, введите токен")
 
 
+def _is_widget_alive(widget: Optional[QWidget]) -> bool:
+    """Проверяет, что виджет не None и его базовый C++ объект существует."""
+    if widget is None:
+        return False
+    try:
+        _ = widget.parent()
+        return True
+    except (RuntimeError, AttributeError):
+        return False
+
+
+class AuthPopup(QFrame):
+    """Всплывающее окно профиля и авторизации пользователя."""
+
+    SHADOW_PADDING: int = FLOATING_SHADOW_PADDING
+
+    def __init__(self, auth_manager: "AuthManager", parent: Optional[QWidget] = None):
+        parent_widget = getattr(auth_manager, "parent_widget", None) if auth_manager else None
+        super().__init__(
+            parent or parent_widget,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.auth_manager = auth_manager
+        self._trigger_button: Optional[QPushButton] = None
+        self._last_close_time: float = 0.0
+        self.avatar_label: Optional[QLabel] = None
+
+        self.setObjectName("authMenu")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        self.main_layout = QVBoxLayout(self)
+        self.main_layout.setSpacing(0)
+        self._update_margins()
+
+    def _update_margins(self) -> None:
+        p = self.SHADOW_PADDING
+        self.main_layout.setContentsMargins(p + 10, p + 10, p + 10, p + 10)
+
+    def get_last_close_time(self) -> float:
+        return self._last_close_time
+
+    def hideEvent(self, event) -> None:
+        self._last_close_time = time.monotonic()
+        super().hideEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            if self._trigger_button is not None and _is_widget_alive(self._trigger_button):
+                self._trigger_button.setFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        """Отрисовка мягкой тени, скругленного фона и рамки всплывающего окна."""
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        try:
+            paint_floating_card(painter, self.rect(), pad=self.SHADOW_PADDING)
+        finally:
+            painter.end()
+
+    def update_content(self, trigger_button: Optional[QPushButton] = None) -> None:
+        """Обновляет и пересобирает элементы интерфейса попапа."""
+        self._trigger_button = trigger_button
+        self._update_margins()
+
+        while self.main_layout.count():
+            item = self.main_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+            l = item.layout()
+            if l is not None:
+                while l.count():
+                    child = l.takeAt(0)
+                    cw = child.widget()
+                    if cw is not None:
+                        cw.deleteLater()
+
+        if self.auth_manager.is_authenticated():
+            self.auth_manager._create_authenticated_menu(self, trigger_button)
+        else:
+            self.auth_manager._create_unauthenticated_menu(self)
+
+        self.adjustSize()
+
+
 class AuthManager(QObject):
     """Менеджер авторизации пользователя"""
 
@@ -286,6 +393,7 @@ class AuthManager(QObject):
         self.token_validate_worker: Optional[TokenValidateWorker] = None
         self.parent_widget = parent
         self.raw_avatar_pixmap: Optional[QPixmap] = None
+        self._auth_popup: Optional[AuthPopup] = None
 
         self._load_saved_token()
 
@@ -294,6 +402,8 @@ class AuthManager(QObject):
         self.auth.logout()
         self.user_data = {}
         self.raw_avatar_pixmap = None
+        if self._auth_popup and self._auth_popup.isVisible():
+            self._auth_popup.hide()
         self.status_message.emit("Выход из системы выполнен", 3000)
         self.auth_changed.emit()
 
@@ -320,108 +430,105 @@ class AuthManager(QObject):
                 self.status_message.emit(message, 5000)
 
     def show_auth_menu(self, button: QPushButton):
-        """Показывает всплывающее меню в зависимости от состояния авторизации."""
-        menu = QMenu(self.parent_widget)
-        menu.setObjectName("authMenu")
+        """Показывает всплывающее окно в зависимости от состояния авторизации."""
+        if self._auth_popup is not None and self._auth_popup.isVisible():
+            self._auth_popup.hide()
+            return
 
-        if self.is_authenticated():
-            self._create_authenticated_menu(menu, button)
-        else:
-            self._create_unauthenticated_menu(menu)
+        now = time.monotonic()
+        if self._auth_popup is not None and now - self._auth_popup.get_last_close_time() < 0.2:
+            return
 
-        menu_width = menu.sizeHint().width()
+        if self._auth_popup is None:
+            self._auth_popup = AuthPopup(self, parent=self.parent_widget)
+
+        self._auth_popup.update_content(trigger_button=button)
+
+        popup_size = self._auth_popup.sizeHint()
+        popup_width = popup_size.width()
         button_global_pos = button.mapToGlobal(QPoint(0, 0))
 
-        x = button_global_pos.x() + button.width() - menu_width
-        y = button_global_pos.y() + button.height() + 3
+        pad = self._auth_popup.SHADOW_PADDING
+        x = button_global_pos.x() + button.width() - popup_width + pad
+        y = button_global_pos.y() + button.height() + 3 - pad
 
-        menu.exec(QPoint(x, y))
+        screen = button.screen() or (self.parent_widget.screen() if self.parent_widget else None)
+        if screen:
+            screen_geom = screen.availableGeometry()
+            if x + popup_width - pad > screen_geom.right():
+                x = screen_geom.right() - popup_width + pad - 5
+            if x + pad < screen_geom.left():
+                x = screen_geom.left() - pad + 5
+            if y + popup_size.height() - pad > screen_geom.bottom():
+                y = max(screen_geom.top() + 5, button_global_pos.y() - popup_size.height() + pad - 4)
 
-    def _create_unauthenticated_menu(self, menu: QMenu):
-        """Создает меню для неавторизованного пользователя."""
-        info_widget = QWidget()
-        info_layout = QVBoxLayout(info_widget)
-        info_layout.setContentsMargins(10, 10, 10, 10)
+        self._auth_popup.move(x, y)
+        self._auth_popup.show()
+        self._auth_popup.raise_()
+        self._auth_popup.setFocus()
 
+    def _create_unauthenticated_menu(self, target: "AuthPopup"):
+        """Создает элементы интерфейса для неавторизованного пользователя."""
         info_text = "<p>Для загрузки некоторого контента требуется авторизация на сайте RanobeLIB.</p>"
-        info_label = QLabel(info_text)
+        info_label = QLabel(info_text, target)
         info_label.setWordWrap(True)
         info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        info_layout.addWidget(info_label)
+        info_label.setMaximumWidth(220)
+        target.main_layout.addWidget(info_label, 0, Qt.AlignmentFlag.AlignCenter)
 
-        info_action = QWidgetAction(menu)
-        info_action.setDefaultWidget(info_widget)
-        menu.addAction(info_action)
+        target.main_layout.addSpacing(10)
 
-        button_container = QWidget()
-        button_layout = QVBoxLayout(button_container)
-        button_layout.setContentsMargins(10, 5, 10, 10)
-        button_layout.setSpacing(8)
+        buttons_layout = QVBoxLayout()
+        buttons_layout.setContentsMargins(0, 0, 0, 0)
+        buttons_layout.setSpacing(8)
 
-        login_button = QPushButton("Вход через браузер")
+        login_button = QPushButton("Вход через браузер", target)
         login_button.setObjectName("authLoginBtn")
         login_button.setFixedWidth(150)
-        login_button.clicked.connect(menu.close)
+        login_button.clicked.connect(target.hide)
         login_button.clicked.connect(self.start_auth_process)
-        button_layout.addWidget(login_button, 0, Qt.AlignmentFlag.AlignCenter)
+        buttons_layout.addWidget(login_button, 0, Qt.AlignmentFlag.AlignCenter)
 
-        token_button = QPushButton("Ввод токена")
+        token_button = QPushButton("Ввод токена", target)
         token_button.setObjectName("authTokenBtn")
         token_button.setFixedWidth(150)
-        token_button.clicked.connect(menu.close)
+        token_button.clicked.connect(target.hide)
         token_button.clicked.connect(self.start_token_input_process)
-        button_layout.addWidget(token_button, 0, Qt.AlignmentFlag.AlignCenter)
+        buttons_layout.addWidget(token_button, 0, Qt.AlignmentFlag.AlignCenter)
 
-        login_action = QWidgetAction(menu)
-        login_action.setDefaultWidget(button_container)
-        menu.addAction(login_action)
+        target.main_layout.addLayout(buttons_layout)
 
-    def _create_authenticated_menu(self, menu: QMenu, button: QPushButton):
-        """Создает меню для авторизованного пользователя."""
+    def _create_authenticated_menu(self, target: "AuthPopup", button: Optional[QPushButton] = None):
+        """Создает элементы интерфейса для авторизованного пользователя."""
         username = self.get_username()
-        user_widget = QWidget()
-        if username:
-            user_widget.setToolTip(username)
-        user_layout = QVBoxLayout(user_widget)
-        user_layout.setContentsMargins(10, 10, 10, 10)
-        user_layout.setSpacing(10)
-        user_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        avatar_label = QLabel()
+        avatar_label = QLabel(target)
         avatar_label.setObjectName("authAvatarLabel")
         avatar_label.setFixedSize(96, 96)
         avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        target.avatar_label = avatar_label
         self.load_avatar(avatar_label)
-        user_layout.addWidget(avatar_label)
+        target.main_layout.addWidget(avatar_label, 0, Qt.AlignmentFlag.AlignCenter)
 
-        username_label = ElidedLabel(username)
+        target.main_layout.addSpacing(8)
+
+        username_label = ElidedLabel(username, target)
         username_label.setObjectName("authUsernameLabel")
         username_label.setMaximumWidth(180)
         username_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         font = username_label.font()
         font.setBold(True)
         username_label.setFont(font)
-        user_layout.addWidget(username_label)
+        target.main_layout.addWidget(username_label, 0, Qt.AlignmentFlag.AlignCenter)
 
-        user_action = QWidgetAction(menu)
-        user_action.setDefaultWidget(user_widget)
-        menu.addAction(user_action)
+        target.main_layout.addSpacing(10)
 
-        button_container = QWidget()
-        button_layout = QVBoxLayout(button_container)
-        button_layout.setContentsMargins(10, 5, 10, 10)
-
-        logout_button = QPushButton("Выход")
+        logout_button = QPushButton("Выход", target)
         logout_button.setObjectName("authLogoutBtn")
         logout_button.setFixedWidth(100)
+        logout_button.clicked.connect(target.hide)
         logout_button.clicked.connect(self.logout)
-        logout_button.clicked.connect(menu.close)
-
-        button_layout.addWidget(logout_button, 0, Qt.AlignmentFlag.AlignCenter)
-
-        logout_action = QWidgetAction(menu)
-        logout_action.setDefaultWidget(button_container)
-        menu.addAction(logout_action)
+        target.main_layout.addWidget(logout_button, 0, Qt.AlignmentFlag.AlignCenter)
 
     def start_auth_process(self):
         """Запуск процесса авторизации."""
@@ -520,8 +627,8 @@ class AuthManager(QObject):
         on_complete: Optional[Callable] = None,
         height: Optional[int] = None,
     ):
-        """Обрабатывает (масштабирует, скругляет) и устанавливает аватар на виджет."""
-        if not target_widget:
+        """Обрабатывает (масштабирует, скругляет с учетом DPR) и устанавливает аватар на виджет."""
+        if not _is_widget_alive(target_widget):
             return
 
         widget_size = height if height else target_widget.height()
@@ -530,22 +637,47 @@ class AuthManager(QObject):
 
         target_widget.setFixedSize(widget_size, widget_size)
 
+        dpr = float(
+            target_widget.devicePixelRatioF()
+            if hasattr(target_widget, "devicePixelRatioF")
+            else target_widget.devicePixelRatio()
+        )
+        if dpr <= 0.0:
+            dpr = 1.0
+
+        target_px = int(round(widget_size * dpr))
+        if target_px <= 0:
+            target_px = int(round(30 * dpr))
+
         scaled_pixmap = avatar_pixmap.scaled(
-            widget_size,
-            widget_size,
+            target_px,
+            target_px,
             Qt.AspectRatioMode.KeepAspectRatioByExpanding,
             Qt.TransformationMode.SmoothTransformation,
         )
-        rounded_pixmap = QPixmap(scaled_pixmap.size())
+
+        crop_x = max(0, (scaled_pixmap.width() - target_px) // 2)
+        crop_y = max(0, (scaled_pixmap.height() - target_px) // 2)
+        cropped_pixmap = scaled_pixmap.copy(crop_x, crop_y, target_px, target_px)
+
+        rounded_pixmap = QPixmap(target_px, target_px)
         rounded_pixmap.fill(Qt.GlobalColor.transparent)
 
         painter = QPainter(rounded_pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(0, 0, scaled_pixmap.width(), scaled_pixmap.height(), 4, 4)
-        painter.setClipPath(path)
-        painter.drawPixmap(0, 0, scaled_pixmap)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            path = QPainterPath()
+            radius_px = 5.0 * dpr
+            path.addRoundedRect(0.0, 0.0, float(target_px), float(target_px), radius_px, radius_px)
+            painter.setClipPath(path)
+            painter.drawPixmap(0, 0, cropped_pixmap)
+        finally:
+            painter.end()
+
+        rounded_pixmap.setDevicePixelRatio(dpr)
+
+        if not _is_widget_alive(target_widget):
+            return
 
         if isinstance(target_widget, QPushButton):
             target_widget.setEnabled(True)
@@ -585,15 +717,16 @@ class AuthManager(QObject):
 
         def on_avatar_loaded(avatar_pixmap: QPixmap):
             """Обработка успешной загрузки аватара."""
-            if not target_widget:
-                return
-
             self.raw_avatar_pixmap = avatar_pixmap
+            if not _is_widget_alive(target_widget):
+                return
             self._process_and_set_avatar(avatar_pixmap, target_widget, on_complete, height)
 
         def on_avatar_error(error_message: str):
             """Обработка ошибки загрузки аватара."""
             logger.error("Ошибка загрузки аватара: %s", error_message)
+            if not _is_widget_alive(target_widget):
+                return
             if isinstance(target_widget, QPushButton):
                 target_widget.setEnabled(True)
 

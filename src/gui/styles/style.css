@@ -469,19 +469,18 @@ QPushButton#authLogoutBtn:pressed {
 }
 
 /* Меню профиля авторизации */
-QMenu#authMenu {
-    border: 1px solid {{MENU_BORDER}};
-    background-color: {{SURFACE_FLOAT}};
-    padding: 5px;
+QFrame#authMenu {
+    background: transparent;
+    border: none;
 }
 
-QMenu#authMenu::item {
-    padding: 0;
+QFrame#authMenu QLabel {
+    background: transparent;
+    background-color: transparent;
 }
 
 QLabel#authAvatarLabel {
-    border: 2px solid {{BORDER_CONTROL}};
-    border-radius: 5px;
+    border: none;
     background: transparent;
 }
 
