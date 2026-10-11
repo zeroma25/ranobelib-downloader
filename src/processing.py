@@ -145,6 +145,47 @@ class FileManager:
             stem = f"_{clean_title}{clean_suffix}"
         return stem or "Без названия"
 
+    def prepare_novel_directory(
+        self,
+        novel_title: str,
+        save_dir: Optional[str] = None,
+    ) -> str:
+        """Подготовка каталога для сохранения файлов конкретной новеллы."""
+        downloads_dir = save_dir if save_dir else settings.get("save_directory")
+        stem = self._sanitize_stem(novel_title)
+        target_dir = os.path.join(downloads_dir, stem)
+
+        real_base = os.path.realpath(downloads_dir)
+        real_target = os.path.realpath(target_dir)
+
+        norm_base = os.path.normcase(real_base)
+        norm_target = os.path.normcase(real_target)
+
+        try:
+            common = os.path.commonpath([norm_base, norm_target])
+        except ValueError as exc:
+            raise ValueError(
+                f"Недопустимый каталог для сохранения новеллы '{target_dir}': {exc}"
+            ) from exc
+
+        if common != norm_base or norm_target == norm_base:
+            raise ValueError(
+                f"Каталог новеллы '{target_dir}' должен находиться внутри базового каталога '{downloads_dir}'."
+            )
+
+        if os.path.exists(target_dir) and not os.path.isdir(target_dir):
+            raise OSError(f"Путь '{target_dir}' уже существует и является файлом, а не каталогом.")
+
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError as exc:
+            raise OSError(f"Не удалось создать каталог для новеллы '{target_dir}': {exc}") from exc
+
+        if not os.path.isdir(target_dir):
+            raise OSError(f"Каталог новеллы не был создан: '{target_dir}'.")
+
+        return target_dir
+
     def get_safe_filename(
         self,
         title: str,

@@ -97,6 +97,7 @@ class Settings:
             "add_translator": False,
             "group_by_volumes": True,
             "split_by_volumes": False,
+            "save_in_novel_folder": False,
             "save_directory": "downloads",
             "selected_formats": ["EPUB"],
             "theme_mode": DEFAULT_THEME_MODE,
@@ -219,6 +220,7 @@ class DownloadOptions:
     add_translator: bool
     group_by_volumes: bool
     split_by_volumes: bool
+    save_in_novel_folder: bool
 
     @classmethod
     def from_settings(cls, s: "Settings", **overrides: Any) -> "DownloadOptions":

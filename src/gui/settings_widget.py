@@ -226,6 +226,14 @@ class SettingsWidget(QWidget):
         self.browse_button = self.path_edit.browse_button
 
         left_layout.addWidget(self.path_edit, 1, 1)
+
+        novel_folder_checkbox = GlyphCheckBox("Отдельная папка для каждой новеллы")
+        novel_folder_checkbox.setToolTip(
+            "Сохранять книги в подпапку с названием новеллы"
+        )
+        self.option_checkboxes["save_in_novel_folder"] = novel_folder_checkbox
+        left_layout.addWidget(novel_folder_checkbox, 2, 1)
+
         left_layout.setColumnStretch(0, 0)
         left_layout.setColumnStretch(1, 1)
 
@@ -246,6 +254,7 @@ class SettingsWidget(QWidget):
         self.download_button.setIcon(get_svg_icon(SVG_DOWNLOAD))
         self.download_button.setIconSize(QSize(18, 18))
         self.download_button.setMinimumSize(230, 46)
+        self.download_button.setMaximumSize(230, 60)
         self.download_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         right_layout.addWidget(self.download_button)
 
@@ -524,5 +533,8 @@ class SettingsWidget(QWidget):
 
         chain.append(self.path_edit)
         chain.append(self.browse_button)
+        checkbox = self.option_checkboxes.get("save_in_novel_folder")
+        if checkbox is not None:
+            chain.append(checkbox)
         chain.append(self.download_button)
         return chain 

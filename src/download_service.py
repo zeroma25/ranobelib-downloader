@@ -156,6 +156,7 @@ def should_compress_images(
             add_translator=bool(options.get("add_translator", True)),
             group_by_volumes=bool(options.get("group_by_volumes", False)),
             split_by_volumes=bool(options.get("split_by_volumes", False)),
+            save_in_novel_folder=bool(options.get("save_in_novel_folder", False)),
         )
     else:
         opts = settings.snapshot()
