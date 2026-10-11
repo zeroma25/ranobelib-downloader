@@ -143,20 +143,11 @@ def should_compress_images(
     if cache_only or novel_id is None:
         return False
 
-    if options is None:
-        opts = settings.snapshot()
-    elif isinstance(options, DownloadOptions):
+    if isinstance(options, DownloadOptions):
         opts = options
     elif isinstance(options, Mapping):
-        opts = DownloadOptions(
-            cache_chapters=bool(options.get("cache_chapters", True)),
-            download_images=bool(options.get("download_images", True)),
-            download_cover=bool(options.get("download_cover", True)),
-            compress_images=bool(options.get("compress_images", False)),
-            add_translator=bool(options.get("add_translator", True)),
-            group_by_volumes=bool(options.get("group_by_volumes", False)),
-            split_by_volumes=bool(options.get("split_by_volumes", False)),
-            save_in_novel_folder=bool(options.get("save_in_novel_folder", False)),
+        opts = settings.snapshot(
+            **{k: bool(v) for k, v in options.items()},
         )
     else:
         opts = settings.snapshot()
