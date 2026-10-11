@@ -11,7 +11,6 @@ from PyQt6.QtGui import (
     QKeyEvent,
     QPaintEvent,
     QPainter,
-    QPainterPath,
     QPen,
 )
 from PyQt6.QtWidgets import (
@@ -28,6 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..floating import FLOATING_SHADOW_PADDING, paint_floating_card
 from ..resources import (
     SVG_RANGE_FILTER,
     SVG_RANGE_FILTER_ACTIVE,
@@ -124,7 +124,7 @@ class ChapterRangePopup(QFrame):
     """Всплывающее окно для выбора диапазона глав (От том+глава — До том+глава)."""
 
     range_changed = pyqtSignal(int, int)
-    SHADOW_PADDING: int = 8
+    SHADOW_PADDING: int = FLOATING_SHADOW_PADDING
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(
@@ -234,31 +234,11 @@ class ChapterRangePopup(QFrame):
 
     def paintEvent(self, event) -> None:
         """Отрисовка мягкой тени, скругленного фона и рамки всплывающего окна."""
-        tokens = get_current_tokens()
-        radius = 6.0
-        p = float(self.SHADOW_PADDING)
-        card_rect = QRectF(self.rect()).adjusted(p, p, -p, -p)
-
         painter = QPainter(self)
         if not painter.isActive():
             return
         try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            is_dark = tokens.is_dark
-            shadow_max_alpha = 40 if is_dark else 25
-            for i in range(self.SHADOW_PADDING, 0, -1):
-                s_rect = card_rect.adjusted(-i + 0.5, -i + 2.5, i - 0.5, i + 0.5)
-                factor = 1.0 - (i / self.SHADOW_PADDING) ** 0.65
-                alpha = int(shadow_max_alpha * factor)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(0, 0, 0, alpha))
-                painter.drawRoundedRect(s_rect, radius + i * 0.5, radius + i * 0.5)
-
-            path = QPainterPath()
-            path.addRoundedRect(card_rect, radius, radius)
-            painter.setPen(QPen(QColor(tokens.menu_border), 1))
-            painter.setBrush(QColor(tokens.surface_float))
-            painter.drawPath(path)
+            paint_floating_card(painter, self.rect(), pad=self.SHADOW_PADDING)
         finally:
             painter.end()
 
