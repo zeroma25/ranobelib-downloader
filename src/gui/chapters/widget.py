@@ -204,6 +204,7 @@ class ChaptersWidget(QWidget):
         chapters_card_layout.addWidget(self.chapters_tree, 1)
 
         self.empty_state_overlay = EmptyStateOverlay(self.chapters_tree.viewport(), self)
+        self.chapters_tree.empty_state_overlay = self.empty_state_overlay
 
         chapters_container_layout.addWidget(self.chapters_card, 1)
 

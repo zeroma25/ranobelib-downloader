@@ -29,8 +29,9 @@ from PyQt6.QtWidgets import (
     QStyle,
     QStyleOptionViewItem,
     QToolTip,
-    QTreeWidgetItem,
     QTreeWidget,
+    QTreeWidgetItem,
+    QWidget,
 )
 
 from ...api import RanobeLibAPI
@@ -819,10 +820,28 @@ class ChapterTree(QTreeWidget):
         """Устанавливает состояние выбора для списка листовых элементов."""
         self._cache_controller.set_leaves_checked(leaves, state)
 
+    def has_loaded_novel(self) -> bool:
+        """Проверяет, загружена ли новелла."""
+        return bool(self.novel_info)
+
+    def is_empty_state_visible(self) -> bool:
+        """Проверяет, отображается ли оверлей пустого состояния."""
+        overlay = getattr(self, "empty_state_overlay", None)
+        if overlay is not None and hasattr(overlay, "isHidden"):
+            return not overlay.isHidden()
+        vp = self.viewport()
+        if vp is not None:
+            child = vp.findChild(QWidget, "emptyStateOverlay")
+            if child is not None and hasattr(child, "isHidden"):
+                return not child.isHidden()
+        return False
+
     def _create_context_menu(self, position: QPoint) -> QMenu:
         """Создает и настраивает контекстное меню в зависимости от выбранного элемента."""
         return self._context_menu_builder.create_context_menu(position)
 
     def _show_context_menu(self, position: QPoint):
         """Показывает контекстное меню для дерева глав."""
+        if not self.has_loaded_novel() or self.is_empty_state_visible():
+            return
         self._context_menu_builder.show_context_menu(position)

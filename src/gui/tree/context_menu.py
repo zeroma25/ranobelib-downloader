@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from PyQt6.QtCore import QPoint, QUrl, Qt
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QApplication, QMenu, QTreeWidgetItem
+from PyQt6.QtWidgets import QApplication, QMenu, QTreeWidgetItem, QWidget
 
 from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
 from ..floating import FloatingMenu
@@ -21,6 +21,50 @@ class ChapterTreeContextMenuBuilder:
 
     def __init__(self, tree: Any) -> None:
         self.tree = tree
+
+    def has_loaded_novel(self) -> bool:
+        """Проверяет, загружена ли новелла в дерево глав."""
+        has_fn = getattr(self.tree, "has_loaded_novel", None)
+        if callable(has_fn):
+            res = has_fn()
+            if isinstance(res, bool):
+                return res
+        novel_info = getattr(self.tree, "novel_info", None)
+        if isinstance(novel_info, dict):
+            return bool(novel_info)
+        return False
+
+    def is_empty_state_visible(self) -> bool:
+        """Проверяет, отображается ли оверлей пустого состояния в дереве."""
+        empty_fn = getattr(self.tree, "is_empty_state_visible", None)
+        if callable(empty_fn):
+            res = empty_fn()
+            if isinstance(res, bool):
+                return res
+        overlay = getattr(self.tree, "empty_state_overlay", None)
+        if overlay is not None and hasattr(overlay, "isHidden"):
+            vis = not overlay.isHidden()
+            if isinstance(vis, bool):
+                return vis
+        vp = getattr(self.tree, "viewport", None)
+        if callable(vp):
+            viewport_widget = vp()
+            if viewport_widget is not None and hasattr(viewport_widget, "findChild"):
+                child = viewport_widget.findChild(QWidget, "emptyStateOverlay")
+                if child is not None and hasattr(child, "isHidden"):
+                    vis = not child.isHidden()
+                    if isinstance(vis, bool):
+                        return vis
+        return False
+
+    def is_tree_empty(self) -> bool:
+        """Проверяет, пусто ли дерево глав (нет элементов)."""
+        count_fn = getattr(self.tree, "topLevelItemCount", None)
+        if callable(count_fn):
+            count = count_fn()
+            if isinstance(count, int):
+                return count == 0
+        return False
 
     def get_leaf_items(self, items: Sequence[QTreeWidgetItem]) -> List[QTreeWidgetItem]:
         """Рекурсивно собирает уникальные листовые элементы (переводы) из переданных узлов."""
@@ -141,6 +185,9 @@ class ChapterTreeContextMenuBuilder:
         """Создает и настраивает контекстное меню в зависимости от выбранного элемента."""
         menu = FloatingMenu(self.tree)
 
+        if not self.has_loaded_novel() or self.is_empty_state_visible():
+            return menu
+
         item = self.tree.itemAt(position)
         selected_items = self.tree.selectedItems()
 
@@ -160,6 +207,8 @@ class ChapterTreeContextMenuBuilder:
 
     def build_empty_space_menu(self, menu: QMenu) -> None:
         """Строит контекстное меню для свободного пространства."""
+        if not self.has_loaded_novel() or self.is_empty_state_visible() or self.is_tree_empty():
+            return
         menu.addAction("Развернуть все", self.tree.expandAll)
         menu.addAction("Свернуть все", self.tree.collapseAll)
 
@@ -317,9 +366,20 @@ class ChapterTreeContextMenuBuilder:
 
     def show_context_menu(self, position: QPoint) -> None:
         """Показывает контекстное меню для дерева глав."""
+        if not self.has_loaded_novel() or self.is_empty_state_visible():
+            return
+
+        item = self.tree.itemAt(position)
+        if item is None and self.is_tree_empty():
+            return
+
         self.adjust_selection_for_context_menu(position)
 
         menu = self.create_context_menu(position)
+        if menu.isEmpty() or not menu.actions():
+            menu.deleteLater()
+            return
+
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         try:
             viewport = self.tree.viewport()

@@ -5,7 +5,7 @@
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QColor, QShowEvent
+from PyQt6.QtGui import QColor, QContextMenuEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
@@ -45,6 +45,7 @@ class EmptyStateOverlay(QFrame):
         self._empty_novel_message: Optional[str] = None
         self.setObjectName("emptyStateOverlay")
         self.setVisible(False)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.setMinimumWidth(self.MIN_WIDTH)
         self.setMaximumWidth(self.MAX_WIDTH)
 
@@ -121,6 +122,11 @@ class EmptyStateOverlay(QFrame):
         y = max(8, (self._viewport.height() - h) // 2)
         self.move(x, y)
         self.raise_()
+
+    def contextMenuEvent(self, event: Optional[QContextMenuEvent]) -> None:
+        """Подавляет всплытие контекстного меню при клике по оверлею пустого состояния."""
+        if event is not None:
+            event.accept()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
