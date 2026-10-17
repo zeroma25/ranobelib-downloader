@@ -29,6 +29,9 @@ BADGE_HEIGHT: float = 17.0
 BADGE_PAD_H: float = 4.0
 BADGE_RADIUS: float = 3.0
 BADGE_SLACK: float = 2.0
+BADGE_SHAPE_SIZE: float = 8.0
+BADGE_SHAPE_GAP: float = 3.0
+BADGE_SHAPE_PREFIX: float = BADGE_SHAPE_SIZE + BADGE_SHAPE_GAP
 
 
 @dataclass(frozen=True)
@@ -317,6 +320,7 @@ def draw_team_badge(
     is_dark: bool,
     font: Optional[QFont] = None,
     alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignCenter,
+    marker_shape: Optional[str] = None,
 ) -> None:
     """Отрисовывает микро-бейдж команды с подложкой, контуром и контрастным текстом."""
     if badge_rect.width() <= 0 or badge_rect.height() <= 0 or not text:
@@ -335,12 +339,48 @@ def draw_team_badge(
     painter.setPen(QPen(border_color, 1.0))
     painter.drawRoundedRect(actual_rect, float(BADGE_RADIUS), float(BADGE_RADIUS))
 
+    has_shape = bool(marker_shape)
+    shape_side = float(BADGE_SHAPE_SIZE)
+    effective_has_shape = (
+        has_shape and actual_rect.width() >= float(BADGE_PAD_H) * 2.0 + shape_side
+    )
+    shape_prefix = float(BADGE_SHAPE_PREFIX) if effective_has_shape else 0.0
+
+    if effective_has_shape:
+        shape_x = actual_rect.left() + float(BADGE_PAD_H)
+        shape_y = cy - shape_side / 2.0
+        shape_rect = QRectF(shape_x, shape_y, shape_side, shape_side)
+        base_c = QColor(base_color) if not isinstance(base_color, QColor) else base_color
+        draw_shape(
+            painter=painter,
+            shape=marker_shape,
+            target_rect=shape_rect,
+            color=base_c,
+            is_filled=True,
+            is_muted=False,
+        )
+        draw_shape(
+            painter=painter,
+            shape=marker_shape,
+            target_rect=shape_rect,
+            color=text_color,
+            is_filled=False,
+            is_muted=False,
+            stroke_width=1.0,
+        )
+
     if font is not None:
         painter.setFont(font)
     painter.setPen(text_color)
 
-    text_rect = actual_rect.adjusted(float(BADGE_PAD_H), 0.0, -float(BADGE_PAD_H), 0.0)
-    painter.drawText(text_rect, int(alignment) | int(Qt.AlignmentFlag.AlignVCenter), text)
+    text_rect = actual_rect.adjusted(
+        float(BADGE_PAD_H) + shape_prefix,
+        0.0,
+        -float(BADGE_PAD_H),
+        0.0,
+    )
+    if text_rect.width() > 0:
+        painter.drawText(text_rect, int(alignment) | int(Qt.AlignmentFlag.AlignVCenter), text)
 
     painter.restore()
 

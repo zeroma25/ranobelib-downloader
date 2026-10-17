@@ -9,28 +9,52 @@ from PyQt6.QtGui import QAction, QCursor, QHideEvent, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import QPushButton, QWidget
 
 from ..floating import FloatingMenu
-from ..resources import get_svg_icon
+from ..resources import (
+    SVG_ABOUT,
+    SVG_BRANCH_SHAPES,
+    SVG_BRANCH_SHAPES_OFF,
+    get_svg_icon,
+)
 from ..utils import repolish, set_widget_property
 from .theme_controller import ThemeController
 
 
 class HeaderMenu(FloatingMenu):
-    """Переиспользуемое меню темы и информации о приложении."""
+    """Переиспользуемое меню темы, параметров отображения и информации о приложении."""
 
     def __init__(self, button: QPushButton, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._button = button
-        self._theme_press = Qt.MouseButton.NoButton
+        self._press_button = Qt.MouseButton.NoButton
+        self._pressed_action: Optional[QAction] = None
         self.setObjectName("headerMenu")
         self.setToolTipsVisible(True)
 
         self.theme_action = QAction(self)
         self.theme_action.setIconVisibleInMenu(True)
         self.addAction(self.theme_action)
+
+        self.show_branch_checkboxes_action = QAction("Фигурные чекбоксы веток", self)
+        self.show_branch_checkboxes_action.setCheckable(True)
+        self.show_branch_checkboxes_action.setIconVisibleInMenu(True)
+        self.show_branch_checkboxes_action.setToolTip(
+            "При отключении значки веток отображаются внутри бейджей переводчиков"
+        )
+        self.show_branch_checkboxes_action.toggled.connect(self._update_branch_checkboxes_icon)
+        self.addAction(self.show_branch_checkboxes_action)
+
         self.addSeparator()
         self.about_action = QAction("О программе", self)
+        self.about_action.setIconVisibleInMenu(True)
         self.addAction(self.about_action)
         self.refresh_theme()
+
+    def _update_branch_checkboxes_icon(self, checked: Optional[bool] = None) -> None:
+        """Обновляет векторную иконку чекбокса веток (фигуры / зачёркнутые фигуры)."""
+        if checked is None:
+            checked = self.show_branch_checkboxes_action.isChecked()
+        svg = SVG_BRANCH_SHAPES if checked else SVG_BRANCH_SHAPES_OFF
+        self.show_branch_checkboxes_action.setIcon(get_svg_icon(svg))
 
     def refresh_theme(self, mode: Optional[str] = None) -> None:
         """Обновляет существующее действие, не меняя активный пункт меню."""
@@ -38,6 +62,8 @@ class HeaderMenu(FloatingMenu):
         self.theme_action.setIcon(get_svg_icon(svg))
         self.theme_action.setText(f"Тема: {label}")
         self.theme_action.setToolTip(tooltip)
+        self._update_branch_checkboxes_icon()
+        self.about_action.setIcon(get_svg_icon(SVG_ABOUT))
 
     def show_menu(self) -> None:
         """Показывает меню под правым краем кнопки без вложенного event loop."""
@@ -67,7 +93,8 @@ class HeaderMenu(FloatingMenu):
         self.setActiveAction(self.theme_action)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        self._theme_press = Qt.MouseButton.NoButton
+        self._press_button = Qt.MouseButton.NoButton
+        self._pressed_action = None
         pos = event.position().toPoint()
         button_pos = self._button.mapFromGlobal(event.globalPosition().toPoint())
         if not self.rect().contains(pos) and self._button.rect().contains(button_pos):
@@ -76,34 +103,44 @@ class HeaderMenu(FloatingMenu):
             event.accept()
             return
 
-        if self.actionAt(pos) is self.theme_action:
-            if self.theme_action.isEnabled():
-                self._theme_press = event.button()
-                self.setActiveAction(self.theme_action)
+        action = self.actionAt(pos)
+        if action in (self.theme_action, self.show_branch_checkboxes_action):
+            if action.isEnabled():
+                self._press_button = event.button()
+                self._pressed_action = action
+                self.setActiveAction(action)
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        pressed = self._theme_press
-        self._theme_press = Qt.MouseButton.NoButton
-        over_theme = self.actionAt(event.position().toPoint()) is self.theme_action
-        if pressed != Qt.MouseButton.NoButton or over_theme:
+        pressed_button = self._press_button
+        pressed_action = self._pressed_action
+        self._press_button = Qt.MouseButton.NoButton
+        self._pressed_action = None
+        pos = event.position().toPoint()
+        over_action = self.actionAt(pos)
+        if pressed_button != Qt.MouseButton.NoButton or over_action in (
+            self.theme_action,
+            self.show_branch_checkboxes_action,
+        ):
             if (
-                pressed == Qt.MouseButton.LeftButton
+                pressed_button == Qt.MouseButton.LeftButton
                 and event.button() == Qt.MouseButton.LeftButton
-                and over_theme
-                and self.theme_action.isEnabled()
-                and self.theme_action.isVisible()
+                and over_action is pressed_action
+                and pressed_action is not None
+                and pressed_action.isEnabled()
+                and pressed_action.isVisible()
             ):
-                self.theme_action.trigger()
+                pressed_action.trigger()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        active = self.activeAction()
         if (
-            self.activeAction() is self.theme_action
+            active in (self.theme_action, self.show_branch_checkboxes_action)
             and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)
         ):
             if (
@@ -112,16 +149,17 @@ class HeaderMenu(FloatingMenu):
                     Qt.KeyboardModifier.NoModifier,
                     Qt.KeyboardModifier.KeypadModifier,
                 )
-                and self.theme_action.isEnabled()
-                and self.theme_action.isVisible()
+                and active.isEnabled()
+                and active.isVisible()
             ):
-                self.theme_action.trigger()
+                active.trigger()
             event.accept()
             return
         super().keyPressEvent(event)
 
     def hideEvent(self, event: QHideEvent) -> None:
-        self._theme_press = Qt.MouseButton.NoButton
+        self._press_button = Qt.MouseButton.NoButton
+        self._pressed_action = None
         super().hideEvent(event)
         self._reconcile_button_hover()
 

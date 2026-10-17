@@ -6,7 +6,7 @@ import logging
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
-from PyQt6.QtCore import QEvent, QSettings, QSize, Qt
+from PyQt6.QtCore import QEvent, QSettings, QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -31,13 +31,14 @@ from ...auth import RanobeLibAuth
 from ...cache import ChapterCache
 from ...img import ImageHandler
 from ...parser import RanobeLibParser
+from ...settings import settings as app_settings
 from ..auth_manager import AuthManager
 from ..chapters import ChaptersWidget
 from ..download import DownloadDialog
 from ..novel_info_drawer import NovelInfoDrawer
 from ..resources import SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
-from ..utils import show_error_message
+from ..utils import show_error_message, show_warning_message
 from ..widgets import PANEL_BAR_HEIGHT, ElidedLabel, UrlLineEdit
 from .header_menu import HeaderMenu
 from .novel_loader import NovelLoaderController
@@ -111,6 +112,13 @@ class MainWindow(QMainWindow):
 
         self._setup_ui()
         self._setup_connections()
+
+        initial_show_branches = app_settings.get("show_branch_checkboxes", True)
+        self.chapters_widget.chapters_tree.set_branch_checkboxes_visible(initial_show_branches)
+        if self._header_menu:
+            self._header_menu.show_branch_checkboxes_action.setChecked(
+                self.chapters_widget.chapters_tree.branch_checkboxes_visible
+            )
 
         self.resize(900, 620)
         self.settings = QSettings("RanobeLIB", "Downloader")
@@ -350,6 +358,9 @@ class MainWindow(QMainWindow):
             self.menu_button.clicked.connect(self._show_header_menu)
         if self._header_menu:
             self._header_menu.theme_action.triggered.connect(self._cycle_theme_mode)
+            self._header_menu.show_branch_checkboxes_action.triggered.connect(
+                self._set_branch_checkboxes_visible
+            )
             self._header_menu.about_action.triggered.connect(self._show_about)
         if self.info_button:
             self.info_button.clicked.connect(self._toggle_novel_info_drawer)
@@ -388,10 +399,44 @@ class MainWindow(QMainWindow):
         if header_menu:
             header_menu.refresh_theme()
 
+    def _set_branch_checkboxes_visible(self, enabled: bool) -> None:
+        """Слот переключения видимости чекбоксов веток с сохранением в настройки."""
+        chapters_widget = _safe_get(self, "chapters_widget")
+        header_menu = _safe_get(self, "_header_menu")
+        if not chapters_widget or not hasattr(chapters_widget, "chapters_tree"):
+            return
+
+        chapters_widget.chapters_tree.set_branch_checkboxes_visible(enabled)
+        runtime_visible = chapters_widget.chapters_tree.branch_checkboxes_visible
+        if header_menu:
+            header_menu.show_branch_checkboxes_action.setChecked(runtime_visible)
+
+        save_ok = False
+        try:
+            save_ok = app_settings.set("show_branch_checkboxes", runtime_visible)
+        except Exception as e:
+            logger.error("Ошибка при сохранении настройки show_branch_checkboxes: %s", e)
+
+        if not save_ok:
+            logger.warning("Режим отображения применён, но настройку не удалось сохранить на диск")
+            QTimer.singleShot(
+                0,
+                lambda: show_warning_message(
+                    self,
+                    "Предупреждение",
+                    "Режим отображения применён, но настройку не удалось сохранить на диск.",
+                ),
+            )
+
     def _show_header_menu(self) -> None:
         """Показ меню темы и информации о приложении."""
         header_menu = _safe_get(self, "_header_menu")
+        chapters_widget = _safe_get(self, "chapters_widget")
         if header_menu:
+            if chapters_widget and hasattr(chapters_widget, "chapters_tree"):
+                header_menu.show_branch_checkboxes_action.setChecked(
+                    chapters_widget.chapters_tree.branch_checkboxes_visible
+                )
             header_menu.show_menu()
 
     def _on_url_return_pressed(self):

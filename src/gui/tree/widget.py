@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QStyle,
     QStyleOptionViewItem,
+    QToolTip,
     QTreeWidgetItem,
     QTreeWidget,
 )
@@ -160,6 +161,20 @@ class ChapterTree(QTreeWidget):
             self._last_branch_priority_order = [s.branch_id for s in specs]
         self.delegate.set_branch_specs(self._ordered_branch_specs)
         self._recalculate_visible_lanes(force=True)
+
+    @property
+    def branch_checkboxes_visible(self) -> bool:
+        """Видимость правых фигурных чекбоксов веток перевода."""
+        return self.delegate.branch_checkboxes_visible
+
+    def set_branch_checkboxes_visible(self, enabled: bool) -> None:
+        """Устанавливает видимость правых фигурных чекбоксов веток."""
+        val = bool(enabled)
+        if self.delegate.branch_checkboxes_visible == val:
+            return
+        self.delegate.branch_checkboxes_visible = val
+        QToolTip.hideText()
+        self.viewport().update()
 
     def _capture_expanded_state(self) -> None:
         """Сохраняет состояние раскрытия томов и глав перед перестройкой."""

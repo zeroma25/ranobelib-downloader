@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from ..branch_visual import (
     BADGE_PAD_H,
+    BADGE_SHAPE_PREFIX,
     BADGE_SLACK,
     LANE_WIDTH,
     OVERFLOW_WIDTH,
@@ -100,6 +101,7 @@ def calculate_row_geometry(
     visible_lane_count: int = 0,
     team_font_cache: Optional[TeamFontCache] = None,
     delegate: Optional[QStyledItemDelegate] = None,
+    branch_checkboxes_visible: bool = True,
 ) -> RowGeometry:
     """Чистый расчет раскладки элементов строки дерева (маркеры, заголовок, бейдж, overflow)."""
     options = QStyleOptionViewItem(option)
@@ -139,43 +141,51 @@ def calculate_row_geometry(
         )
 
     right_edge = text_rect.right() - 2.0
-    specs_list = branch_specs if branch_specs is not None else []
-    total_specs = len(specs_list)
-    capacity_without_overflow = max(
-        0, int((right_edge - text_rect.left()) // LANE_WIDTH)
-    )
-
-    has_tree_overflow = total_specs > 0 and total_specs > min(
-        visible_lane_count,
-        capacity_without_overflow,
-    )
-
-    if has_tree_overflow:
-        overflow_width = min(float(OVERFLOW_WIDTH), max(0.0, text_rect.width()))
-        overflow_rect = QRectF(
-            text_rect.right() - overflow_width,
-            text_rect.top(),
-            overflow_width,
-            text_rect.height(),
-        )
-        lanes_right = overflow_rect.left()
-    else:
+    if not branch_checkboxes_visible:
         overflow_width = 0.0
         overflow_rect = None
         lanes_right = right_edge
+        effective_lanes = 0
+        lanes_left = right_edge
+        lane_rects: Dict[int, QRectF] = {}
+        hidden_count = 0
+    else:
+        specs_list = branch_specs if branch_specs is not None else []
+        total_specs = len(specs_list)
+        capacity_without_overflow = max(
+            0, int((right_edge - text_rect.left()) // LANE_WIDTH)
+        )
+        has_tree_overflow = total_specs > 0 and total_specs > min(
+            visible_lane_count,
+            capacity_without_overflow,
+        )
 
-    visible_lanes = visible_lane_count
-    max_possible_lanes = max(0, int((lanes_right - text_rect.left()) // LANE_WIDTH))
-    effective_lanes = min(visible_lanes, max_possible_lanes)
-    lanes_w = effective_lanes * LANE_WIDTH
-    lanes_left = max(text_rect.left(), lanes_right - lanes_w)
+        if has_tree_overflow:
+            overflow_width = min(float(OVERFLOW_WIDTH), max(0.0, text_rect.width()))
+            overflow_rect = QRectF(
+                text_rect.right() - overflow_width,
+                text_rect.top(),
+                overflow_width,
+                text_rect.height(),
+            )
+            lanes_right = overflow_rect.left()
+        else:
+            overflow_width = 0.0
+            overflow_rect = None
+            lanes_right = right_edge
 
-    lane_rects: Dict[int, QRectF] = {}
-    for i in range(effective_lanes):
-        lx = lanes_left + i * LANE_WIDTH
-        lane_rects[i] = QRectF(lx, text_rect.top(), LANE_WIDTH, text_rect.height())
+        visible_lanes = visible_lane_count
+        max_possible_lanes = max(0, int((lanes_right - text_rect.left()) // LANE_WIDTH))
+        effective_lanes = min(visible_lanes, max_possible_lanes)
+        lanes_w = effective_lanes * LANE_WIDTH
+        lanes_left = max(text_rect.left(), lanes_right - lanes_w)
 
-    hidden_count = sum(1 for d in (descriptors or []) if d.lane_index >= effective_lanes)
+        lane_rects: Dict[int, QRectF] = {}
+        for i in range(effective_lanes):
+            lx = lanes_left + i * LANE_WIDTH
+            lane_rects[i] = QRectF(lx, text_rect.top(), LANE_WIDTH, text_rect.height())
+
+        hidden_count = sum(1 for d in (descriptors or []) if d.lane_index >= effective_lanes)
 
     title_text = options.text
     fm = widget.fontMetrics() if widget else QFontMetrics(options.font)
@@ -189,7 +199,9 @@ def calculate_row_geometry(
 
     if is_single_translation and descriptors:
         desc = descriptors[0]
-        if desc.lane_index in lane_rects:
+        if not branch_checkboxes_visible:
+            anchor_right = right_edge
+        elif desc.lane_index in lane_rects:
             anchor_right = lane_rects[desc.lane_index].left()
         elif overflow_rect is not None:
             anchor_right = overflow_rect.left()
@@ -207,9 +219,12 @@ def calculate_row_geometry(
                 team_font = _get_team_font(options.font)
                 fm_team = QFontMetrics(team_font)
 
+            has_shape = (not branch_checkboxes_visible) and bool(desc.shape)
+            shape_prefix = float(BADGE_SHAPE_PREFIX) if has_shape else 0.0
+
             badge_pad_total = 2.0 * BADGE_PAD_H
             raw_team_w = fm_team.horizontalAdvance(team_display)
-            team_full_w = raw_team_w + badge_pad_total + BADGE_SLACK
+            team_full_w = raw_team_w + badge_pad_total + BADGE_SLACK + shape_prefix
             title_full_w = fm.horizontalAdvance(options.text)
             gap = 6.0
 
@@ -226,15 +241,15 @@ def calculate_row_geometry(
                 max_team_space = max(0.0, avail_text_w - min_title_w - gap)
                 available_team_space = max(avail_text_w - title_full_w - gap, max_team_space)
 
-                min_team_w = 40.0
+                min_team_w = 40.0 + shape_prefix
                 if available_team_space >= min_team_w:
                     alloc_team_w = min(team_full_w, available_team_space)
-                    inner_alloc_w = max(0.0, alloc_team_w - badge_pad_total - BADGE_SLACK)
+                    inner_alloc_w = max(0.0, alloc_team_w - badge_pad_total - BADGE_SLACK - shape_prefix)
                     team_text = fm_team.elidedText(
                         team_display, Qt.TextElideMode.ElideRight, int(inner_alloc_w)
                     )
                     actual_team_w = (
-                        fm_team.horizontalAdvance(team_text) + badge_pad_total + BADGE_SLACK
+                        fm_team.horizontalAdvance(team_text) + badge_pad_total + BADGE_SLACK + shape_prefix
                     )
                     is_team_elided = team_text != team_display
 

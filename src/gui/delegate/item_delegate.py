@@ -17,10 +17,12 @@ from PyQt6.QtWidgets import (
 
 from ..branch_visual import (
     BADGE_PAD_H,
+    BADGE_SHAPE_PREFIX,
     BADGE_SLACK,
     BranchVisualSpec,
 )
 from .geometry import (
+    BRANCH_SHAPE_ROLE,
     MARKER_DESCRIPTORS_ROLE,
     MARKER_STATES_ROLE,
     TRANSLATION_KEY_ROLE,
@@ -39,6 +41,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
         self.team_colors: Dict[str, str] = {}
         self.branch_specs: List[BranchVisualSpec] = []
         self.visible_lane_count: int = 0
+        self.branch_checkboxes_visible: bool = True
         self._team_font_cache = TeamFontCache()
 
     def _get_cached_team_font_and_metrics(
@@ -74,6 +77,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
             visible_lane_count=self.visible_lane_count,
             team_font_cache=self._team_font_cache,
             delegate=self,
+            branch_checkboxes_visible=self.branch_checkboxes_visible,
         )
 
     def _try_show_cache_icon_tooltip(
@@ -208,8 +212,13 @@ class ChapterItemDelegate(QStyledItemDelegate):
                 if geom.text_rect.contains(QPointF(pos)):
                     full_text = index.data(Qt.ItemDataRole.DisplayRole) or options.text
                     _, fm_team = self._get_cached_team_font_and_metrics(options.font)
+                    has_shape = (
+                        not self.branch_checkboxes_visible
+                        and bool(index.data(BRANCH_SHAPE_ROLE))
+                    )
+                    shape_prefix = float(BADGE_SHAPE_PREFIX) if has_shape else 0.0
                     inner_w = max(
-                        0.0, geom.text_rect.width() - 2.0 * BADGE_PAD_H - BADGE_SLACK
+                        0.0, geom.text_rect.width() - 2.0 * BADGE_PAD_H - BADGE_SLACK - shape_prefix
                     )
                     elided = fm_team.elidedText(
                         full_text, Qt.TextElideMode.ElideRight, int(inner_w)

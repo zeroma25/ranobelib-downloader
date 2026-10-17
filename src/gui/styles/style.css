@@ -322,11 +322,16 @@ QMenu::separator {
 }
 
 QMenu#headerMenu::item {
-    padding-left: 10px;
+    padding: 5px 24px 5px 10px;
 }
 
 QMenu#headerMenu::icon {
-    left: 6px;
+    left: 8px;
+}
+
+QMenu#headerMenu::indicator {
+    width: 0px;
+    height: 0px;
 }
 
 /* Всплывающие подсказки */

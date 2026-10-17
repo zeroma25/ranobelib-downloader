@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from ..branch_visual import (
     BADGE_PAD_H,
+    BADGE_SHAPE_PREFIX,
     BADGE_SLACK,
     draw_cache_badge,
     draw_shape,
@@ -28,6 +29,7 @@ from ..resources import (
 )
 from ..theme import get_current_tokens
 from .geometry import (
+    BRANCH_SHAPE_ROLE,
     MARKER_DESCRIPTORS_ROLE,
     MARKER_STATES_ROLE,
     TEAM_COLOR_ROLE,
@@ -193,6 +195,11 @@ def paint_delegate_row(
             except Exception:
                 pass
             team_font, _ = delegate._get_cached_team_font_and_metrics(painter.font())
+            marker_shape = None
+            if not delegate.branch_checkboxes_visible:
+                descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
+                if len(descriptors) == 1:
+                    marker_shape = descriptors[0].shape
             draw_team_badge(
                 painter=painter,
                 badge_rect=geom.team_rect,
@@ -201,6 +208,7 @@ def paint_delegate_row(
                 is_dark=is_dark,
                 font=team_font,
                 alignment=Qt.AlignmentFlag.AlignCenter,
+                marker_shape=marker_shape,
             )
 
         descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
@@ -249,13 +257,19 @@ def paint_delegate_row(
         except Exception:
             pass
 
+        marker_shape = None
+        if not delegate.branch_checkboxes_visible:
+            marker_shape = index.data(BRANCH_SHAPE_ROLE)
+
+        shape_prefix = float(BADGE_SHAPE_PREFIX) if marker_shape else 0.0
+
         team_font, fm_team = delegate._get_cached_team_font_and_metrics(painter.font())
         badge_pad_total = 2.0 * BADGE_PAD_H
         avail_w = max(0.0, geom.text_rect.width())
-        inner_w = max(0.0, avail_w - badge_pad_total - BADGE_SLACK)
+        inner_w = max(0.0, avail_w - badge_pad_total - BADGE_SLACK - shape_prefix)
         elided = fm_team.elidedText(options.text, elide_mode, max(0, int(inner_w)))
         badge_w = min(
-            avail_w, fm_team.horizontalAdvance(elided) + badge_pad_total + BADGE_SLACK
+            avail_w, fm_team.horizontalAdvance(elided) + badge_pad_total + BADGE_SLACK + shape_prefix
         )
 
         badge_rect = QRectF(
@@ -272,6 +286,7 @@ def paint_delegate_row(
             is_dark=is_dark,
             font=team_font,
             alignment=Qt.AlignmentFlag.AlignCenter,
+            marker_shape=marker_shape,
         )
 
     painter.restore()
