@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 
 from ..novel_service import count_unique_chapters, extract_summary_html, get_novel_title_parts
 from .resources import SVG_URL_CANCEL, get_svg_icon
+from .scrollbar import apply_custom_scrollbars_floating
 from .utils import repolish
 from .widgets import FlowLayout
 
@@ -265,6 +266,7 @@ class NovelInfoDrawer(QWidget):
         self.content_layout.addStretch(1)
 
         self.scroll_area.setWidget(content_widget)
+        apply_custom_scrollbars_floating(self.scroll_area)
         panel_layout.addWidget(self.scroll_area)
 
     def set_novel_data(

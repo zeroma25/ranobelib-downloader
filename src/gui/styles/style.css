@@ -278,6 +278,21 @@ QScrollBar::sub-line:horizontal {
     background: none;
 }
 
+/* Кастомный оверлей-скроллбар */
+QScrollBar#customOverlayScrollBar:vertical {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    margin: 0;
+}
+
+QScrollBar#customOverlayScrollBar:horizontal {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    margin: 0;
+}
+
 QScrollArea {
     background: transparent;
     border: none;

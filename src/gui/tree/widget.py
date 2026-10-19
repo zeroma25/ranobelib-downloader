@@ -57,6 +57,7 @@ from ..delegate import (
     TRANSLATION_KEY_ROLE,
     MARKER_DESCRIPTORS_ROLE,
     MARKER_STATES_ROLE,
+    SCROLLBAR_RESERVE_WIDTH,
     BRANCH_ID_ROLE,
     BRANCH_SHAPE_ROLE,
     TEAM_COLOR_ROLE,
@@ -64,6 +65,7 @@ from ..delegate import (
     ChapterItemDelegate,
 )
 from ..resources import SVG_CACHE_SAVED, get_svg_icon
+from ..scrollbar import apply_custom_scrollbars_floating
 from .cache_actions import CacheSaveWorker, ChapterCacheController
 from .context_menu import ChapterTreeContextMenuBuilder
 from .selection import (
@@ -222,6 +224,8 @@ class ChapterTree(QTreeWidget):
         if sb := self.verticalScrollBar():
             sb.rangeChanged.connect(self._on_scrollbar_changed)
 
+        apply_custom_scrollbars_floating(self)
+
         if vp := self.viewport():
             vp.setMouseTracking(True)
 
@@ -287,11 +291,13 @@ class ChapterTree(QTreeWidget):
         if max_lanes == 0:
             lane_count = 0
         else:
-            available_no_overflow = max(0, viewport_width - 40 - 30)
+            vsb = self.verticalScrollBar()
+            sb_reserve = int(SCROLLBAR_RESERVE_WIDTH) if (vsb is not None and vsb.maximum() > vsb.minimum()) else 0
+            available_no_overflow = max(0, viewport_width - 40 - 30 - sb_reserve)
             if max_lanes * LANE_WIDTH <= available_no_overflow:
                 lane_count = max_lanes
             else:
-                available_with_overflow = max(0, viewport_width - 40 - 30 - OVERFLOW_WIDTH)
+                available_with_overflow = max(0, viewport_width - 40 - 30 - OVERFLOW_WIDTH - sb_reserve)
                 lane_count = min(max_lanes, max(0, available_with_overflow // LANE_WIDTH))
 
         if force or lane_count != self._visible_lane_count or self.delegate.visible_lane_count != lane_count:

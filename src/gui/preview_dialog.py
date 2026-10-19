@@ -28,6 +28,7 @@ from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..settings import settings
+from .scrollbar import apply_custom_scrollbars_floating
 from .theme import DARK_TOKENS, get_current_tokens, get_theme_manager
 
 if TYPE_CHECKING:
@@ -263,7 +264,16 @@ class PreviewDialog(QDialog):
 
         self._setup_ui()
         try:
-            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+            tm = get_theme_manager()
+            tm.theme_changed.connect(self._on_theme_changed)
+
+            def _safe_disconnect(*_args: Any) -> None:
+                try:
+                    tm.theme_changed.disconnect(self._on_theme_changed)
+                except (RuntimeError, TypeError):
+                    pass
+
+            self.destroyed.connect(_safe_disconnect)
         except Exception:
             pass
         self._load_content()
@@ -333,6 +343,7 @@ class PreviewDialog(QDialog):
         self.content_area.document().setDocumentMargin(15)
         self.content_area.setFrameShape(QFrame.Shape.NoFrame)
         self.content_area.setObjectName("previewContentArea")
+        apply_custom_scrollbars_floating(self.content_area)
         main_layout.addWidget(self.content_area)
 
         toolbar.raise_()
@@ -637,6 +648,11 @@ class PreviewDialog(QDialog):
 
     def closeEvent(self, event):
         """Обработка закрытия диалога"""
+        try:
+            get_theme_manager().theme_changed.disconnect(self._on_theme_changed)
+        except Exception:
+            pass
+
         if getattr(self, '_is_closing', False):
             self._cleanup_temp_files()
             super().closeEvent(event)

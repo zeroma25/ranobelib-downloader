@@ -121,6 +121,11 @@ class ThemeTokens:
     header_bg: str        # Фон панели инструментов
     header_btn_hover: str # Фон подложки кнопок шапки при наведении
 
+    # Кастомный скроллбар
+    scrollbar_handle: str         # Ползунок и стрелки в состоянии покоя
+    scrollbar_handle_pressed: str # Ползунок и стрелки при нажатии
+    scrollbar_track_bg: str       # Фон трека в развернутом виде
+
     @property
     def is_dark(self) -> bool:
         """Возвращает True, если набор токенов относится к тёмной теме."""
@@ -213,6 +218,10 @@ DARK_TOKENS = ThemeTokens(
     # Шапка
     header_bg="#252527",
     header_btn_hover="#444445",
+    # Кастомный скроллбар
+    scrollbar_handle="#959595",
+    scrollbar_handle_pressed="#787878",
+    scrollbar_track_bg="#171717",
 )
 
 
@@ -298,6 +307,10 @@ LIGHT_TOKENS = ThemeTokens(
     # Шапка
     header_bg="#e0f2ff",
     header_btn_hover="#bae0fd",
+    # Кастомный скроллбар
+    scrollbar_handle="#858585",
+    scrollbar_handle_pressed="#6b6b6b",
+    scrollbar_track_bg="#f0f0f0",
 )
 
 

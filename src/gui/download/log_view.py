@@ -6,6 +6,8 @@ from typing import Optional
 
 from PyQt6.QtWidgets import QPlainTextEdit, QSizePolicy, QWidget
 
+from ..scrollbar import apply_custom_scrollbars_floating
+
 
 class LogViewer(QPlainTextEdit):
     """Виджет для отображения журнала операций с автоматической прокруткой."""
@@ -17,6 +19,7 @@ class LogViewer(QPlainTextEdit):
         self.setMinimumHeight(100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._auto_scroll = True
+        apply_custom_scrollbars_floating(self)
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
 
     def _on_scroll_changed(self, value: int) -> None:

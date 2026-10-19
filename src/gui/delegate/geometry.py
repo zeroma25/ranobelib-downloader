@@ -24,6 +24,7 @@ from ..branch_visual import (
     BranchVisualSpec,
     MarkerDescriptor,
 )
+from ..scrollbar import CustomScrollBar
 
 CHAPTER_KEY_ROLE = Qt.ItemDataRole.UserRole + 10
 TRANSLATION_KEY_ROLE = Qt.ItemDataRole.UserRole + 11
@@ -33,6 +34,8 @@ BRANCH_ID_ROLE = Qt.ItemDataRole.UserRole + 15
 BRANCH_SHAPE_ROLE = Qt.ItemDataRole.UserRole + 16
 TEAM_COLOR_ROLE = Qt.ItemDataRole.UserRole + 17
 TEAM_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
+
+SCROLLBAR_RESERVE_WIDTH: float = float(CustomScrollBar.TRACK_SIZE + 2)
 
 
 def _get_team_font(base_font: QFont) -> QFont:
@@ -140,7 +143,13 @@ def calculate_row_geometry(
             is_team_elided=False,
         )
 
-    right_edge = text_rect.right() - 2.0
+    scrollbar_reserve = 0.0
+    if widget is not None and hasattr(widget, "verticalScrollBar"):
+        vsb = widget.verticalScrollBar()
+        if vsb is not None and vsb.maximum() > vsb.minimum():
+            scrollbar_reserve = SCROLLBAR_RESERVE_WIDTH
+
+    right_edge = text_rect.right() - 2.0 - scrollbar_reserve
     if not branch_checkboxes_visible:
         overflow_width = 0.0
         overflow_rect = None
@@ -163,7 +172,7 @@ def calculate_row_geometry(
         if has_tree_overflow:
             overflow_width = min(float(OVERFLOW_WIDTH), max(0.0, text_rect.width()))
             overflow_rect = QRectF(
-                text_rect.right() - overflow_width,
+                right_edge - overflow_width,
                 text_rect.top(),
                 overflow_width,
                 text_rect.height(),

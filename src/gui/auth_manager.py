@@ -34,6 +34,7 @@ from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import AuthRestoreStatus, OAuthCallback, RanobeLibAuth, normalize_direct_token, parse_oauth_callback
 from .floating import FLOATING_SHADOW_PADDING, paint_floating_card
 from .resources import SVG_AUTH_USER, get_svg_icon
+from .scrollbar import apply_custom_scrollbars_floating
 from .widgets import ElidedLabel
 
 logger = logging.getLogger(__name__)
@@ -253,6 +254,7 @@ class TokenInputDialog(QDialog):
         )
         info_browser.setOpenExternalLinks(True)
         info_browser.setMaximumHeight(140)
+        apply_custom_scrollbars_floating(info_browser)
         layout.addWidget(info_browser)
 
         self.token_input = QLineEdit()
