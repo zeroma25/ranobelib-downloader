@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
+from ..cache import resolve_safe_image_path
 from ..events import ImageWarningEvent
 from ..processing import extract_image_filenames_from_html
 from .base import BookCreator
@@ -110,20 +111,20 @@ class EpubCreator(BookCreator):
         if not cover_path:
             return None
 
-        full_path = os.path.join(image_folder, cover_path)
-        if not os.path.exists(full_path):
+        safe_cover = resolve_safe_image_path(image_folder, cover_path, must_exist=True)
+        if safe_cover is None:
             self.event_sink.emit(
                 ImageWarningEvent(
                     operation_id=self.operation_id,
-                    reason=f"Обложка {cover_path} не найдена на диске, пропуск",
+                    reason=f"Обложка {cover_path} не найдена на диске или недопустима, пропуск",
                     filename=cover_path,
                 )
             )
             return None
 
         try:
-            _, ext = os.path.splitext(cover_path)
-            with open(full_path, "rb") as f:
+            ext = safe_cover.suffix.lower()
+            with open(safe_cover, "rb") as f:
                 book.set_cover(f"images/cover{ext}", f.read(), create_page=True)
             return book.get_item_with_id("cover")
         except OSError as e:
@@ -206,21 +207,31 @@ class EpubCreator(BookCreator):
             if not media_type:
                 continue
 
-            image_path = os.path.join(image_folder, filename)
-            if not os.path.exists(image_path):
+            safe_path = resolve_safe_image_path(image_folder, filename, must_exist=True)
+            if safe_path is None:
                 self.event_sink.emit(
                     ImageWarningEvent(
                         operation_id=self.operation_id,
-                        reason=f"Изображение {filename} не найдено, пропуск.",
+                        reason=f"Изображение {filename} не найдено или недопустимо, пропуск.",
                         filename=filename,
                     )
                 )
                 continue
-            with open(image_path, "rb") as img_file:
+            try:
+                with open(safe_path, "rb") as img_file:
+                    content = img_file.read()
                 image_item = epub.EpubItem(
                     uid=f"image_{filename}",
                     file_name=f"images/{filename}",
                     media_type=media_type,
-                    content=img_file.read(),
+                    content=content,
                 )
                 book.add_item(image_item)
+            except OSError as e:
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Не удалось прочитать изображение {filename}: {e}",
+                        filename=filename,
+                    )
+                )

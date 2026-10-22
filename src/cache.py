@@ -5,13 +5,14 @@
 import atexit
 import logging
 import os
-import sqlite3
-import threading
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import re
 import shutil
+import sqlite3
+import threading
 import urllib.parse
 import zlib
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .novel_service import clean_novel_title, safe_novel_id
 from .settings import USER_DATA_DIR
@@ -22,6 +23,81 @@ _INSERT_CHAPTER_SQL = (
     "INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, raw_html) "
     "VALUES (?, ?, ?, ?, ?, ?)"
 )
+
+_WINDOWS_RESERVED = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    "CONIN$", "CONOUT$",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+    *(f"COM{c}" for c in "¹²³"),
+    *(f"LPT{c}" for c in "¹²³"),
+})
+
+
+def valid_image_basename(name: str) -> bool:
+    """Проверка, что имя файла безопасно и представляет собой одиночное имя файла без путей."""
+    if not isinstance(name, str) or not name:
+        return False
+    if name in {".", ".."} or len(name) > 255:
+        return False
+    if name != name.rstrip(" ."):
+        return False
+    if re.search(r'[\\/*?:"<>|\x00-\x1f]', name):
+        return False
+    first_part = name.split(".")[0].rstrip(" ").upper()
+    if first_part in _WINDOWS_RESERVED:
+        return False
+    return True
+
+
+def resolve_safe_image_path(
+    folder: Union[str, Path],
+    filename: str,
+    must_exist: bool = False,
+) -> Optional[Path]:
+    """Разрешает путь к файлу строго внутри каталога folder."""
+    if not valid_image_basename(filename):
+        return None
+    try:
+        root = Path(folder).resolve()
+        candidate = (root / filename).resolve()
+        if os.path.normcase(str(candidate.parent)) != os.path.normcase(str(root)):
+            return None
+        if candidate.exists() and not candidate.is_file():
+            return None
+        if must_exist and not candidate.is_file():
+            return None
+        return candidate
+    except (ValueError, OSError, RuntimeError):
+        return None
+
+
+def extract_local_image_filename(src: Any, prefix: str = "images/") -> Optional[str]:
+    """Извлекает и валидирует безопасное локальное имя файла изображения из URL или атрибута src."""
+    if not src or not isinstance(src, str):
+        return None
+    raw = src.strip()
+    if not raw or raw.startswith("data:"):
+        return None
+    try:
+        url = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if url.scheme or url.netloc:
+        return None
+
+    path = urllib.parse.unquote(url.path).replace("\\", "/")
+    if prefix:
+        if not path.startswith(prefix):
+            return None
+        candidate_name = path[len(prefix):]
+    else:
+        candidate_name = path
+
+    if "/" in candidate_name or not valid_image_basename(candidate_name):
+        return None
+
+    return candidate_name
 
 
 def _pack_html(html: Any) -> bytes:
@@ -72,9 +148,7 @@ def _extract_safe_image_filename(img_url: str) -> Optional[str]:
         return None
 
     filename = os.path.basename(normalized)
-    if not filename or filename in (".", ".."):
-        return None
-    if re.search(r'[\\/*?:"<>|\x00-\x1f]', filename):
+    if not valid_image_basename(filename):
         return None
     return filename
 
@@ -379,14 +453,9 @@ class ChapterCache:
         for is_cached in (True, False):
             try:
                 folder = self.get_image_dir(novel_id, is_cached=is_cached)
-                candidate = os.path.realpath(os.path.join(folder, filename))
-                norm_folder = os.path.normcase(folder)
-                norm_candidate = os.path.normcase(candidate)
-                if (
-                    os.path.commonpath([norm_folder, norm_candidate]) == norm_folder
-                    and os.path.isfile(candidate)
-                ):
-                    return candidate
+                safe_path = resolve_safe_image_path(folder, filename, must_exist=True)
+                if safe_path is not None:
+                    return str(safe_path)
             except (ValueError, OSError):
                 continue
         return None

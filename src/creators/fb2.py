@@ -7,11 +7,13 @@ import datetime
 import mimetypes
 import os
 import re
+import tempfile
 import xml.sax.saxutils as saxutils
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
+from ..cache import extract_local_image_filename, resolve_safe_image_path, valid_image_basename
 from ..events import ImageWarningEvent
 from .base import BookCreator
 
@@ -159,10 +161,14 @@ class Fb2Creator(BookCreator):
 
         for img in soup.find_all("img"):
             if isinstance(img, Tag) and img.has_attr("src"):
-                src = os.path.basename(str(img["src"]))
-                referenced_images.add(src)
-                new_tag = soup.new_tag("image", attrs={"l:href": f"#{src}"})
-                img.replace_with(new_tag)
+                src_attr = str(img["src"])
+                filename = extract_local_image_filename(src_attr, prefix="images/") or extract_local_image_filename(src_attr, prefix="")
+                if filename:
+                    referenced_images.add(filename)
+                    new_tag = soup.new_tag("image", attrs={"l:href": f"#{filename}"})
+                    img.replace_with(new_tag)
+                else:
+                    img.decompose()
 
         for tag in soup.find_all(list(self._INLINE_TAG_MAP)):
             if isinstance(tag, Tag):
@@ -315,10 +321,11 @@ class Fb2Creator(BookCreator):
             f"{saxutils.escape(author_name or 'Неизвестный автор')}"
             f"</nickname>\n    </author>"
         )
+        safe_cover = cover_filename if (cover_filename and valid_image_basename(cover_filename)) else None
         cover_xml = (
-            f"<coverpage>\n      <image l:href={saxutils.quoteattr('#' + cover_filename)}/>"
+            f"<coverpage>\n      <image l:href={saxutils.quoteattr('#' + safe_cover)}/>"
             f"\n    </coverpage>"
-            if cover_filename
+            if safe_cover
             else ""
         )
 
@@ -415,35 +422,67 @@ class Fb2Creator(BookCreator):
         if not os.path.exists(image_folder):
             return
 
-        all_images = set(referenced_images)
+        all_images: Set[str] = set()
         if cover_filename:
-            all_images.add(cover_filename)
-
-        for filename in sorted(all_images):
-            self._check_cancelled()
-            image_path = os.path.join(image_folder, filename)
-            if not os.path.exists(image_path):
+            if valid_image_basename(cover_filename):
+                all_images.add(cover_filename)
+            else:
                 self.event_sink.emit(
                     ImageWarningEvent(
                         operation_id=self.operation_id,
-                        reason=f"Изображение {filename} не найдено, пропуск.",
+                        reason=f"Обложка {cover_filename} недопустима, пропуск.",
+                        filename=cover_filename,
+                    )
+                )
+
+        for ref in referenced_images:
+            if valid_image_basename(ref):
+                all_images.add(ref)
+            else:
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Изображение {ref} недопустимо, пропуск.",
+                        filename=ref,
+                    )
+                )
+
+        for filename in sorted(all_images):
+            self._check_cancelled()
+            safe_path = resolve_safe_image_path(image_folder, filename, must_exist=True)
+            if safe_path is None:
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Изображение {filename} не найдено или недопустимо, пропуск.",
                         filename=filename,
                     )
                 )
                 continue
-            mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+            mime = mimetypes.guess_type(str(safe_path))[0] or "image/jpeg"
+            tmp = tempfile.SpooledTemporaryFile(max_size=512 * 1024, mode="w+", encoding="ascii")
             try:
-                f.write(f'<binary id={saxutils.quoteattr(filename)} content-type="{mime}">')
-                with open(image_path, "rb") as img:
-                    while chunk := img.read(57 * 1024):
-                        self._check_cancelled()
-                        f.write(base64.b64encode(chunk).decode("ascii"))
-                f.write("</binary>\n")
-            except OSError as e:
-                self.event_sink.emit(
-                    ImageWarningEvent(
-                        operation_id=self.operation_id,
-                        reason=f"Не удалось добавить изображение {filename} в FB2: {e}",
-                        filename=filename,
+                try:
+                    with open(safe_path, "rb") as img:
+                        while chunk := img.read(57 * 1024):
+                            self._check_cancelled()
+                            tmp.write(base64.b64encode(chunk).decode("ascii"))
+                    tmp.seek(0)
+                except OSError as e:
+                    self.event_sink.emit(
+                        ImageWarningEvent(
+                            operation_id=self.operation_id,
+                            reason=f"Не удалось подготовить изображение {filename}: {e}",
+                            filename=filename,
+                        )
                     )
-                )
+                    continue
+
+                self._check_cancelled()
+                f.write(f'<binary id={saxutils.quoteattr(filename)} content-type="{mime}">')
+                while buf := tmp.read(64 * 1024):
+                    self._check_cancelled()
+                    f.write(buf)
+                f.write("</binary>\n")
+            finally:
+                tmp.close()

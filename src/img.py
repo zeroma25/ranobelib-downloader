@@ -12,13 +12,13 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Optional, Sequence, Tuple, TYPE_CHECKING
+from urllib.parse import urlparse
 
 import requests
 from PIL import Image
-from urllib.parse import urlparse
 
-from .api import RanobeLibAPI, OperationCancelledError
-from .cache import ChapterCache
+from .api import OperationCancelledError, RanobeLibAPI
+from .cache import ChapterCache, resolve_safe_image_path
 from .events import EventSink, ImageProgressEvent, ImageWarningEvent, ensure_operation_id
 
 if TYPE_CHECKING:
@@ -722,18 +722,20 @@ class ImageHandler:
         else:
             candidates = list(dict.fromkeys(filenames))
 
-        target_filenames = [
-            f for f in candidates
-            if os.path.isfile(os.path.join(source_folder, f))
-        ]
+        target_items: list[tuple[str, str, str]] = []
+        for f in candidates:
+            safe_src = resolve_safe_image_path(source_folder, f, must_exist=True)
+            safe_dst = resolve_safe_image_path(target_folder, f, must_exist=False)
+            if safe_src is not None and safe_dst is not None:
+                target_items.append((safe_src.name, str(safe_src), str(safe_dst)))
 
-        if not target_filenames:
+        if not target_items:
             return
 
         if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
             raise OperationCancelledError("Операция сжатия отменена")
 
-        total = len(target_filenames)
+        total = len(target_items)
         if event_sink is not None:
             event_sink.emit(
                 ImageProgressEvent(
@@ -745,12 +747,10 @@ class ImageHandler:
 
         workers = min(MAX_COMPRESS_WORKERS, (os.cpu_count() or 1))
 
-        if workers <= 1 or len(target_filenames) < 2:
-            for idx, filename in enumerate(target_filenames, start=1):
+        if workers <= 1 or total < 2:
+            for idx, (filename, src_path, dst_path) in enumerate(target_items, start=1):
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
                     raise OperationCancelledError("Операция сжатия отменена")
-                src_path = os.path.join(source_folder, filename)
-                dst_path = os.path.join(target_folder, filename)
                 self._compress_image(src_path, dst_path, event_sink=event_sink, operation_id=operation_id)
                 if event_sink is not None:
                     event_sink.emit(
@@ -768,12 +768,12 @@ class ImageHandler:
             future_to_filename = {
                 pool.submit(
                     self._compress_image,
-                    os.path.join(source_folder, f),
-                    os.path.join(target_folder, f),
+                    src_path,
+                    dst_path,
                     event_sink=event_sink,
                     operation_id=operation_id,
-                ): f
-                for f in target_filenames
+                ): filename
+                for filename, src_path, dst_path in target_items
             }
 
             completed_count = 0

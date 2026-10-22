@@ -10,7 +10,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
+from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
@@ -24,7 +24,7 @@ from .branches import (
     parse_chapter_number,
     parse_volume_number,
 )
-from .cache import ChapterCache
+from .cache import ChapterCache, extract_local_image_filename, valid_image_basename
 from .events import (
     ChapterProgressEvent,
     ChapterSkippedEvent,
@@ -41,21 +41,28 @@ from .novel_service import (
     format_novel_title,
 )
 from .parser import RanobeLibParser
-from .settings import settings, DownloadOptions
+from .settings import DownloadOptions, settings
 
 logger = logging.getLogger(__name__)
 
 _SAVE_BATCH_SIZE = 20
 _MULTI_SPACE_RE = re.compile(r" +")
-_IMG_SRC_RE = re.compile(r"src=['\"]images/([^'\"]+)['\"]")
 IMAGE_DOWNLOAD_WORKERS = 8
 
 
 def extract_image_filenames_from_html(html: str) -> List[str]:
-    """Извлечение всех имён файлов изображений из HTML-разметки (формат src='images/...')."""
-    if not html or "images/" not in html:
+    """Извлечение всех безопасных имён файлов изображений из тегов <img> HTML-разметки."""
+    if not html or "<img" not in html.lower():
         return []
-    return _IMG_SRC_RE.findall(html)
+
+    names: List[str] = []
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup.find_all("img"):
+        filename = extract_local_image_filename(tag.get("src"), prefix="images/")
+        if filename:
+            names.append(filename)
+
+    return list(dict.fromkeys(names))
 
 
 def extract_referenced_image_filenames(
@@ -64,8 +71,8 @@ def extract_referenced_image_filenames(
 ) -> Set[str]:
     """Сбор всех используемых имён файлов изображений из подготовленных глав и обложки."""
     filenames: Set[str] = set()
-    if cover_filename:
-        filenames.add(os.path.basename(cover_filename))
+    if cover_filename and valid_image_basename(cover_filename):
+        filenames.add(cover_filename)
     for prep in prepared_chapters:
         html_content = prep.get("html", "") or ""
         filenames.update(extract_image_filenames_from_html(html_content))

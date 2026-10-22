@@ -6,11 +6,11 @@ import base64
 import hashlib
 import html as html_lib
 import mimetypes
-import os
 from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup, Tag
 
+from ..cache import extract_local_image_filename, resolve_safe_image_path, valid_image_basename
 from ..events import ImageWarningEvent
 from .base import BookCreator
 
@@ -88,8 +88,40 @@ class HtmlCreator(BookCreator):
         if author:
             f.write(f"<h2>{html_lib.escape(self.parser.decode_html_entities(author))}</h2>\n")
         if cover_filename and self.options.download_cover:
-            src = self._embed_image_src(f"images/{cover_filename}", image_folder)
-            f.write(f'<div class="cover"><img src="{src}" alt="Обложка"></div>\n')
+            if valid_image_basename(cover_filename):
+                safe_cover_path = resolve_safe_image_path(image_folder, cover_filename, must_exist=True)
+                if safe_cover_path is not None:
+                    try:
+                        mime_type = mimetypes.guess_type(str(safe_cover_path))[0] or "image/jpeg"
+                        with open(safe_cover_path, "rb") as f_img:
+                            encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
+                        src = html_lib.escape(f"data:{mime_type};base64,{encoded_string}", quote=True)
+                    except OSError as e:
+                        self.event_sink.emit(
+                            ImageWarningEvent(
+                                operation_id=self.operation_id,
+                                reason=f"Не удалось прочитать обложку {cover_filename}: {e}",
+                                filename=cover_filename,
+                            )
+                        )
+                    else:
+                        f.write(f'<div class="cover"><img src="{src}" alt="Обложка"></div>\n')
+                else:
+                    self.event_sink.emit(
+                        ImageWarningEvent(
+                            operation_id=self.operation_id,
+                            reason=f"Обложка {cover_filename} не найдена для встраивания, пропуск",
+                            filename=cover_filename,
+                        )
+                    )
+            else:
+                self.event_sink.emit(
+                    ImageWarningEvent(
+                        operation_id=self.operation_id,
+                        reason=f"Обложка {cover_filename} недопустима, пропуск",
+                        filename=cover_filename,
+                    )
+                )
 
         if summary:
             f.write(f'<div class="summary">{summary}</div>\n')
@@ -366,22 +398,41 @@ document.addEventListener('DOMContentLoaded', () => {
 
     def _embed_image_src(self, src: str, image_folder: str) -> str:
         """Возвращает data URI для пути к изображению."""
-        if src.startswith("data:"):
+        if not src or src.startswith("data:"):
             return src
 
-        filename = os.path.basename(src)
-        image_path = os.path.join(image_folder, filename)
-
-        if os.path.exists(image_path):
-            mime_type = mimetypes.guess_type(image_path)[0] or "image/jpeg"
-            with open(image_path, "rb") as f_img:
-                encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
-            return f"data:{mime_type};base64,{encoded_string}"
-        else:
+        filename = extract_local_image_filename(src, prefix="images/") or extract_local_image_filename(src, prefix="")
+        if not filename:
             self.event_sink.emit(
                 ImageWarningEvent(
                     operation_id=self.operation_id,
-                    reason=f"Изображение не найдено для встраивания: {image_path}",
+                    reason=f"Недопустимый путь к изображению для встраивания: {src}",
+                    filename=str(src),
+                )
+            )
+            return src
+
+        safe_path = resolve_safe_image_path(image_folder, filename, must_exist=True)
+        if safe_path is None:
+            self.event_sink.emit(
+                ImageWarningEvent(
+                    operation_id=self.operation_id,
+                    reason=f"Изображение не найдено для встраивания: {src}",
+                    filename=filename,
+                )
+            )
+            return src
+
+        try:
+            mime_type = mimetypes.guess_type(str(safe_path))[0] or "image/jpeg"
+            with open(safe_path, "rb") as f_img:
+                encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
+            return f"data:{mime_type};base64,{encoded_string}"
+        except OSError as e:
+            self.event_sink.emit(
+                ImageWarningEvent(
+                    operation_id=self.operation_id,
+                    reason=f"Не удалось прочитать изображение {safe_path}: {e}",
                     filename=filename,
                 )
             )
@@ -389,7 +440,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     def _embed_images_in_html(self, html_content: str, image_folder: str) -> str:
         """Встраивание изображений в HTML-фрагмент как base64 data URI."""
-        if "<img" not in html_content:
+        if not html_content or "<img" not in html_content.lower():
             return html_content
 
         soup = BeautifulSoup(html_content, "lxml")
