@@ -378,7 +378,12 @@ class RanobeLibAPI:
         """Установка функции-обработчика для обновления токена."""
         self.token_refresh_callback = callback
 
-    def set_token(self, token: str, expected_epoch: Optional[int] = None) -> bool:
+    def set_token(
+        self,
+        token: str,
+        expected_epoch: Optional[int] = None,
+        bump_epoch: bool = False,
+    ) -> bool:
         """Установка токена для авторизованных запросов."""
         token = token.strip()
         if not token:
@@ -388,10 +393,26 @@ class RanobeLibAPI:
                 return False
             self._token = token
             self._token_generation += 1
+            if bump_epoch:
+                self._auth_epoch += 1
             return True
 
+    def switch_token(self, token: str, expected_epoch: Optional[int] = None) -> bool:
+        """Атомарная установка нового токена с увеличением эпохи авторизации."""
+        return self.set_token(token, expected_epoch=expected_epoch, bump_epoch=True)
+
+    def get_token(self) -> Optional[str]:
+        """Возвращает текущий токен авторизации."""
+        with self._token_lock:
+            return self._token
+
+    def get_token_generation(self) -> int:
+        """Возвращает текущее поколение токена."""
+        with self._token_lock:
+            return self._token_generation
+
     def get_auth_epoch(self) -> int:
-        """Возвращает текущую эпоху авторизации (увеличивается при каждом выходе)."""
+        """Возвращает текущую эпоху авторизации (увеличивается при каждом выходе или смене аккаунта)."""
         with self._token_lock:
             return self._auth_epoch
 
@@ -447,6 +468,7 @@ class RanobeLibAPI:
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
+        auto_refresh: bool = True,
     ) -> Dict[str, Any]:
         """Выполнение запроса к API с контролем частоты, обработкой ошибок и повторными попытками."""
         event = cancel_event if cancel_event is not None else self.cancellation_event
@@ -457,7 +479,7 @@ class RanobeLibAPI:
             from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
 
-        kwargs: Dict[str, Any] = {}
+        kwargs: Dict[str, Any] = {"auto_refresh": auto_refresh}
         if cancel_event is not None:
             kwargs["cancel_event"] = cancel_event
 
@@ -645,14 +667,27 @@ class RanobeLibAPI:
         )
         return data.get("data", {})
 
-    def get_current_user(self, raise_on_error: bool = False, auto_refresh: bool = True) -> Dict[str, Any]:
-        """Получение информации о текущем пользователе."""
+    def get_current_user(
+        self,
+        raise_on_error: bool = False,
+        auto_refresh: bool = True,
+        token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Получение информации о текущем пользователе (или проверка токена-кандидата token)."""
         url = "https://api.cdnlibs.org/api/auth/me"
+        effective_auto_refresh = auto_refresh if token is None else False
         if raise_on_error:
-            data = self._perform_request(url, auto_refresh=auto_refresh)
+            data = self._perform_request(
+                url, auto_refresh=effective_auto_refresh, auth_token=token
+            )
             return data.get("data", {})
-        data = self.make_request(url, retry=False)
-        return data.get("data", {})
+        try:
+            data = self._perform_request(
+                url, auto_refresh=effective_auto_refresh, auth_token=token
+            )
+            return data.get("data", {})
+        except requests.exceptions.RequestException:
+            return {}
 
     def _interruptible_sleep(self, duration: float, cancel_event: Optional[threading.Event] = None):
         """Приостанавливает выполнение на заданное время, но может быть прервано событием отмены."""
@@ -776,6 +811,7 @@ class RanobeLibAPI:
         auto_refresh: bool = True,
         raise_on_404: bool = False,
         cancel_event: Optional[threading.Event] = None,
+        auth_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
         event = cancel_event if cancel_event is not None else self.cancellation_event
@@ -789,12 +825,17 @@ class RanobeLibAPI:
 
             session, request_generation = self._get_session_and_generation()
 
-            response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+            get_kwargs: Dict[str, Any] = {"params": params, "timeout": REQUEST_TIMEOUT}
+            if auth_token is not None:
+                get_kwargs["auth"] = DomainRestrictedAuth(auth_token)
+
+            response = session.get(url, **get_kwargs)
             self.rate_limiter.observe(response, req_id)
             if event.is_set():
                 raise OperationCancelledError("Операция отменена")
 
-            if response.status_code == 401 and self.token_refresh_callback and auto_refresh:
+            effective_auto_refresh = auto_refresh if auth_token is None else False
+            if response.status_code == 401 and self.token_refresh_callback and effective_auto_refresh:
                 logger.info("Токен недействителен. Попытка обновления...")
                 if self._refresh_token_once(request_generation):
                     logger.info("Токен обновлен. Повторяем запрос...")
@@ -804,7 +845,7 @@ class RanobeLibAPI:
                     if event.is_set():
                         raise OperationCancelledError("Операция отменена")
                     session, _ = self._get_session_and_generation()
-                    response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+                    response = session.get(url, **get_kwargs)
                     self.rate_limiter.observe(response, req_id)
                     if event.is_set():
                         raise OperationCancelledError("Операция отменена")

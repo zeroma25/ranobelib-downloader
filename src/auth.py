@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Mapping, Optional
@@ -159,6 +160,7 @@ class RanobeLibAuth:
         self.fallback_token_path = os.path.join(USER_DATA_DIR, "auth.enc")
         self.legacy_token_path = os.path.join(USER_DATA_DIR, "auth.json")
         self._ephemeral_fernet_key: Optional[bytes] = None
+        self._session_lock = threading.RLock()
 
     def generate_auth_details(self) -> Dict[str, str]:
         """Генерация данных для авторизации (URL, секрет и др.)."""
@@ -200,12 +202,16 @@ class RanobeLibAuth:
         if not expected_state or not callback.state or not secrets.compare_digest(callback.state, expected_state):
             raise OAuthStateMismatchError("Несовпадение OAuth state: возможна попытка подмены запроса.")
 
+        start_epoch = self.api.get_auth_epoch()
         token_data = self._exchange_code_for_token(code, secret, redirect_uri)  # type: ignore
         if token_data and "access_token" in token_data:
-            self.api.set_token(token_data["access_token"])
-            self.save_token(token_data)
-            logger.info("Успешно получен access_token по OAuth callback")
-            return token_data["access_token"]
+            with self._session_lock:
+                if not self.api.switch_token(token_data["access_token"], expected_epoch=start_epoch):
+                    logger.warning("Токен отклонен: состояние авторизации изменилось во время OAuth обмена")
+                    return None
+                self.save_token(token_data)
+                logger.info("Успешно получен access_token по OAuth callback")
+                return token_data["access_token"]
         return None
 
     def login_with_direct_token(self, token: str) -> Optional[str]:
@@ -214,15 +220,19 @@ class RanobeLibAuth:
         if not normalized:
             return None
 
-        self.api.set_token(normalized)
-        if self.validate_token():
+        start_epoch = self.api.get_auth_epoch()
+        if not self.validate_token(normalized, auto_refresh=False):
+            logger.warning("Введенный прямой токен недействителен")
+            return None
+
+        with self._session_lock:
+            if not self.api.switch_token(normalized, expected_epoch=start_epoch):
+                logger.warning("Токен отклонен: состояние авторизации изменилось во время валидации")
+                return None
+
             self.save_token({"access_token": normalized})
             logger.info("Прямой токен успешно валидирован и сохранён")
             return normalized
-        else:
-            logger.warning("Введенный прямой токен недействителен")
-            self.api.clear_token()
-            return None
 
     def _keyring_chunk_count(self) -> int:
         """Получение количества сохраненных чанков из keyring."""
@@ -234,143 +244,143 @@ class RanobeLibAuth:
 
     def save_token(self, token_data: Dict[str, Any], skip_keyring: bool = False) -> None:
         """Сохранение данных аутентификации (keyring с фолбэком на файл)."""
-        saved_to_keyring = False
-        if not skip_keyring:
-            try:
-                token_json = json.dumps(token_data)
-                chunk_size = 1000
-                chunks = [token_json[i:i + chunk_size] for i in range(0, len(token_json), chunk_size)]
+        with self._session_lock:
+            saved_to_keyring = False
+            if not skip_keyring:
+                try:
+                    token_json = json.dumps(token_data)
+                    chunk_size = 1000
+                    chunks = [token_json[i:i + chunk_size] for i in range(0, len(token_json), chunk_size)]
 
-                old_count = self._keyring_chunk_count()
+                    old_count = self._keyring_chunk_count()
 
-                for i, chunk in enumerate(chunks):
-                    keyring.set_password(self.keyring_service, f"{self.keyring_username}_{i}", chunk)
+                    for i, chunk in enumerate(chunks):
+                        keyring.set_password(self.keyring_service, f"{self.keyring_username}_{i}", chunk)
 
-                keyring.set_password(self.keyring_service, f"{self.keyring_username}_count", str(len(chunks)))
+                    keyring.set_password(self.keyring_service, f"{self.keyring_username}_count", str(len(chunks)))
 
-                saved_to_keyring = True
+                    saved_to_keyring = True
 
-                for i in range(len(chunks), old_count):
-                    try:
-                        keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
-                    except Exception:
-                        pass
-            except Exception as e:
-                logger.warning("Не удалось сохранить токен в keyring (будет использован фолбэк): %s", e)
+                    for i in range(len(chunks), old_count):
+                        try:
+                            keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                        except Exception:
+                            pass
+                except Exception as e:
+                    logger.warning("Не удалось сохранить токен в keyring (будет использован фолбэк): %s", e)
 
-        if not saved_to_keyring:
-            try:
-                fernet = self._get_fernet()
-                encrypted_data = fernet.encrypt(json.dumps(token_data).encode("utf-8"))
-                with open(self.fallback_token_path, "wb") as f:
-                    f.write(encrypted_data)
-            except Exception as e:
-                logger.error("Не удалось сохранить токен в зашифрованный файл: %s", e)
+            if not saved_to_keyring:
+                try:
+                    fernet = self._get_fernet()
+                    encrypted_data = fernet.encrypt(json.dumps(token_data).encode("utf-8"))
+                    with open(self.fallback_token_path, "wb") as f:
+                        f.write(encrypted_data)
+                except Exception as e:
+                    logger.error("Не удалось сохранить токен в зашифрованный файл: %s", e)
 
     def logout(self) -> None:
         """Выход из системы: удаление токена из всех хранилищ."""
-        self.api.clear_token()
+        with self._session_lock:
+            self.api.clear_token()
 
-        try:
             try:
-                keyring.delete_password(self.keyring_service, self.keyring_username)
-            except keyring.errors.PasswordDeleteError:
-                pass
-
-            old_count = self._keyring_chunk_count()
-            for i in range(max(old_count, 0) + 10):
                 try:
-                    keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                    keyring.delete_password(self.keyring_service, self.keyring_username)
                 except keyring.errors.PasswordDeleteError:
                     pass
-            try:
-                keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
-            except keyring.errors.PasswordDeleteError:
-                pass
-            logger.info("Токен удален из keyring")
-        except Exception as e:
-            logger.warning("Ошибка при удалении токена из keyring: %s", e)
 
-        for path in [self.fallback_token_path, self.legacy_token_path]:
-            if os.path.exists(path):
+                old_count = self._keyring_chunk_count()
+                for i in range(max(old_count, 0) + 10):
+                    try:
+                        keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                    except keyring.errors.PasswordDeleteError:
+                        pass
                 try:
-                    os.remove(path)
-                    logger.info("Файл токена удален: %s", os.path.basename(path))
-                except OSError as e:
-                    logger.warning("Не удалось удалить файл токена %s: %s", os.path.basename(path), e)
+                    keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
+                except keyring.errors.PasswordDeleteError:
+                    pass
+                logger.info("Токен удален из keyring")
+            except Exception as e:
+                logger.warning("Ошибка при удалении токена из keyring: %s", e)
+
+            for path in [self.fallback_token_path, self.legacy_token_path]:
+                if os.path.exists(path):
+                    try:
+                        os.remove(path)
+                        logger.info("Файл токена удален: %s", os.path.basename(path))
+                    except OSError as e:
+                        logger.warning("Не удалось удалить файл токена %s: %s", os.path.basename(path), e)
 
     def load_token(self) -> Optional[Dict[str, Any]]:
         """Загрузка данных аутентификации (keyring -> фолбэк-файл)."""
-        token_data = None
+        with self._session_lock:
+            token_data = None
 
-        try:
-            count = self._keyring_chunk_count()
-            if count > 0:
-                token_json = ""
-                chunks_read = 0
-                for i in range(count):
-                    chunk = keyring.get_password(self.keyring_service, f"{self.keyring_username}_{i}")
-                    if chunk is not None:
-                        token_json += chunk
-                        chunks_read += 1
+            try:
+                count = self._keyring_chunk_count()
+                if count > 0:
+                    token_json = ""
+                    chunks_read = 0
+                    for i in range(count):
+                        chunk = keyring.get_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                        if chunk is not None:
+                            token_json += chunk
+                            chunks_read += 1
 
-                if chunks_read == count and token_json:
-                    try:
-                        token_data = json.loads(token_json)
-                    except json.JSONDecodeError:
-                        logger.warning("Данные токена в keyring повреждены (ошибка JSON)")
-                        token_data = None
-                else:
-                    logger.warning("Прочитано %s чанков из %s. Токен повреждён.", chunks_read, count)
-                    token_data = None
-
-                if token_data is None:
-                    logger.info("Очистка поврежденных данных из keyring")
-                    for i in range(count + 10):
+                    if chunks_read == count and token_json:
                         try:
-                            keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                            token_data = json.loads(token_json)
+                        except json.JSONDecodeError:
+                            logger.warning("Данные токена в keyring повреждены (ошибка JSON)")
+                            token_data = None
+                    else:
+                        logger.warning("Прочитано %s чанков из %s. Токен повреждён.", chunks_read, count)
+                        token_data = None
+
+                    if token_data is None:
+                        logger.info("Очистка поврежденных данных из keyring")
+                        for i in range(count + 10):
+                            try:
+                                keyring.delete_password(self.keyring_service, f"{self.keyring_username}_{i}")
+                            except keyring.errors.PasswordDeleteError:
+                                pass
+                        try:
+                            keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
                         except keyring.errors.PasswordDeleteError:
                             pass
+            except Exception as e:
+                logger.warning("Ошибка доступа к keyring при загрузке: %s", e)
+
+            if not token_data:
+                if os.path.exists(self.fallback_token_path):
                     try:
-                        keyring.delete_password(self.keyring_service, f"{self.keyring_username}_count")
-                    except keyring.errors.PasswordDeleteError:
-                        pass
-        except Exception as e:
-            logger.warning("Ошибка доступа к keyring при загрузке: %s", e)
+                        with open(self.fallback_token_path, "rb") as f:
+                            encrypted_data = f.read()
+                        fernet = self._get_fernet()
+                        decrypted_data = fernet.decrypt(encrypted_data)
+                        token_data = json.loads(decrypted_data.decode("utf-8"))
+                    except Exception as e:
+                        logger.warning("Не удалось расшифровать токен из файла: %s", e)
 
-        if not token_data:
-            if os.path.exists(self.fallback_token_path):
-                try:
-                    with open(self.fallback_token_path, "rb") as f:
-                        encrypted_data = f.read()
-                    fernet = self._get_fernet()
-                    decrypted_data = fernet.decrypt(encrypted_data)
-                    token_data = json.loads(decrypted_data.decode("utf-8"))
-                except Exception as e:
-                    logger.warning("Не удалось расшифровать токен из файла: %s", e)
+                if not token_data and os.path.exists(self.legacy_token_path):
+                    try:
+                        with open(self.legacy_token_path, "r", encoding="utf-8") as f:
+                            token_data = json.load(f)
 
-            if not token_data and os.path.exists(self.legacy_token_path):
-                try:
-                    with open(self.legacy_token_path, "r", encoding="utf-8") as f:
-                        token_data = json.load(f)
+                        if token_data:
+                            try:
+                                self.save_token(token_data)
+                                os.remove(self.legacy_token_path)
+                                logger.info("Токен успешно мигрирован из старого файла")
+                            except Exception as e:
+                                logger.warning("Миграция устаревшего файла токена не удалась: %s", e)
+                    except (OSError, json.JSONDecodeError) as e:
+                        logger.warning("Не удалось загрузить токен из старого файла: %s", e)
 
-                    if token_data:
-                        try:
-                            self.save_token(token_data)
-                            os.remove(self.legacy_token_path)
-                            logger.info("Токен успешно мигрирован из старого файла")
-                        except Exception as e:
-                            logger.warning("Миграция устаревшего файла токена не удалась: %s", e)
-                except (OSError, json.JSONDecodeError) as e:
-                    logger.warning("Не удалось загрузить токен из старого файла: %s", e)
-
-        return token_data
+            return token_data
 
     def refresh_token(self, expected_epoch: Optional[int] = None) -> bool:
         """Обновление access-токена с помощью refresh-токена."""
-        if expected_epoch is None:
-            expected_epoch = self.api.get_auth_epoch()
-
         return self._refresh_token_detailed(expected_epoch) == TokenRefreshStatus.SUCCESS
 
     def _post_oauth_token(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
@@ -397,10 +407,19 @@ class RanobeLibAuth:
 
     def _refresh_token_detailed(self, expected_epoch: Optional[int] = None) -> TokenRefreshStatus:
         """Детальное обновление access токена с возвратом статуса."""
-        if expected_epoch is None:
-            expected_epoch = self.api.get_auth_epoch()
+        with self._session_lock:
+            current_epoch = self.api.get_auth_epoch()
+            if expected_epoch is not None and expected_epoch != current_epoch:
+                logger.warning(
+                    "Refresh отклонен: переданная эпоха устарела до начала запроса (%s != %s)",
+                    expected_epoch,
+                    current_epoch,
+                )
+                return TokenRefreshStatus.AUTH_STATE_CHANGED
 
-        token_data = self.load_token()
+            target_epoch = expected_epoch if expected_epoch is not None else current_epoch
+            token_data = self.load_token()
+
         if not token_data or "refresh_token" not in token_data:
             return TokenRefreshStatus.INVALID_CREDENTIALS
 
@@ -418,11 +437,14 @@ class RanobeLibAuth:
 
             if isinstance(new_token_data, dict) and "access_token" in new_token_data:
                 logger.info("Access-токен успешно обновлён")
-                if not self.api.set_token(new_token_data["access_token"], expected_epoch=expected_epoch):
-                    logger.warning("Токен отклонен: состояние авторизации изменилось во время обновления")
-                    return TokenRefreshStatus.AUTH_STATE_CHANGED
-                self.save_token(new_token_data)
-                return TokenRefreshStatus.SUCCESS
+                with self._session_lock:
+                    if not self.api.set_token(new_token_data["access_token"], expected_epoch=target_epoch):
+                        logger.warning("Токен отклонен: состояние авторизации изменилось во время обновления")
+                        return TokenRefreshStatus.AUTH_STATE_CHANGED
+                    if "refresh_token" not in new_token_data and "refresh_token" in token_data:
+                        new_token_data["refresh_token"] = token_data["refresh_token"]
+                    self.save_token(new_token_data)
+                    return TokenRefreshStatus.SUCCESS
             else:
                 logger.warning("Ответ сервера не содержит access_token")
                 return TokenRefreshStatus.INVALID_CREDENTIALS
@@ -442,9 +464,34 @@ class RanobeLibAuth:
             logger.warning("Ошибка при обновлении токена: %s", e)
             return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
 
-    def validate_token(self) -> Optional[Dict[str, Any]]:
+    def validate_token(
+        self,
+        token: Optional[str] = None,
+        *,
+        auto_refresh: bool = True,
+        raise_on_error: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         """Проверка действительности токена. Возвращает данные пользователя в случае успеха."""
-        user_data = self.api.get_current_user()
+        try:
+            user_data = self.api.get_current_user(
+                raise_on_error=True,
+                auto_refresh=auto_refresh if token is None else False,
+                token=token,
+            )
+        except OperationCancelledError:
+            raise
+        except requests.exceptions.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code in (401, 403):
+                return None
+            if raise_on_error:
+                raise
+            logger.warning("HTTP ошибка при проверке токена: %s", exc)
+            return None
+        except requests.exceptions.RequestException as exc:
+            if raise_on_error:
+                raise
+            logger.warning("Сетевая ошибка при проверке токена: %s", exc)
+            return None
 
         if isinstance(user_data, dict) and "id" in user_data:
             return user_data
@@ -452,21 +499,39 @@ class RanobeLibAuth:
 
     def restore_saved_session(self) -> AuthRestoreResult:
         """Восстановление сохранённой сессии пользователя."""
-        token_data = self.load_token()
+        with self._session_lock:
+            start_epoch = self.api.get_auth_epoch()
+            token_data = self.load_token()
+
         if not token_data or not isinstance(token_data, dict) or "access_token" not in token_data:
             return AuthRestoreResult(status=AuthRestoreStatus.NO_SAVED_SESSION)
 
-        self.api.set_token(token_data["access_token"])
-
+        saved_token = token_data["access_token"]
         need_refresh = False
+
         try:
-            user_info = self.api.get_current_user(raise_on_error=True, auto_refresh=False)
+            user_info = self.api.get_current_user(
+                raise_on_error=True,
+                auto_refresh=False,
+                token=saved_token,
+            )
             if isinstance(user_info, dict) and "id" in user_info:
-                return AuthRestoreResult(
-                    status=AuthRestoreStatus.AUTHENTICATED,
-                    user_info=user_info,
-                    refreshed=False,
-                )
+                with self._session_lock:
+                    current_saved = self.load_token()
+                    current_saved_token = current_saved.get("access_token") if isinstance(current_saved, dict) else None
+                    active_token = self.api.get_token()
+                    if current_saved_token != saved_token or (active_token is not None and active_token != saved_token):
+                        logger.warning("Восстановление сессии отклонено: активный или сохраненный токен обновился во время проверки")
+                        return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
+
+                    if not self.api.set_token(saved_token, expected_epoch=start_epoch, bump_epoch=False):
+                        logger.warning("Восстановление сессии отклонено: состояние авторизации изменилось")
+                        return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
+                    return AuthRestoreResult(
+                        status=AuthRestoreStatus.AUTHENTICATED,
+                        user_info=user_info,
+                        refreshed=False,
+                    )
             need_refresh = True
         except OperationCancelledError:
             raise
@@ -492,25 +557,59 @@ class RanobeLibAuth:
 
         if need_refresh:
             if "refresh_token" in token_data:
-                refresh_status = self._refresh_token_detailed()
+                refresh_status = self._refresh_token_detailed(expected_epoch=start_epoch)
                 if refresh_status == TokenRefreshStatus.SUCCESS:
+                    with self._session_lock:
+                        refreshed_epoch = self.api.get_auth_epoch()
+                        refreshed_token = self.api.get_token()
+                        refreshed_gen = self.api.get_token_generation()
+                        if refreshed_epoch != start_epoch or not refreshed_token:
+                            logger.warning("Сессия изменилась сразу после refresh")
+                            return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
+
                     try:
-                        user_info = self.api.get_current_user(raise_on_error=True, auto_refresh=False)
+                        user_info = self.api.get_current_user(
+                            raise_on_error=True,
+                            auto_refresh=False,
+                            token=refreshed_token,
+                        )
                         if isinstance(user_info, dict) and "id" in user_info:
-                            return AuthRestoreResult(
-                                status=AuthRestoreStatus.AUTHENTICATED,
-                                user_info=user_info,
-                                refreshed=True,
-                            )
-                        self.api.clear_token()
-                        return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                            with self._session_lock:
+                                if (
+                                    self.api.get_auth_epoch() != refreshed_epoch
+                                    or self.api.get_token() != refreshed_token
+                                    or self.api.get_token_generation() != refreshed_gen
+                                ):
+                                    logger.warning("Сессия изменилась после refresh во время проверки профиля")
+                                    return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
+                                return AuthRestoreResult(
+                                    status=AuthRestoreStatus.AUTHENTICATED,
+                                    user_info=user_info,
+                                    refreshed=True,
+                                )
+                        with self._session_lock:
+                            if (
+                                self.api.get_auth_epoch() == refreshed_epoch
+                                and self.api.get_token() == refreshed_token
+                                and self.api.get_token_generation() == refreshed_gen
+                            ):
+                                self.api.clear_token()
+                                return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                            return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
                     except OperationCancelledError:
                         raise
                     except requests.exceptions.HTTPError as e:
                         status_code = e.response.status_code if e.response is not None else 0
                         if status_code in (401, 403):
-                            self.api.clear_token()
-                            return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                            with self._session_lock:
+                                if (
+                                    self.api.get_auth_epoch() == refreshed_epoch
+                                    and self.api.get_token() == refreshed_token
+                                    and self.api.get_token_generation() == refreshed_gen
+                                ):
+                                    self.api.clear_token()
+                                    return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                                return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
                         return AuthRestoreResult(
                             status=AuthRestoreStatus.TEMPORARILY_UNAVAILABLE,
                             error_message=str(e),
@@ -530,11 +629,23 @@ class RanobeLibAuth:
                 elif refresh_status == TokenRefreshStatus.AUTH_STATE_CHANGED:
                     return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
 
-            self.api.clear_token()
-            return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+            with self._session_lock:
+                if self.api.get_auth_epoch() == start_epoch:
+                    current_saved = self.load_token()
+                    current_saved_token = current_saved.get("access_token") if isinstance(current_saved, dict) else None
+                    if current_saved_token == saved_token:
+                        self.api.clear_token()
+                        return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+                return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
 
-        self.api.clear_token()
-        return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+        with self._session_lock:
+            if self.api.get_auth_epoch() == start_epoch:
+                current_saved = self.load_token()
+                current_saved_token = current_saved.get("access_token") if isinstance(current_saved, dict) else None
+                if current_saved_token == saved_token:
+                    self.api.clear_token()
+                    return AuthRestoreResult(status=AuthRestoreStatus.INVALID_CREDENTIALS)
+            return AuthRestoreResult(status=AuthRestoreStatus.AUTH_STATE_CHANGED)
 
     def _generate_random_string(self, length: int) -> str:
         """Генерация случайной строки из буквенно-цифрового алфавита."""
