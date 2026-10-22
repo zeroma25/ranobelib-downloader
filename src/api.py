@@ -5,6 +5,7 @@
 import inspect
 import logging
 import random
+import re
 import threading
 import time
 from collections import deque
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Deque, Dict, Iterator, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import requests
 from requests.auth import AuthBase
@@ -24,19 +25,56 @@ REQUESTS_PERIOD = 60
 REQUEST_TIMEOUT = 10
 IMAGE_REQUESTS_LIMIT = 400
 
+_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def may_send_bearer(url: str) -> bool:
+    """Проверяет, разрешено ли отправлять заголовок Bearer на указанный URL."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if not host or len(host) > 253:
+            return False
+        labels = host.split(".")
+        if any(not _HOSTNAME_LABEL_RE.match(label) for label in labels):
+            return False
+        trusted = any(
+            host == domain or host.endswith("." + domain)
+            for domain in ("ranobelib.me", "cdnlibs.org")
+        )
+        secure = (
+            parts.scheme == "https"
+            and parts.port in (None, 443)
+            and parts.username is None
+            and parts.password is None
+        )
+        return bool(trusted and secure)
+    except ValueError:
+        return False
+
 
 class DomainRestrictedAuth(AuthBase):
-    """Авторизация, отправляющая токен только на доверенные домены."""
+    """Авторизация, отправляющая токен только на доверенные защищённые эндпоинты."""
 
     def __init__(self, token: str):
         self.token = token
 
     def __call__(self, r):
-        netloc = urlparse(r.url).netloc
-        if (netloc == "ranobelib.me" or netloc.endswith(".ranobelib.me") or
-            netloc == "cdnlibs.org" or netloc.endswith(".cdnlibs.org")):
+        r.headers.pop("Authorization", None)
+        if may_send_bearer(r.url):
             r.headers["Authorization"] = f"Bearer {self.token}"
         return r
+
+
+class TokenSafeSession(requests.Session):
+    """Сессия с защитой от непреднамеренной передачи Bearer токена при редиректах и на небезопасные URL."""
+
+    def send(self, request, **kwargs):
+        if not may_send_bearer(request.url):
+            request.headers.pop("Authorization", None)
+        return super().send(request, **kwargs)
 
 
 class OperationCancelledError(Exception):
@@ -256,7 +294,7 @@ class RanobeLibAPI:
         self.token_refresh_callback: Optional[Callable[[int], bool]] = None
 
     def _build_session(self) -> requests.Session:
-        s = requests.Session()
+        s = TokenSafeSession()
         s.headers.update(
             {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",

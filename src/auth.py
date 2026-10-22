@@ -3,25 +3,41 @@
 """
 
 import base64
-from dataclasses import dataclass
-from enum import Enum
 import hashlib
 import json
 import logging
 import os
 import secrets
+from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import parse_qs, urlparse
 
-from cryptography.fernet import Fernet
 import keyring
 import keyring.errors
 import requests
+from cryptography.fernet import Fernet
+from requests.auth import AuthBase
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .settings import USER_DATA_DIR
 
 logger = logging.getLogger(__name__)
+
+OAUTH_TOKEN_URL = "https://api.cdnlibs.org/api/auth/oauth/token"
+
+
+class NoAuthorization(AuthBase):
+    """Сбрасывает заголовок Authorization для запроса."""
+
+    def __call__(self, request):
+        request.headers.pop("Authorization", None)
+        return request
+
+
+class OAuthRedirectRejected(requests.exceptions.RequestException):
+    """Исключение при попытке редиректа на эндпоинте OAuth."""
+    pass
 
 
 class AuthError(Exception):
@@ -357,6 +373,28 @@ class RanobeLibAuth:
 
         return self._refresh_token_detailed(expected_epoch) == TokenRefreshStatus.SUCCESS
 
+    def _post_oauth_token(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """Безопасный POST-запрос к эндпоинту OAuth токенов."""
+        response = self.api.session.post(
+            OAUTH_TOKEN_URL,
+            json=payload,
+            auth=NoAuthorization(),
+            timeout=(5, 10),
+            allow_redirects=False,
+        )
+        try:
+            if 300 <= response.status_code < 400:
+                raise OAuthRedirectRejected(f"OAuth redirect rejected: HTTP {response.status_code}")
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise requests.exceptions.RequestException(
+                    "Invalid OAuth token response: expected JSON object"
+                )
+            return data
+        finally:
+            response.close()
+
     def _refresh_token_detailed(self, expected_epoch: Optional[int] = None) -> TokenRefreshStatus:
         """Детальное обновление access токена с возвратом статуса."""
         if expected_epoch is None:
@@ -369,35 +407,16 @@ class RanobeLibAuth:
         refresh_token_str = token_data["refresh_token"]
 
         logger.info("Запрос на обновление access-токена через refresh-токен")
-        token_url = "https://api.cdnlibs.org/api/auth/oauth/token"
         payload = {
             "grant_type": "refresh_token",
             "client_id": 1,
             "refresh_token": refresh_token_str,
         }
-        session = self.api.session
-        headers = dict(session.headers)
 
         try:
-            old_auth = session.auth
-            session.auth = None
-            try:
-                response = session.post(token_url, json=payload, headers=headers, timeout=10)
-            finally:
-                session.auth = old_auth
+            new_token_data = self._post_oauth_token(payload)
 
-            if response.status_code in (400, 401, 403):
-                logger.warning("Refresh-токен недействителен (HTTP %s)", response.status_code)
-                return TokenRefreshStatus.INVALID_CREDENTIALS
-
-            if response.status_code in (408, 429) or response.status_code >= 500:
-                logger.warning("Сервер авторизации временно недоступен (HTTP %s)", response.status_code)
-                return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
-
-            response.raise_for_status()
-            new_token_data = response.json()
-
-            if "access_token" in new_token_data:
+            if isinstance(new_token_data, dict) and "access_token" in new_token_data:
                 logger.info("Access-токен успешно обновлён")
                 if not self.api.set_token(new_token_data["access_token"], expected_epoch=expected_epoch):
                     logger.warning("Токен отклонен: состояние авторизации изменилось во время обновления")
@@ -412,7 +431,9 @@ class RanobeLibAuth:
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else 0
             if status in (400, 401, 403):
+                logger.warning("Refresh-токен недействителен (HTTP %s)", status)
                 return TokenRefreshStatus.INVALID_CREDENTIALS
+            logger.warning("Сервер авторизации временно недоступен (HTTP %s)", status)
             return TokenRefreshStatus.TEMPORARILY_UNAVAILABLE
         except requests.exceptions.RequestException as e:
             logger.warning("Сетевая ошибка при обновлении токена: %s", e)
@@ -529,7 +550,6 @@ class RanobeLibAuth:
         self, code: str, secret: str, redirect_uri: str
     ) -> Optional[Dict[str, Any]]:
         """Обмен кода авторизации на токен."""
-        token_url = "https://api.cdnlibs.org/api/auth/oauth/token"
         payload = {
             "grant_type": "authorization_code",
             "client_id": 1,
@@ -537,12 +557,9 @@ class RanobeLibAuth:
             "code_verifier": secret,
             "code": code,
         }
-        headers = dict(self.api.session.headers)
 
         try:
-            response = self.api.session.post(token_url, json=payload, headers=headers, timeout=10)
-            response.raise_for_status()
-            return response.json()
+            return self._post_oauth_token(payload)
         except requests.exceptions.RequestException as e:
             logger.warning("Не удалось получить токен по коду: %s", e)
             return None
