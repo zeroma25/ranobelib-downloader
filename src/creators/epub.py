@@ -4,6 +4,7 @@
 
 import html as html_lib
 import os
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
@@ -68,7 +69,25 @@ class EpubCreator(BookCreator):
             title, self.extension, save_dir, name_suffix=name_suffix
         ) as epub_filename:
             self._check_cancelled()
-            epub.write_epub(epub_filename, book, {})
+            with open(epub_filename, "w+b") as epub_file:
+                try:
+                    written = epub.write_epub(
+                        epub_file, book, {"raise_exceptions": True},
+                    )
+                    if written is False:
+                        raise OSError("EPUB writer did not complete")
+                except Exception:
+                    _, _, tb = sys.exc_info()
+                    while tb:
+                        writer = tb.tb_frame.f_locals.get("epub")
+                        if writer and hasattr(writer, "out") and getattr(writer.out, "fp", None):
+                            try:
+                                writer.out.fp = None
+                            except Exception:
+                                pass
+                            break
+                        tb = tb.tb_next
+                    raise
             self._check_cancelled()
 
         return epub_filename
