@@ -2,7 +2,9 @@
 Модуль для обработки и подготовки контента новеллы
 """
 
+import ast
 import html as html_lib
+import json
 import logging
 import os
 import re
@@ -48,6 +50,47 @@ logger = logging.getLogger(__name__)
 _SAVE_BATCH_SIZE = 20
 _MULTI_SPACE_RE = re.compile(r" +")
 IMAGE_DOWNLOAD_WORKERS = 8
+
+
+class IncompleteDownloadError(RuntimeError):
+    """Исключение при неполной загрузке глав пакета."""
+    pass
+
+
+def _is_meaningful_html(html: Optional[str]) -> bool:
+    """Проверяет, содержит ли HTML содержательный контент (текст или валидные изображения)."""
+    if not isinstance(html, str) or not html.strip():
+        return False
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup.find_all(["head", "script", "style", "template"]):
+        tag.decompose()
+    container = soup.body if soup.body is not None else soup
+    for img in container.find_all("img"):
+        if isinstance(img, Tag):
+            src = img.get("src")
+            if isinstance(src, str) and src.strip():
+                return True
+    return bool(container.get_text(strip=True))
+
+
+def _is_malformed_cached_dict(cached_html: str) -> bool:
+    """Проверяет, не является ли кэш старым строковым артефактом Python-словаря TipTap."""
+    stripped = cached_html.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        return False
+    data = None
+    try:
+        data = json.loads(stripped)
+    except Exception:
+        try:
+            data = ast.literal_eval(stripped)
+        except Exception:
+            return False
+    return (
+        isinstance(data, dict)
+        and data.get("type") == "doc"
+        and not data.get("content")
+    )
 
 
 def extract_image_filenames_from_html(html: str) -> List[str]:
@@ -778,6 +821,10 @@ class ChapterLoader:
                     context={"failed_count": len(failed), "failed_numbers": failed[:10]},
                 )
             )
+            raise IncompleteDownloadError(
+                f"Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}"
+                + (f" и ещё {len(failed) - 10}..." if len(failed) > 10 else "")
+            )
 
         self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
 
@@ -819,6 +866,36 @@ class ChapterLoader:
         )
         return filtered
 
+    def chapter_html_from_payload(
+        self, chapter_data: Any
+    ) -> Tuple[str, Optional[str]]:
+        """Извлечение и валидация HTML-контента главы из ответа API."""
+        if not isinstance(chapter_data, Mapping):
+            raise ValueError("Некорректный ответ сервера для главы")
+
+        content = chapter_data.get("content")
+        if isinstance(content, Mapping):
+            nodes = content.get("content")
+            if content.get("type") != "doc" or not isinstance(nodes, list) or not nodes:
+                raise ValueError("Документ главы пуст или повреждён")
+            result = self.parser.json_to_html(
+                nodes,
+                chapter_data.get("attachments") or [],
+                event_sink=self.event_sink,
+                operation_id=self.operation_id,
+            )
+        elif isinstance(content, str) and content.strip():
+            result = content
+        else:
+            raise ValueError("Содержимое главы отсутствует")
+
+        if not _is_meaningful_html(result):
+            raise ValueError("Содержимое главы пусто")
+
+        raw_name = chapter_data.get("name")
+        chapter_name = str(raw_name) if raw_name is not None else None
+        return result, chapter_name
+
     def _fetch_chapter_html(
         self,
         novel_info: Dict[str, Any],
@@ -840,24 +917,7 @@ class ChapterLoader:
             **extra_kwargs,
         )
 
-        html = ""
-        chapter_name = chapter_data.get("name")
-        if chapter_data.get("content"):
-            content = chapter_data["content"]
-            if (
-                isinstance(content, dict)
-                and content.get("type") == "doc"
-                and content.get("content")
-            ):
-                html = self.parser.json_to_html(
-                    content["content"],
-                    chapter_data.get("attachments", []),
-                    event_sink=self.event_sink,
-                    operation_id=self.operation_id,
-                )
-            else:
-                html = str(content)
-        return html, chapter_name
+        return self.chapter_html_from_payload(chapter_data)
 
     def _prepare_chapter_content(
         self,
@@ -906,8 +966,13 @@ class ChapterLoader:
 
         if self.options.cache_chapters:
             cached = self.cache.get_chapter(novel_id, branch_id, volume, number)
-            if cached:
-                raw_html = cached.get("html", "")
+            cached_html = cached.get("html") if isinstance(cached, Mapping) else None
+            if (
+                isinstance(cached_html, str)
+                and _is_meaningful_html(cached_html)
+                and not _is_malformed_cached_dict(cached_html)
+            ):
+                raw_html = cached_html
                 cached_name = cached.get("name")
                 is_cached = True
                 if cached_name:

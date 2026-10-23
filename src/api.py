@@ -648,6 +648,7 @@ class RanobeLibAPI:
         branch_id: Optional[str] = None,
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
+        raise_on_error: bool = True,
     ) -> Dict[str, Any]:
         """Получение содержимого главы."""
         if event_sink is not None:
@@ -662,6 +663,7 @@ class RanobeLibAPI:
         data = self.make_request(
             url,
             params=params,
+            raise_on_error=raise_on_error,
             event_sink=event_sink,
             operation_id=operation_id,
         )

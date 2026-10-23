@@ -22,6 +22,7 @@ from ..novel_service import (
     format_novel_title,
 )
 from ..parser import RanobeLibParser
+from ..processing import IncompleteDownloadError
 from ..settings import settings, prepare_save_directory
 from . import ui
 from .auth_flow import handle_authentication
@@ -187,6 +188,8 @@ def run_cli() -> None:
 
         except OperationCancelledError:
             print("\n⛔️ Прервано пользователем.")
+        except IncompleteDownloadError as e:
+            print(f"\n❌ Ошибка: {e}")
 
     finally:
         if previous_sigint is not None:
