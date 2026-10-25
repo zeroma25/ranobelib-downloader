@@ -218,7 +218,8 @@ class EpubCreator(BookCreator):
 
         for filename in referenced_images:
             self._check_cancelled()
-            if filename.startswith("cover."):
+            resource_name = f"images/{filename}"
+            if book.get_item_with_href(resource_name) is not None:
                 continue
 
             ext = os.path.splitext(filename)[1].lower()
