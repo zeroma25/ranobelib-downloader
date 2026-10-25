@@ -402,8 +402,10 @@ class Fb2Creator(BookCreator):
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
         if self.options.group_by_volumes and total_volumes > 1 and volume_chapters:
-            for vol_num, _ in sorted_volumes:
-                f.write(f'<section id="vol{vol_num}"><title><p>Том {vol_num}</p></title>\n')
+            for volume_index, (vol_num, _) in enumerate(sorted_volumes, start=1):
+                f.write(
+                    f'<section id="volume-{volume_index}"><title><p>Том {saxutils.escape(vol_num)}</p></title>\n'
+                )
                 for idx, prep in volume_chapters[vol_num]:
                     process_and_write_chapter(idx, prep, vol_num)
                 f.write("</section>\n")

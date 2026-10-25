@@ -67,6 +67,11 @@ class HtmlCreator(BookCreator):
         """Потоковая сборка полного HTML-содержимого книги."""
         title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
+        prepared_chapters = [
+            {**chapter, "render_id": f"chapter-{index}"}
+            for index, chapter in enumerate(prepared_chapters, start=1)
+        ]
+
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
         toc_html = self._create_toc_html(prepared_chapters, total_volumes)
         js_body, script_hash = self._get_javascript()
@@ -127,17 +132,19 @@ class HtmlCreator(BookCreator):
             f.write(f'<div class="summary">{summary}</div>\n')
 
         sorted_volumes = self._group_by_volume(prepared_chapters)
-        for vol_num, chapters_in_vol in sorted_volumes:
+        for volume_index, (vol_num, chapters_in_vol) in enumerate(sorted_volumes, start=1):
             self._check_cancelled()
             if self.options.group_by_volumes and total_volumes > 1:
-                f.write(f'<h2 id="vol-{vol_num}">Том {vol_num}</h2>\n')
+                f.write(
+                    f'<h2 id="volume-{volume_index}">Том {html_lib.escape(vol_num)}</h2>\n'
+                )
 
             for prep in chapters_in_vol:
                 self._check_cancelled()
                 chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 
-                chapter_id = f'ch-{prep["volume"]}-{prep["number"]}'
+                chapter_id = prep["render_id"]
                 f.write(f'<div class="chapter" id="{chapter_id}">\n')
                 f.write(f'<h3 class="chapter-title">{chapter_title}</h3>\n')
                 
@@ -304,7 +311,7 @@ class HtmlCreator(BookCreator):
             self._check_cancelled()
             if has_volumes:
                 toc_list_parts.append(
-                    f'<li><div class="toc-volume-header open"><strong>Том {vol_num}</strong></div><ul class="toc-volume-chapters open">'
+                    f'<li><div class="toc-volume-header open"><strong>Том {html_lib.escape(vol_num)}</strong></div><ul class="toc-volume-chapters open">'
                 )
 
             for prep in chapters_in_vol:
@@ -312,7 +319,7 @@ class HtmlCreator(BookCreator):
                 chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 
-                chapter_id = f'ch-{prep["volume"]}-{prep["number"]}'
+                chapter_id = prep["render_id"]
                 toc_list_parts.append(f'<li><a href="#{chapter_id}">{chapter_title}</a></li>')
 
             if has_volumes:
