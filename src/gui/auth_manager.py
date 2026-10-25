@@ -97,6 +97,8 @@ class AuthWorker(QThread):
         self.direct_token = direct_token
         self.auth_details = auth_details
         self.callback = callback
+        self.user_data: Dict[str, Any] = {}
+        self.attempt_id: int = 0
 
     @classmethod
     def for_direct_token(cls, auth: RanobeLibAuth, token: str, parent=None) -> "AuthWorker":
@@ -123,9 +125,16 @@ class AuthWorker(QThread):
                 token = None
 
             if token:
+                user_data = self.auth.api.get_current_user()
+                if user_data:
+                    self.user_data = dict(user_data)
+                else:
+                    logger.warning("Не удалось загрузить профиль пользователя после авторизации")
                 self.auth_finished.emit(True, "Авторизация успешна")
             else:
                 self.auth_finished.emit(False, "Не удалось получить токен")
+        except OperationCancelledError:
+            pass
         except Exception as e:
             self.auth_finished.emit(False, str(e))
 
@@ -384,6 +393,7 @@ class AuthManager(QObject):
 
     auth_changed = pyqtSignal()
     status_message = pyqtSignal(str, int)
+    auth_worker_finished = pyqtSignal()
 
     def __init__(self, api: RanobeLibAPI, auth: RanobeLibAuth, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -393,6 +403,7 @@ class AuthManager(QObject):
         self.avatar_worker: Optional[AvatarLoader] = None
         self.auth_worker: Optional[AuthWorker] = None
         self.token_validate_worker: Optional[TokenValidateWorker] = None
+        self._auth_attempt = 0
         self.parent_widget = parent
         self.raw_avatar_pixmap: Optional[QPixmap] = None
         self._auth_popup: Optional[AuthPopup] = None
@@ -401,6 +412,7 @@ class AuthManager(QObject):
 
     def logout(self):
         """Выход из системы."""
+        self._auth_attempt += 1
         self.auth.logout()
         self.user_data = {}
         self.raw_avatar_pixmap = None
@@ -568,7 +580,9 @@ class AuthManager(QObject):
 
                 self.status_message.emit("Код авторизации получен, обмен на токен...", 0)
                 self.auth_worker = AuthWorker.for_oauth_callback(self.auth, auth_details, callback)
+                self.auth_worker.attempt_id = self._auth_attempt
                 self.auth_worker.auth_finished.connect(self._on_auth_finished)
+                self.auth_worker.finished.connect(self._on_auth_worker_finished)
                 self.auth_worker.start()
 
             dialog.callback_received.connect(on_callback_received)
@@ -590,7 +604,9 @@ class AuthManager(QObject):
         def on_token_received(token: str):
             self.status_message.emit("Проверка токена...", 0)
             self.auth_worker = AuthWorker.for_direct_token(self.auth, token)
+            self.auth_worker.attempt_id = self._auth_attempt
             self.auth_worker.auth_finished.connect(self._on_auth_finished)
+            self.auth_worker.finished.connect(self._on_auth_worker_finished)
             self.auth_worker.start()
 
         dialog.token_received.connect(on_token_received)
@@ -598,15 +614,32 @@ class AuthManager(QObject):
 
     def _on_auth_finished(self, success: bool, message: str):
         """Обработка завершения авторизации."""
-        if success:
-            self.user_data = self.api.get_current_user()
-            self.status_message.emit("Авторизация прошла успешно!", 3000)
-            self.auth_changed.emit()
-        else:
-            self.status_message.emit(f"Ошибка авторизации: {message}", 5000)
-            QMessageBox.critical(self.parent_widget, "Ошибка авторизации", message)
+        worker = self.sender()
+        if worker is None or worker is not self.auth_worker:
+            return
 
+        if worker.attempt_id != self._auth_attempt:
+            logger.info("Результат авторизации отброшен: выход выполнен во время попытки входа")
+            return
+
+        closing = getattr(self.parent_widget, "_close_requested", False) is True
+        if success:
+            self.user_data = dict(worker.user_data)
+            if not closing:
+                self.status_message.emit("Авторизация прошла успешно!", 3000)
+                self.auth_changed.emit()
+        else:
+            if not closing:
+                self.status_message.emit(f"Ошибка авторизации: {message}", 5000)
+                QMessageBox.critical(self.parent_widget, "Ошибка авторизации", message)
+
+    def _on_auth_worker_finished(self):
+        """Очистка ссылки на завершённый worker."""
+        worker = self.sender()
+        if worker is None or worker is not self.auth_worker:
+            return
         self.auth_worker = None
+        self.auth_worker_finished.emit()
 
     def is_authenticated(self) -> bool:
         """Проверка состояния авторизации."""

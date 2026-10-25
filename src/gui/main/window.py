@@ -124,6 +124,8 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("RanobeLIB", "Downloader")
         self._load_settings()
 
+        self.auth_manager.auth_worker_finished.connect(self._retry_close_after_auth)
+
         if self.auth_button:
             self.auth_manager.auth_changed.connect(self._on_auth_changed)
             self.auth_manager.status_message.connect(self.statusbar.showMessage)
@@ -589,12 +591,17 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
+        auth_manager = _safe_get(self, "auth_manager")
+        if auth_manager and getattr(auth_manager, "auth_worker", None) is not None:
+            self._close_requested = True
+            event.ignore()
+            return
+
         try:
             get_theme_manager().theme_changed.disconnect(self._on_theme_changed)
         except Exception:
             pass
 
-        auth_manager = _safe_get(self, "auth_manager")
         if auth_manager:
             worker = getattr(auth_manager, "token_validate_worker", None)
             if worker and worker.isRunning():
@@ -611,3 +618,8 @@ class MainWindow(QMainWindow):
         if cache:
             cache.close()
         super().closeEvent(event)
+
+    def _retry_close_after_auth(self):
+        """Повторное закрытие окна после завершения фонового потока авторизации."""
+        if getattr(self, "_close_requested", False):
+            self.close()
