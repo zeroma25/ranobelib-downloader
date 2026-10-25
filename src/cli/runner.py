@@ -9,7 +9,7 @@ from .. import __version__
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import RanobeLibAuth
 from ..branches import get_formatted_branches_with_teams
-from ..cache import ChapterCache
+from ..cache import ChapterCache, build_migration_notice
 from ..creators import CREATORS
 from ..download_service import DownloadRequest, DownloadResult, DownloadService
 from ..img import ImageHandler
@@ -80,6 +80,13 @@ def _print_download_summary(result: DownloadResult) -> None:
         print("\n❌ Ни одного файла не было создано")
 
 
+def _notify_cache_migration(cache: ChapterCache) -> None:
+    """Вывод уведомления об успешной архивной миграции кэша (после заголовка, до авторизации)."""
+    archive_path = getattr(cache, "_migration_archive_path", None)
+    if archive_path:
+        ui.print_status(build_migration_notice(archive_path))
+
+
 def run_cli() -> None:
     """Запуск консольной версии приложения."""
     api = RanobeLibAPI()
@@ -103,6 +110,7 @@ def run_cli() -> None:
             pass
 
         ui.print_header(__version__)
+        _notify_cache_migration(cache)
         handle_authentication(auth)
         ui.print_divider()
 

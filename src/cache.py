@@ -8,9 +8,11 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import threading
 import urllib.parse
 import zlib
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -23,6 +25,77 @@ _INSERT_CHAPTER_SQL = (
     "INSERT OR REPLACE INTO chapters (novel_id, branch_id, volume, number, name, raw_html) "
     "VALUES (?, ?, ?, ?, ?, ?)"
 )
+
+_CHAPTERS_BODY_MODERN = (
+    "chapters ( novel_id TEXT, branch_id TEXT, volume TEXT, number TEXT, "
+    "name TEXT, raw_html BLOB, PRIMARY KEY (novel_id, branch_id, volume, number) )"
+)
+_CHAPTERS_BODY_MODERN_TEXT = (
+    "chapters ( novel_id TEXT, branch_id TEXT, volume TEXT, number TEXT, "
+    "name TEXT, raw_html TEXT, PRIMARY KEY (novel_id, branch_id, volume, number) )"
+)
+_CHAPTERS_BODY_LEGACY = (
+    "chapters ( novel_id TEXT, branch_id TEXT, volume TEXT, number TEXT, "
+    "name TEXT, html TEXT, PRIMARY KEY (novel_id, branch_id, volume, number) )"
+)
+_NOVELS_BODY = "novels ( novel_id TEXT PRIMARY KEY, name TEXT )"
+_IMAGES_BODY = (
+    "images ( folder TEXT NOT NULL, url TEXT NOT NULL, filename TEXT NOT NULL, "
+    "size INTEGER, PRIMARY KEY (folder, url) )"
+)
+
+_KNOWN_TABLE_DDL = {
+    "chapters": frozenset({
+        "CREATE TABLE " + _CHAPTERS_BODY_MODERN,
+        "CREATE TABLE " + _CHAPTERS_BODY_MODERN_TEXT,
+        "CREATE TABLE " + _CHAPTERS_BODY_LEGACY,
+    }),
+    "novels": frozenset({"CREATE TABLE " + _NOVELS_BODY}),
+    "images": frozenset({"CREATE TABLE " + _IMAGES_BODY}),
+}
+_KNOWN_TABLES = tuple(_KNOWN_TABLE_DDL)
+
+_ROUTE_EMPTY = "empty"
+_ROUTE_MODERN = "modern"
+_ROUTE_LEGACY = "legacy"
+
+_ARCHIVE_PREFIX = "legacy-cache-v0-"
+_ARCHIVE_SUFFIX = ".bak"
+
+
+def build_migration_notice(archive_path: str) -> str:
+    """Единый текст уведомления об успешной архивной миграции для GUI и CLI."""
+    return (
+        "Кэш обновлён.\n"
+        "\n"
+        f"Старая база кэша сохранена в архиве: {archive_path}.\n"
+        "\n"
+        "Старые главы не перенесены в новый кэш. Они будут загружаться заново по мере обращения.\n"
+        "\n"
+        "Архив содержит только БД. Сама миграция не изменяла файлы книг и изображений."
+    )
+
+
+_SQLITE_WHITESPACE_RE = re.compile(r"[ \t\n\f\r]+")
+
+
+def _normalize_ddl(sql: Optional[str]) -> Optional[str]:
+    """Канонический текст DDL: схлопывание пробелов SQLite, удаление IF NOT EXISTS."""
+    if not sql:
+        return None
+    text = _SQLITE_WHITESPACE_RE.sub(" ", sql).strip(" \t\n\f\r")
+    if text.endswith(";"):
+        text = text[:-1].rstrip(" \t\n\f\r")
+    if text[:27].lower() == "create table if not exists ":
+        text = "CREATE TABLE " + text[27:]
+    return text
+
+
+def _sqlite_readonly_uri(path: str) -> str:
+    """Кодированный SQLite URI для read-only открытия файла БД."""
+    quoted = urllib.parse.quote(path.replace("\\", "/"), safe="/")
+    return f"file:{quoted}?mode=ro"
+
 
 _WINDOWS_RESERVED = frozenset({
     "CON", "PRN", "AUX", "NUL",
@@ -163,7 +236,6 @@ class ChapterCache:
             if db_path != ":memory:":
                 cache_dir = os.path.dirname(db_path) or "."
             else:
-                import tempfile
                 cache_dir = tempfile.mkdtemp(prefix="ranobe_cache_")
                 self._owns_cache_dir = True
             
@@ -172,9 +244,9 @@ class ChapterCache:
         if not hasattr(self, "_owns_cache_dir"):
             self._owns_cache_dir = False
         self._conn = None
+        self._migration_archive_path: Optional[str] = None
         self._db_lock = threading.RLock()
         self._init_db()
-        atexit.register(self.close)
 
     def close(self):
         """Закрытие соединения перед выходом."""
@@ -196,65 +268,209 @@ class ChapterCache:
         with self._db_lock:
             if self._conn is None:
                 self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
-                if self.db_path != ":memory:":
-                    self._conn.execute("PRAGMA journal_mode=WAL;")
-                self._conn.execute("PRAGMA synchronous=NORMAL;")
-                self._conn.execute("PRAGMA temp_store=MEMORY;")
-                self._conn.execute("PRAGMA cache_size=-16000;")
+                self._apply_pragmas(self._conn)
             return self._conn
 
+    def _apply_pragmas(self, conn: sqlite3.Connection) -> None:
+        """Настройки производительности: после успешной инициализации и при повторном открытии."""
+        if self.db_path != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA cache_size=-16000;")
+
+    def _schema_reject(self, version: int, detail: str) -> RuntimeError:
+        return RuntimeError(
+            f"Не удалось открыть кэш: неподдерживаемая схема БД '{self.db_path}' "
+            f"(user_version={version}): {detail}. "
+            "Автоматический сброс данных не выполняется; требуется явная миграция."
+        )
+
+    def _classify_db(self, conn: sqlite3.Connection) -> Tuple[str, int, Dict[str, str]]:
+        """Строгая проверка известных схем без изменений БД."""
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version not in (0, 1):
+            raise self._schema_reject(version, f"поддерживаются версии 0 и 1, получена {version}")
+
+        tables: Dict[str, str] = {}
+        for obj_type, name, tbl_name, sql in conn.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master"
+        ).fetchall():
+            if obj_type == "table":
+                allowed = _KNOWN_TABLE_DDL.get(name)
+                if allowed is None:
+                    raise self._schema_reject(version, f"неизвестная таблица '{name}'")
+                stored = _normalize_ddl(sql)
+                if stored not in allowed:
+                    raise self._schema_reject(
+                        version, f"таблица '{name}' не соответствует известной схеме"
+                    )
+                tables[name] = stored
+            elif obj_type == "index":
+                if sql is not None or tbl_name not in _KNOWN_TABLES:
+                    raise self._schema_reject(version, f"неизвестный индекс '{name}'")
+            else:
+                raise self._schema_reject(version, f"неизвестный объект '{obj_type}' '{name}'")
+
+        if not tables:
+            return _ROUTE_EMPTY, version, tables
+
+        if tables.get("chapters") == "CREATE TABLE " + _CHAPTERS_BODY_LEGACY:
+            if version != 0:
+                raise self._schema_reject(version, "устаревшая таблица chapters(html) помечена версией 1")
+            if "novels" not in tables:
+                raise self._schema_reject(version, "устаревшая схема без таблицы novels")
+            if "images" in tables:
+                raise self._schema_reject(version, "устаревшая схема с непредусмотренной таблицей images")
+            return _ROUTE_LEGACY, version, tables
+        return _ROUTE_MODERN, version, tables
+
     def _init_db(self):
-        """Инициализация таблиц базы данных."""
+        """Инициализация таблиц с безопасной миграцией legacy-схемы."""
         db_dir = os.path.dirname(self.db_path)
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
-        needs_vacuum = False
         with self._db_lock:
-            with self.conn:
-                version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-                if version < 1:
-                    self.conn.execute("DROP TABLE IF EXISTS chapters")
-                    self.conn.execute("DROP TABLE IF EXISTS novels")
-                    self.conn.execute("DROP TABLE IF EXISTS images")
-                    needs_vacuum = True
+            self._migration_archive_path = None
+            archive_path: Optional[str] = None
+            committed = False
+            conn: Optional[sqlite3.Connection] = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+                try:
+                    conn.execute("BEGIN DEFERRED")
+                    route, version, tables = self._classify_db(conn)
+                finally:
+                    if conn.in_transaction:
+                        conn.rollback()
+                needs_changes = route != _ROUTE_MODERN or version < 1 or any(
+                    t not in tables for t in _KNOWN_TABLES
+                )
+                if needs_changes:
+                    conn.execute("BEGIN IMMEDIATE")
+                    route, version, tables = self._classify_db(conn)
+                    if route == _ROUTE_LEGACY:
+                        archive_path = self._create_legacy_archive(conn)
+                        conn.execute("DROP TABLE chapters")
+                        self._create_tables(conn)
+                        conn.execute("PRAGMA user_version = 1")
+                    else:
+                        self._create_tables(conn)
+                        if version < 1:
+                            conn.execute("PRAGMA user_version = 1")
+                    conn.commit()
+                    committed = True
+                self._apply_pragmas(conn)
+                self._conn = conn
+                self._migration_archive_path = archive_path
+                if archive_path:
+                    logger.info(
+                        "Миграция кэша завершена: старая БД сохранена в архиве %s", archive_path
+                    )
+                atexit.register(self.close)
+            except BaseException:
+                if archive_path:
+                    if committed:
+                        logger.error(
+                            "Миграция кэша зафиксирована (v1), но инициализация завершилась "
+                            "ошибкой после COMMIT; архив доступен: %s",
+                            archive_path,
+                        )
+                    else:
+                        logger.error(
+                            "Миграция кэша отменена, исходная БД осталась без изменений; "
+                            "архив доступен: %s",
+                            archive_path,
+                        )
+                self._discard_failed_init(conn)
+                raise
 
-                self.conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS chapters (
-                        novel_id TEXT,
-                        branch_id TEXT,
-                        volume TEXT,
-                        number TEXT,
-                        name TEXT,
-                        raw_html BLOB,
-                        PRIMARY KEY (novel_id, branch_id, volume, number)
-                    )
-                    """
-                )
-                self.conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS novels (
-                        novel_id TEXT PRIMARY KEY,
-                        name TEXT
-                    )
-                    """
-                )
-                self.conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS images (
-                        folder TEXT NOT NULL,
-                        url TEXT NOT NULL,
-                        filename TEXT NOT NULL,
-                        size INTEGER,
-                        PRIMARY KEY (folder, url)
-                    )
-                    """
-                )
-                if version < 1:
-                    self.conn.execute("PRAGMA user_version = 1")
+    def _discard_failed_init(self, conn: Optional[sqlite3.Connection]) -> None:
+        """Освобождение ресурсов после неудачной инициализации, не маскируя исходную ошибку."""
+        if conn is not None:
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._conn = None
+        if self._owns_cache_dir and os.path.exists(self.cache_dir):
+            shutil.rmtree(self.cache_dir, ignore_errors=True)
 
-            if needs_vacuum:
-                self.vacuum()
+    def _create_tables(self, conn: sqlite3.Connection) -> None:
+        """Создание отсутствующих известных таблиц (для существующих — без изменений)."""
+        for body in (_CHAPTERS_BODY_MODERN, _NOVELS_BODY, _IMAGES_BODY):
+            conn.execute(f"CREATE TABLE IF NOT EXISTS {body}")
+
+    def _remove_unfinished_archive_files(self, reserved_path: Optional[str], tmp_path: Optional[str]) -> None:
+        """Удаление только собственных незавершённых файлов архива."""
+        candidates = []
+        for base in (tmp_path, reserved_path):
+            if base:
+                candidates.extend(base + suffix for suffix in ("", "-journal", "-wal", "-shm"))
+        for path in candidates:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+    def _backup_legacy_to_temp(self, db_file: str, tmp_path: str) -> None:
+        """Копия БД через sqlite3.Connection.backup из отдельного read-only соединения."""
+        src = sqlite3.connect(
+            _sqlite_readonly_uri(db_file), uri=True, check_same_thread=False, timeout=30.0
+        )
+        with closing(src):
+            dst = sqlite3.connect(tmp_path, check_same_thread=False, timeout=30.0)
+            with closing(dst):
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+
+    def _verify_legacy_archive(self, tmp_path: str, locked_conn: sqlite3.Connection) -> None:
+        """Проверка копии до публикации: целостность, схема, версия и число записей."""
+        with closing(
+            sqlite3.connect(tmp_path, check_same_thread=False, timeout=30.0)
+        ) as vconn:
+            integrity = vconn.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise RuntimeError(f"копия не прошла проверку целостности: {integrity}")
+            route, version, _tables = self._classify_db(vconn)
+            if route != _ROUTE_LEGACY or version != 0:
+                raise RuntimeError(f"копия имеет неожиданную схему (маршрут {route}, версия {version})")
+            for table in ("chapters", "novels"):
+                src_count = locked_conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                copy_count = vconn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                if src_count != copy_count:
+                    raise RuntimeError(
+                        f"копия не совпадает с источником по таблице '{table}': "
+                        f"{copy_count} из {src_count} записей"
+                    )
+
+    def _create_legacy_archive(self, locked_conn: sqlite3.Connection) -> str:
+        """Одноразовый самостоятельный SQLite-архив старой БД рядом с файлом БД."""
+        db_file = os.path.abspath(self.db_path)
+        db_dir = os.path.dirname(db_file) or "."
+        fd, reserved_path = tempfile.mkstemp(prefix=_ARCHIVE_PREFIX, suffix=_ARCHIVE_SUFFIX, dir=db_dir)
+        os.close(fd)
+        published = False
+        tmp_path: Optional[str] = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=_ARCHIVE_PREFIX, suffix=".tmp", dir=db_dir)
+            os.close(fd)
+            self._backup_legacy_to_temp(db_file, tmp_path)
+            self._verify_legacy_archive(tmp_path, locked_conn)
+            os.replace(tmp_path, reserved_path)
+            published = True
+            tmp_path = None
+            logger.info("Создан архив legacy-кэша %s (источник: %s)", reserved_path, db_file)
+            return reserved_path
+        finally:
+            if not published:
+                self._remove_unfinished_archive_files(reserved_path, tmp_path)
 
     def vacuum(self) -> bool:
         """Выполняет VACUUM и усечение WAL для физического освобождения места на диске."""
