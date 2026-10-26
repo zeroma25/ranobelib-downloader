@@ -48,6 +48,7 @@ class TokenValidateWorker(QThread):
     def __init__(self, auth: RanobeLibAuth, parent=None):
         super().__init__(parent)
         self.auth = auth
+        self.attempt_id: int = 0
 
     def run(self):
         try:
@@ -424,23 +425,41 @@ class AuthManager(QObject):
     def _load_saved_token(self):
         """Загрузка сохраненного токена авторизации."""
         self.token_validate_worker = TokenValidateWorker(self.auth)
+        self.token_validate_worker.attempt_id = self._auth_attempt
         self.token_validate_worker.token_validated.connect(self._on_token_validated)
         self.token_validate_worker.finished.connect(self._on_token_worker_finished)
         self.token_validate_worker.start()
 
     def _on_token_worker_finished(self):
         """Очистка ссылки на завершённый worker."""
+        worker = self.sender()
+        if worker is None or worker is not self.token_validate_worker:
+            return
         self.token_validate_worker = None
 
     def _on_token_validated(self, success: bool, user_data: dict, message: str):
         """Обработка результатов проверки токена."""
+        worker = self.sender()
+        if worker is None:
+            return
+        if worker is not self.token_validate_worker:
+            logger.info("Результат проверки сохраненного токена отброшен: worker уже не актуален")
+            return
+        if worker.attempt_id != self._auth_attempt:
+            logger.info(
+                "Результат проверки сохраненного токена отброшен: состояние авторизации изменилось"
+            )
+            return
+
+        closing = getattr(self.parent_widget, "_close_requested", False) is True
         if success:
             self.user_data = user_data
-            if message:
-                self.status_message.emit(message, 3000)
-            self.auth_changed.emit()
+            if not closing:
+                if message:
+                    self.status_message.emit(message, 3000)
+                self.auth_changed.emit()
         else:
-            if message:
+            if message and not closing:
                 self.status_message.emit(message, 5000)
 
     def show_auth_menu(self, button: QPushButton):
@@ -619,12 +638,15 @@ class AuthManager(QObject):
             return
 
         if worker.attempt_id != self._auth_attempt:
-            logger.info("Результат авторизации отброшен: выход выполнен во время попытки входа")
+            logger.info(
+                "Результат авторизации отброшен: состояние авторизации изменилось во время попытки входа"
+            )
             return
 
         closing = getattr(self.parent_widget, "_close_requested", False) is True
         if success:
             self.user_data = dict(worker.user_data)
+            self._auth_attempt += 1
             if not closing:
                 self.status_message.emit("Авторизация прошла успешно!", 3000)
                 self.auth_changed.emit()
