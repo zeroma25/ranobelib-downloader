@@ -500,9 +500,9 @@ class ChapterCache:
             cursor = self.conn.cursor()
             cursor.execute(
                 """
-                SELECT DISTINCT c.novel_id, n.name 
-                FROM chapters c
-                LEFT JOIN novels n ON c.novel_id = n.novel_id
+                SELECT c.novel_id, n.name
+                FROM (SELECT DISTINCT novel_id FROM chapters) AS c
+                LEFT JOIN novels AS n ON n.novel_id = c.novel_id
                 """
             )
             return [
