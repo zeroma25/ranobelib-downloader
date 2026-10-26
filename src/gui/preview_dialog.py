@@ -6,6 +6,7 @@ import html as html_lib
 import os
 import re
 import threading
+from copy import copy
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 import uuid
 
@@ -34,6 +35,60 @@ from .thread_state import is_thread_started
 
 if TYPE_CHECKING:
     from ..processing import ContentProcessor
+
+
+class _PreviewAPI:
+    """Приватный адаптер API: изолирует отмену предпросмотра от общего флага Download."""
+
+    def __init__(self, api: RanobeLibAPI, stop_event: threading.Event):
+        self._api = api
+        self._stop = stop_event
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            api = object.__getattribute__(self, "_api")
+        except AttributeError:
+            raise AttributeError(name) from None
+        return getattr(api, name)
+
+    @property
+    def cancellation_event(self) -> threading.Event:
+        """Локальное событие предпросмотра вместо общего события API."""
+        return self._stop
+
+    def make_request(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """Обычные запросы выполняются с локальным событием отмены."""
+        if kwargs.get("cancel_event") is None:
+            kwargs["cancel_event"] = self._stop
+        return self._api.make_request(*args, **kwargs)
+
+    def _retry_request(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Повторы (включая загрузку изображений) прерываются локальной отменой."""
+        if kwargs.get("cancel_event") is None:
+            kwargs["cancel_event"] = self._stop
+        return self._api._retry_request(func, *args, **kwargs)
+
+    def get_chapter_content(
+        self,
+        slug: str,
+        volume: str,
+        number: str,
+        branch_id: Optional[str] = None,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
+        raise_on_error: bool = True,
+    ) -> Dict[str, Any]:
+        """Явный вызов базовой реализации вместо делегирования через __getattr__."""
+        return RanobeLibAPI.get_chapter_content(
+            self,
+            slug,
+            volume,
+            number,
+            branch_id,
+            event_sink=event_sink,
+            operation_id=operation_id,
+            raise_on_error=raise_on_error,
+        )
 
 
 class ContentLoader(QThread):
@@ -76,7 +131,7 @@ class ContentLoader(QThread):
         """Загружает содержимое главы"""
         try:
             if self._stop.is_set():
-                return
+                raise OperationCancelledError("Операция отменена")
             from ..processing import ContentProcessor
 
             novel_id = str(self.novel_info.get("id"))
@@ -87,11 +142,16 @@ class ContentLoader(QThread):
                 image_folder = self.cache.get_image_dir(novel_id, is_cached=True)
                 os.makedirs(image_folder, exist_ok=True)
 
+            scoped_api = _PreviewAPI(self.api, self._stop)
+            scoped_images = copy(self.image_handler)
+            scoped_images.api = scoped_api
+            scoped_images.options = options
+
             factory = self.processor_factory if self.processor_factory is not None else ContentProcessor.build
             processor = factory(
-                api=self.api,
+                api=scoped_api,
                 parser=self.parser,
-                image_handler=self.image_handler,
+                image_handler=scoped_images,
                 options=options,
                 cache=self.cache,
             )
@@ -110,6 +170,8 @@ class ContentLoader(QThread):
             }
 
             processed_chapter = processor.prepare_single_chapter(ch_data, self.novel_info, image_folder)
+            if self._stop.is_set():
+                raise OperationCancelledError("Операция отменена")
             html_content = processed_chapter.get("html", "")
 
             fetched_name = processed_chapter.get("name")
@@ -128,11 +190,13 @@ class ContentLoader(QThread):
                 self.chapter_cached.emit(novel_id, branch_id_str, volume, number)
 
             html_content = self._process_images_in_content(html_content)
+            if self._stop.is_set():
+                raise OperationCancelledError("Операция отменена")
             self._result_emitted = True
             self.content_loaded.emit(html_content, list(self._temp_files_to_delete))
 
         except OperationCancelledError:
-            return
+            self.error_occurred.emit("Загрузка предпросмотра отменена")
         except Exception as e:
             self.error_occurred.emit(str(e))
         finally:
@@ -152,7 +216,7 @@ class ContentLoader(QThread):
         """Обрабатывает изображения в содержимом, сохраняя их во временную папку"""
         def replace_image(match):
             if self._stop.is_set():
-                return '<div class="image-container"><div class="image-placeholder">[Загрузка отменена]</div></div>'
+                raise OperationCancelledError("Операция отменена")
 
             img_url = match.group(1)
             try:
@@ -176,9 +240,11 @@ class ContentLoader(QThread):
                 elif not img_url.startswith(('http://', 'https://')):
                     img_url = f"https://ranobelib.me/{img_url}"
 
+                if self._stop.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 response = self.api.session.get(img_url, timeout=10)
                 if self._stop.is_set():
-                    return '<div class="image-container"><div class="image-placeholder">[Загрузка отменена]</div></div>'
+                    raise OperationCancelledError("Операция отменена")
                 response.raise_for_status()
 
                 content_type = response.headers.get("content-type", "").lower()
@@ -214,6 +280,8 @@ class ContentLoader(QThread):
                 res_url = QUrl.fromLocalFile(os.path.abspath(temp_path)).toString()
                 return f'<div class="image-container"><img src="{res_url}" alt="Изображение"></div>'
 
+            except OperationCancelledError:
+                raise
             except Exception as e:
                 print(f"Ошибка загрузки изображения {img_url}: {e}")
                 return '<div class="image-container"><div class="image-placeholder">[Изображение не загружено]</div></div>'
