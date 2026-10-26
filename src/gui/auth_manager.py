@@ -5,7 +5,7 @@
 import logging
 import secrets
 import time
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set
 from urllib.parse import urlparse
 
 from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, QUrl
@@ -35,6 +35,7 @@ from ..auth import AuthRestoreStatus, OAuthCallback, RanobeLibAuth, normalize_di
 from .floating import FLOATING_SHADOW_PADDING, paint_floating_card
 from .resources import SVG_AUTH_USER, get_svg_icon
 from .scrollbar import apply_custom_scrollbars_floating
+from .thread_state import is_thread_started
 from .widgets import ElidedLabel
 
 logger = logging.getLogger(__name__)
@@ -405,6 +406,8 @@ class AuthManager(QObject):
         self.auth_worker: Optional[AuthWorker] = None
         self.token_validate_worker: Optional[TokenValidateWorker] = None
         self._auth_attempt = 0
+        self._shutting_down = False
+        self._avatar_workers: Set[AvatarLoader] = set()
         self.parent_widget = parent
         self.raw_avatar_pixmap: Optional[QPixmap] = None
         self._auth_popup: Optional[AuthPopup] = None
@@ -421,6 +424,30 @@ class AuthManager(QObject):
             self._auth_popup.hide()
         self.status_message.emit("Выход из системы выполнен", 3000)
         self.auth_changed.emit()
+
+    def request_shutdown(self) -> None:
+        """Запрещает запуск новых фоновых задач авторизации."""
+        self._shutting_down = True
+
+    def _is_shutting_down(self) -> bool:
+        """Состояние закрытия: собственный флаг или флаг родительского окна."""
+        if getattr(self, "_shutting_down", False):
+            return True
+        return getattr(self.parent_widget, "_close_requested", False) is True
+
+    def pending_tasks(self) -> List[QThread]:
+        """Начатые задачи авторизации до их GUI-cleanup."""
+        tasks: List[QThread] = []
+        for worker in (
+            getattr(self, "auth_worker", None),
+            getattr(self, "token_validate_worker", None),
+        ):
+            if is_thread_started(worker):
+                tasks.append(worker)
+        for worker in list(getattr(self, "_avatar_workers", ())):
+            if is_thread_started(worker):
+                tasks.append(worker)
+        return tasks
 
     def _load_saved_token(self):
         """Загрузка сохраненного токена авторизации."""
@@ -451,7 +478,7 @@ class AuthManager(QObject):
             )
             return
 
-        closing = getattr(self.parent_widget, "_close_requested", False) is True
+        closing = self._is_shutting_down()
         if success:
             self.user_data = user_data
             if not closing:
@@ -565,6 +592,8 @@ class AuthManager(QObject):
 
     def start_auth_process(self):
         """Запуск процесса авторизации."""
+        if self._is_shutting_down():
+            return
         if self.auth_worker and self.auth_worker.isRunning():
             self.status_message.emit("Процесс авторизации уже запущен", 3000)
             return
@@ -588,6 +617,8 @@ class AuthManager(QObject):
             def on_callback_received(callback: OAuthCallback):
                 nonlocal received_callback
                 received_callback = callback
+                if self._is_shutting_down():
+                    return
                 if callback.error:
                     self.status_message.emit(f"Ошибка авторизации: {callback.error}", 5000)
                     QMessageBox.critical(
@@ -607,13 +638,16 @@ class AuthManager(QObject):
             dialog.callback_received.connect(on_callback_received)
 
             if dialog.exec() != QDialog.DialogCode.Accepted and received_callback is None:
-                self.status_message.emit("Авторизация отменена пользователем", 3000)
+                if not self._is_shutting_down():
+                    self.status_message.emit("Авторизация отменена пользователем", 3000)
         except ImportError as e:
             self.status_message.emit("Ошибка инициализации окна авторизации. Убедитесь, что установлен PyQt6-WebEngine.", 5000)
             logger.error("Ошибка импорта WebAuthDialog: %s", e)
 
     def start_token_input_process(self):
         """Запуск процесса авторизации через прямой ввод токена."""
+        if self._is_shutting_down():
+            return
         if self.auth_worker and self.auth_worker.isRunning():
             self.status_message.emit("Процесс авторизации уже запущен", 3000)
             return
@@ -621,6 +655,8 @@ class AuthManager(QObject):
         dialog = TokenInputDialog(self.parent_widget)
 
         def on_token_received(token: str):
+            if self._is_shutting_down():
+                return
             self.status_message.emit("Проверка токена...", 0)
             self.auth_worker = AuthWorker.for_direct_token(self.auth, token)
             self.auth_worker.attempt_id = self._auth_attempt
@@ -643,7 +679,7 @@ class AuthManager(QObject):
             )
             return
 
-        closing = getattr(self.parent_widget, "_close_requested", False) is True
+        closing = self._is_shutting_down()
         if success:
             self.user_data = dict(worker.user_data)
             self._auth_attempt += 1
@@ -756,6 +792,8 @@ class AuthManager(QObject):
         height: Optional[int] = None,
     ) -> None:
         """Загрузка аватара пользователя и установка его на виджет (кнопку или метку)."""
+        if self._is_shutting_down():
+            return
         if self.raw_avatar_pixmap:
             self._process_and_set_avatar(self.raw_avatar_pixmap, target_widget, on_complete, height)
             return
@@ -770,10 +808,16 @@ class AuthManager(QObject):
                 target_widget.setFixedSize(height, height)
             target_widget.setEnabled(False)
 
-        self.avatar_worker = AvatarLoader(avatar_url, self.api)
+        worker = AvatarLoader(avatar_url, self.api)
+        self.avatar_worker = worker
+        if not hasattr(self, "_avatar_workers"):
+            self._avatar_workers = set()
+        self._avatar_workers.add(worker)
 
         def on_avatar_loaded(avatar_pixmap: QPixmap):
             """Обработка успешной загрузки аватара."""
+            if self._is_shutting_down():
+                return
             self.raw_avatar_pixmap = avatar_pixmap
             if not _is_widget_alive(target_widget):
                 return
@@ -782,6 +826,8 @@ class AuthManager(QObject):
         def on_avatar_error(error_message: str):
             """Обработка ошибки загрузки аватара."""
             logger.error("Ошибка загрузки аватара: %s", error_message)
+            if self._is_shutting_down():
+                return
             if not _is_widget_alive(target_widget):
                 return
             if isinstance(target_widget, QPushButton):
@@ -806,9 +852,21 @@ class AuthManager(QObject):
             if on_complete:
                 on_complete()
 
-        self.avatar_worker.avatar_loaded.connect(on_avatar_loaded)
-        self.avatar_worker.error.connect(on_avatar_error)
-        self.avatar_worker.start()
+        worker.avatar_loaded.connect(on_avatar_loaded)
+        worker.error.connect(on_avatar_error)
+        worker.finished.connect(self._on_avatar_worker_finished)
+        worker.start()
+
+    def _on_avatar_worker_finished(self):
+        """Освобождение ссылки на завершённый загрузчик аватара."""
+        worker = self.sender()
+        if worker is None:
+            return
+        workers = getattr(self, "_avatar_workers", None)
+        if workers is not None:
+            workers.discard(worker)
+        if getattr(self, "avatar_worker", None) is worker:
+            self.avatar_worker = None
 
     def configure_auth_button(self, button: QPushButton, input_height: int) -> None:
         """Настройка кнопки авторизации в зависимости от состояния входа."""

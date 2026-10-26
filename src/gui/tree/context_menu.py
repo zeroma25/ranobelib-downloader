@@ -155,6 +155,8 @@ class ChapterTreeContextMenuBuilder:
 
     def open_preview(self, item: QTreeWidgetItem) -> None:
         """Открывает диалог предпросмотра главы."""
+        if self.tree.is_shutting_down():
+            return
         if not self.tree.api or not self.tree.parser or not self.tree.image_handler or not self.tree.novel_info:
             return
 

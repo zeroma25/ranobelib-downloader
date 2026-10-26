@@ -14,6 +14,7 @@ from ...parser import RanobeLibParser
 from ...img import ImageHandler
 from ...settings import DownloadOptions, settings
 from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
+from ..thread_state import is_thread_started
 from ..utils import ask_confirmation
 
 logger = logging.getLogger(__name__)
@@ -88,13 +89,48 @@ class ChapterCacheController:
     def __init__(self, tree: Any) -> None:
         self.tree = tree
         self._cache_save_workers: Set[CacheSaveWorker] = set()
+        self._shutdown = False
+
+    def request_shutdown(self) -> None:
+        """Запрещает новые операции кэша; вызывается до скрытия окна."""
+        self._shutdown = True
+
+    def is_shutting_down(self) -> bool:
+        """Признак выполненного решения о закрытии."""
+        return self._shutdown
+
+    def request_cancel_cache_workers(self) -> None:
+        """Кооперативная отмена всех воркеров кэша без ожидания."""
+        for worker in list(self._cache_save_workers):
+            try:
+                worker.cancel()
+            except Exception:
+                logger.error("Ошибка отмены воркера кэша", exc_info=True)
+
+    def pending_cache_workers(self) -> List[CacheSaveWorker]:
+        """Начатые воркеры кэша до их GUI-cleanup."""
+        return [
+            worker
+            for worker in list(self._cache_save_workers)
+            if is_thread_started(worker)
+        ]
 
     def cancel_cache_workers(self, timeout_ms: int = 2000) -> None:
         """Отменяет все активные фоновые операции кэширования и ожидает их завершения."""
-        for worker in list(self._cache_save_workers):
-            worker.cancel()
-            worker.wait(timeout_ms)
-        self._cache_save_workers.clear()
+        workers = list(self._cache_save_workers)
+        for worker in workers:
+            try:
+                worker.cancel()
+            except Exception:
+                logger.error("Ошибка отмены воркера кэша", exc_info=True)
+        for worker in workers:
+            try:
+                worker.wait(timeout_ms)
+            except Exception:
+                logger.error("Ошибка ожидания воркера кэша", exc_info=True)
+        self._cache_save_workers.difference_update(
+            worker for worker in workers if not is_thread_started(worker)
+        )
 
     def is_cache_enabled(self) -> bool:
         """Проверяет, включена ли опция использования локального кэша."""
@@ -138,6 +174,8 @@ class ChapterCacheController:
 
     def save_leaves_to_cache(self, leaves: Sequence[QTreeWidgetItem]) -> None:
         """Сохраняет переданные листовые главы в кэш через DownloadService в фоновом потоке."""
+        if self._shutdown:
+            return
         if not leaves or not self.tree.novel_info or not self.tree.api:
             return
 
@@ -148,9 +186,14 @@ class ChapterCacheController:
                 "Опция «Использовать локальный кэш» отключена. Включить её для сохранения в кэш?",
                 default_no=True,
             )
+            if self._shutdown:
+                return
             if not confirmed:
                 return
             self.enable_cache_setting()
+
+        if self._shutdown:
+            return
 
         save_chapters_payload: List[Dict[str, Any]] = []
         for leaf in leaves:
@@ -200,10 +243,14 @@ class ChapterCacheController:
             statusbar.showMessage(f"Сохранение глав в кэш: 0/{total_to_save}...")
 
         def _on_progress(current: int, total: int) -> None:
+            if self._shutdown:
+                return
             if statusbar is not None:
                 statusbar.showMessage(f"Сохранение глав в кэш: {current}/{total}...")
 
         def _on_result_ready(result: Any) -> None:
+            if self._shutdown:
+                return
             self.tree.refresh_cached_chapters()
             if statusbar is not None:
                 if getattr(result, "cancelled", False):
@@ -212,6 +259,8 @@ class ChapterCacheController:
                     statusbar.showMessage("✅ Главы успешно сохранены в кэш", 4000)
 
         def _on_error(err_msg: str) -> None:
+            if self._shutdown:
+                return
             self.tree.refresh_cached_chapters()
             if statusbar is not None:
                 statusbar.showMessage(f"⚠️ Ошибка сохранения в кэш: {err_msg}", 5000)
@@ -232,6 +281,8 @@ class ChapterCacheController:
         self, leaves: Sequence[QTreeWidgetItem], action_title: str
     ) -> None:
         """Удаляет указанные главы из кэша после подтверждения пользователем."""
+        if self._shutdown:
+            return
         if not leaves or not self.tree.novel_info:
             return
 
@@ -249,6 +300,8 @@ class ChapterCacheController:
             message = f"Удалить из кэша {chapters_word}?"
 
         if not ask_confirmation(self.tree.window(), action_title, message, default_no=True):
+            return
+        if self._shutdown:
             return
 
         keys_to_delete: List[Tuple[str, str, str]] = []

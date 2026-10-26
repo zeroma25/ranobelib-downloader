@@ -82,6 +82,7 @@ class ChaptersWidget(QWidget):
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(25)
         self._filter_timer.timeout.connect(self._update_chapters_tree)
+        self._shutdown_requested = False
 
         self._setup_ui()
         try:
@@ -380,6 +381,8 @@ class ChaptersWidget(QWidget):
 
     def refresh_cached_chapters(self):
         """Публичный метод для обновления статуса кэширования глав."""
+        if self.is_shutting_down():
+            return
         if self.novel_info:
             novel_id = str(self.novel_info.get("id", ""))
             try:
@@ -393,6 +396,34 @@ class ChaptersWidget(QWidget):
         if hasattr(self, "chapters_tree") and hasattr(self.chapters_tree, "cancel_cache_workers"):
             self.chapters_tree.cancel_cache_workers(timeout_ms)
 
+    def request_shutdown(self) -> None:
+        """Запрещает новые операции и останавливает отложенные обновления."""
+        self._shutdown_requested = True
+        if hasattr(self, "_filter_timer"):
+            self._filter_timer.stop()
+        tree = getattr(self, "chapters_tree", None)
+        if tree is not None and hasattr(tree, "request_shutdown"):
+            tree.request_shutdown()
+
+    def is_shutting_down(self) -> bool:
+        """Признак выполненного решения о закрытии."""
+        if getattr(self, "_shutdown_requested", False):
+            return True
+        tree = getattr(self, "chapters_tree", None)
+        return bool(tree is not None and tree.is_shutting_down())
+
+    def request_cancel_cache_workers(self) -> None:
+        """Кооперативная отмена воркеров кэша без ожидания."""
+        tree = getattr(self, "chapters_tree", None)
+        if tree is not None and hasattr(tree, "request_cancel_cache_workers"):
+            tree.request_cancel_cache_workers()
+
+    def pending_cache_workers(self):
+        """Начатые воркеры кэша до их GUI-cleanup."""
+        tree = getattr(self, "chapters_tree", None)
+        if tree is not None and hasattr(tree, "pending_cache_workers"):
+            return tree.pending_cache_workers()
+        return []
 
     def flush_filter_updates(self):
         """Принудительно выполняет отложенное обновление дерева глав."""

@@ -30,6 +30,7 @@ from ..parser import RanobeLibParser
 from ..settings import settings
 from .scrollbar import apply_custom_scrollbars_floating
 from .theme import DARK_TOKENS, get_current_tokens, get_theme_manager
+from .thread_state import is_thread_started
 
 if TYPE_CHECKING:
     from ..processing import ContentProcessor
@@ -252,6 +253,9 @@ class PreviewDialog(QDialog):
         self.content_loader = None
         self.original_content = ""
         self._temp_files_to_delete = []
+        self._is_closing = False
+        self._shutting_down = False
+        self._pending_result: int = QDialog.DialogCode.Rejected.value
 
         self.font_size = 12
         self.min_font_size = 8
@@ -280,6 +284,8 @@ class PreviewDialog(QDialog):
 
     def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
         """Реакция на смену темы оформления."""
+        if self._shutting_down or self._is_closing:
+            return
         if self._preview_state == "loading":
             self._render_loading_display()
         elif self._preview_state == "error" and self._last_error_message:
@@ -491,6 +497,8 @@ class PreviewDialog(QDialog):
 
     def _load_content(self):
         """Загружает содержимое главы в отдельном потоке"""
+        if self._shutting_down:
+            return
         if self.content_loader is not None and self.content_loader.isRunning():
             return
 
@@ -503,12 +511,60 @@ class PreviewDialog(QDialog):
         )
         self.content_loader.content_loaded.connect(self._on_content_loaded)
         self.content_loader.error_occurred.connect(self._on_content_error)
-        self.content_loader.chapter_cached.connect(self.chapter_cached.emit)
+        self.content_loader.chapter_cached.connect(self._on_chapter_cached)
         self.content_loader.title_loaded.connect(self._on_title_loaded)
+        self.content_loader.finished.connect(self._on_loader_finished)
         self.content_loader.start()
+
+    def request_shutdown(self) -> None:
+        """Прекращает загрузку содержимого без ожидания потока."""
+        self._shutting_down = True
+        loader = getattr(self, "content_loader", None)
+        if loader is not None:
+            try:
+                loader.request_stop()
+            except RuntimeError:
+                pass
+        try:
+            self.hide()
+        except RuntimeError:
+            pass
+
+    def finish_shutdown(self) -> None:
+        """Завершает диалог при закрытии приложения с результатом Rejected."""
+        self.done(QDialog.DialogCode.Rejected.value)
+
+    def pending_loader(self):
+        """Начатый загрузчик, ожидающий GUI-cleanup, либо None."""
+        loader = getattr(self, "content_loader", None)
+        return loader if is_thread_started(loader) else None
+
+    def _loader_pending(self) -> bool:
+        """Занят ли ещё загрузчик, включая ожидание GUI-cleanup."""
+        return is_thread_started(getattr(self, "content_loader", None))
+
+    def _on_loader_finished(self) -> None:
+        """GUI-cleanup загрузчика: освобождение ссылки и временных файлов."""
+        loader = self.sender()
+        if loader is None or loader is not getattr(self, "content_loader", None):
+            return
+        self.content_loader = None
+        if self._shutting_down or self._is_closing:
+            self.done(self._pending_result)
+
+    def _on_chapter_cached(self, novel_id: str, branch_id: str, volume: str, number: str) -> None:
+        """Пересылка сигнала кэширования с защитой от позднего вызова."""
+        if self._shutting_down or self._is_closing:
+            return
+        self.chapter_cached.emit(novel_id, branch_id, volume, number)
 
     def _on_content_loaded(self, content: str, temp_files: list):
         """Обработка успешной загрузки содержимого"""
+        if self._shutting_down or self._is_closing:
+            if temp_files:
+                self._temp_files_to_delete.extend(temp_files)
+            self._cleanup_temp_files()
+            return
         try:
             self._preview_state = "content"
             self.original_content = content
@@ -521,6 +577,8 @@ class PreviewDialog(QDialog):
 
     def _on_title_loaded(self, chapter_name: str) -> None:
         """Обработка получения названия главы из загрузчика."""
+        if self._shutting_down or self._is_closing:
+            return
         self._chapter_name = chapter_name
         self.chapter_info["name"] = chapter_name
         self._update_window_title(chapter_name)
@@ -606,6 +664,8 @@ class PreviewDialog(QDialog):
 
     def _on_content_error(self, error_message: str):
         """Обработка ошибки загрузки"""
+        if self._shutting_down or self._is_closing:
+            return
         self._preview_state = "error"
         self._last_error_message = error_message
         self._render_error_display(error_message)
@@ -646,6 +706,26 @@ class PreviewDialog(QDialog):
         self.font_size_label.setText(f"{self.font_size}px")
         self._update_content_display()
 
+    def done(self, result: int) -> None:
+        """Единый протокол завершения: close, reject (Esc) и accept."""
+        if self._loader_pending():
+            self._begin_loader_close(result)
+            return
+        self._cleanup_temp_files()
+        super().done(result)
+
+    def _begin_loader_close(self, result: int = QDialog.DialogCode.Rejected.value) -> None:
+        """Запоминает результат, скрывает диалог и просит загрузчик остановиться."""
+        self._pending_result = int(result)
+        self._is_closing = True
+        loader = getattr(self, "content_loader", None)
+        if loader is not None:
+            try:
+                loader.request_stop()
+            except RuntimeError:
+                pass
+        self.hide()
+
     def closeEvent(self, event):
         """Обработка закрытия диалога"""
         try:
@@ -653,16 +733,8 @@ class PreviewDialog(QDialog):
         except Exception:
             pass
 
-        if getattr(self, '_is_closing', False):
-            self._cleanup_temp_files()
-            super().closeEvent(event)
-            return
-
-        if self.content_loader and self.content_loader.isRunning():
-            self._is_closing = True
-            self.content_loader.request_stop()
-            self.content_loader.finished.connect(self.close)
-            self.hide()
+        if self._loader_pending():
+            self._begin_loader_close(QDialog.DialogCode.Rejected.value)
             event.ignore()
             return
 

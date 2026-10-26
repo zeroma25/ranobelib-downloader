@@ -36,6 +36,7 @@ from ..auth_manager import AuthManager
 from ..chapters import ChaptersWidget
 from ..download import DownloadDialog
 from ..novel_info_drawer import NovelInfoDrawer
+from ..preview_dialog import PreviewDialog
 from ..resources import SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
 from ..utils import show_error_message, show_warning_message
@@ -43,6 +44,7 @@ from ..widgets import PANEL_BAR_HEIGHT, ElidedLabel, UrlLineEdit
 from .header_menu import HeaderMenu
 from .novel_loader import NovelLoaderController
 from .settings_persistence import SettingsPersistence
+from .shutdown import ShutdownController
 from .theme_controller import ThemeController
 
 logger = logging.getLogger(__name__)
@@ -112,6 +114,7 @@ class MainWindow(QMainWindow):
 
         self._setup_ui()
         self._setup_connections()
+        self._shutdown = ShutdownController(self)
 
         initial_show_branches = app_settings.get("show_branch_checkboxes", True)
         self.chapters_widget.chapters_tree.set_branch_checkboxes_visible(initial_show_branches)
@@ -153,6 +156,8 @@ class MainWindow(QMainWindow):
 
     def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
         """Реакция на изменение темы оформления."""
+        if _safe_get(self, "_close_requested", False):
+            return
         auth_button = _safe_get(self, "auth_button")
         auth_manager = _safe_get(self, "auth_manager")
         if auth_button and auth_manager and not auth_manager.is_authenticated():
@@ -477,6 +482,8 @@ class MainWindow(QMainWindow):
 
     def _show_auth_menu(self):
         """Показ меню авторизации."""
+        if _safe_get(self, "_close_requested", False):
+            return
         auth_button = _safe_get(self, "auth_button")
         auth_manager = _safe_get(self, "auth_manager")
         if auth_button and auth_manager:
@@ -484,6 +491,8 @@ class MainWindow(QMainWindow):
 
     def _on_auth_changed(self):
         """Обработчик изменения состояния авторизации"""
+        if _safe_get(self, "_close_requested", False):
+            return
         auth_button = _safe_get(self, "auth_button")
         auth_manager = _safe_get(self, "auth_manager")
         if auth_button and auth_manager:
@@ -531,6 +540,8 @@ class MainWindow(QMainWindow):
 
     def _start_download(self):
         """Начало процесса загрузки выбранных глав"""
+        if _safe_get(self, "_close_requested", False):
+            return
         novel_info = _safe_get(self, "novel_info")
         chapters_data = _safe_get(self, "chapters_data")
         if not novel_info or not chapters_data:
@@ -584,42 +595,31 @@ class MainWindow(QMainWindow):
             chapters_widget.refresh_cached_chapters()
 
     def closeEvent(self, event):
-        """Обработка закрытия приложения"""
-        if _safe_get(self, "novel_info_worker") is not None:
-            self._close_requested = True
-            self._cancel_novel_loading()
-            event.ignore()
-            return
+        """Обработка закрытия приложения без блокировки GUI-потока."""
+        self._get_shutdown_controller().handle_close_event(event)
 
-        auth_manager = _safe_get(self, "auth_manager")
-        if auth_manager and getattr(auth_manager, "auth_worker", None) is not None:
-            self._close_requested = True
-            event.ignore()
-            return
-
+    def _get_shutdown_controller(self) -> ShutdownController:
+        """Ленивое создание контроллера для частично инициализированных окон."""
         try:
-            get_theme_manager().theme_changed.disconnect(self._on_theme_changed)
-        except Exception:
-            pass
+            controller = getattr(self, "_shutdown", None)
+        except RuntimeError:
+            controller = None
+        if controller is None:
+            controller = ShutdownController(self)
+            try:
+                self._shutdown = controller
+            except RuntimeError:
+                pass
+        return controller
 
-        if auth_manager:
-            worker = getattr(auth_manager, "token_validate_worker", None)
-            if worker and worker.isRunning():
-                worker.wait(1000)
-
-        chapters_widget = _safe_get(self, "chapters_widget")
-        if chapters_widget:
-            if hasattr(chapters_widget, "cancel_cache_workers"):
-                chapters_widget.cancel_cache_workers()
-            if hasattr(chapters_widget, "settings_widget"):
-                chapters_widget.settings_widget.flush_pending_settings()
-        self._save_settings()
-        cache = _safe_get(self, "cache")
-        if cache:
-            cache.close()
-        super().closeEvent(event)
+    def preview_dialogs(self) -> List[PreviewDialog]:
+        """Все принадлежащие окну предпросмотры, включая скрытые."""
+        try:
+            return list(self.findChildren(PreviewDialog))
+        except RuntimeError:
+            return []
 
     def _retry_close_after_auth(self):
         """Повторное закрытие окна после завершения фонового потока авторизации."""
-        if getattr(self, "_close_requested", False):
+        if _safe_get(self, "_close_requested", False):
             self.close()

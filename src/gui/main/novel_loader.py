@@ -143,16 +143,20 @@ class NovelLoaderController:
         if worker is not None:
             if worker.is_cancelled():
                 return
-            url_input = _safe_get(self.window, "url_input")
-            if url_input:
-                url_input.set_state("cancelling")
-            statusbar = _safe_get(self.window, "statusbar")
-            if statusbar:
-                statusbar.showMessage("Отмена загрузки...")
+            shutting_down = bool(_safe_get(self.window, "_close_requested", False))
+            if not shutting_down:
+                url_input = _safe_get(self.window, "url_input")
+                if url_input:
+                    url_input.set_state("cancelling")
+                statusbar = _safe_get(self.window, "statusbar")
+                if statusbar:
+                    statusbar.showMessage("Отмена загрузки...")
             worker.cancel()
 
     def load_novel(self) -> None:
         """Запуск процесса загрузки информации о новелле по URL из поля ввода."""
+        if _safe_get(self.window, "_close_requested", False):
+            return
         if _safe_get(self.window, "novel_info_worker") is not None:
             statusbar = _safe_get(self.window, "statusbar")
             if statusbar:
@@ -228,6 +232,8 @@ class NovelLoaderController:
         current_worker = _safe_get(self.window, "novel_info_worker")
         if worker is not None and worker is not current_worker:
             return
+        if _safe_get(self.window, "_close_requested", False):
+            return
         statusbar = _safe_get(self.window, "statusbar")
         if statusbar:
             statusbar.showMessage("Загрузка отменена", 3000)
@@ -238,6 +244,9 @@ class NovelLoaderController:
         if worker is not None and worker is not current_worker:
             return
         self.window.novel_info_worker = None
+        if _safe_get(self.window, "_close_requested", False):
+            self.window.close()
+            return
         url_input = _safe_get(self.window, "url_input")
         if url_input:
             url_input.set_state("idle")
@@ -253,9 +262,6 @@ class NovelLoaderController:
             elif hasattr(chapters_widget, "settings_widget"):
                 chapters_widget.settings_widget.download_button.setEnabled(has_valid_novel)
 
-        if _safe_get(self.window, "_close_requested", False):
-            self.window.close()
-
     def on_novel_info_loaded(
         self,
         novel_info: Dict[str, Any],
@@ -264,6 +270,8 @@ class NovelLoaderController:
         worker: Optional[Any] = None,
     ) -> None:
         """Обработчик успешной загрузки информации о новелле."""
+        if _safe_get(self.window, "_close_requested", False):
+            return
         current_worker = _safe_get(self.window, "novel_info_worker")
         if worker is not None and (
             worker is not current_worker or worker.is_cancelled()
@@ -343,6 +351,8 @@ class NovelLoaderController:
         worker: Optional[Any] = None,
     ) -> None:
         """Обработчик ошибки при загрузке информации о новелле."""
+        if _safe_get(self.window, "_close_requested", False):
+            return
         current_worker = _safe_get(self.window, "novel_info_worker")
         if worker is not None and worker is not current_worker:
             return

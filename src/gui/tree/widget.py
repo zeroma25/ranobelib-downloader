@@ -114,6 +114,7 @@ class ChapterTree(QTreeWidget):
 
         self._cache_controller = ChapterCacheController(self)
         self._context_menu_builder = ChapterTreeContextMenuBuilder(self)
+        self._shutdown_requested = False
 
         self._setup_ui()
 
@@ -121,6 +122,26 @@ class ChapterTree(QTreeWidget):
     def _cache_save_workers(self) -> Set[CacheSaveWorker]:
         """Возвращает множество активных фоновых воркеров сохранения кэша."""
         return self._cache_controller._cache_save_workers
+
+    def request_shutdown(self) -> None:
+        """Запрещает новые операции дерева и останавливает его таймеры."""
+        self._shutdown_requested = True
+        timer = getattr(self, "_stats_update_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._cache_controller.request_shutdown()
+
+    def is_shutting_down(self) -> bool:
+        """Признак выполненного решения о закрытии."""
+        return self._shutdown_requested or self._cache_controller.is_shutting_down()
+
+    def request_cancel_cache_workers(self) -> None:
+        """Кооперативная отмена воркеров кэша без ожидания."""
+        self._cache_controller.request_cancel_cache_workers()
+
+    def pending_cache_workers(self) -> List[CacheSaveWorker]:
+        """Начатые воркеры кэша до их GUI-cleanup."""
+        return self._cache_controller.pending_cache_workers()
 
     def set_chapters_data(self, chapters_data: Optional[List[Dict[str, Any]]]):
         """Сохраняет полный список данных о главах новеллы."""
@@ -360,6 +381,8 @@ class ChapterTree(QTreeWidget):
 
     def refresh_cached_chapters(self):
         """Перечитывает кэшированные главы из базы и обновляет иконки в дереве."""
+        if self.is_shutting_down():
+            return
         if self.novel_info:
             novel_id = str(self.novel_info.get("id", ""))
             try:
