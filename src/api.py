@@ -613,27 +613,22 @@ class RanobeLibAPI:
             if not isinstance(chapter, dict):
                 filtered_chapters.append(chapter)
                 continue
-            branches = chapter.get("branches", [])
-            is_on_moderation = any(
-                isinstance(branch, dict)
-                and branch.get("moderation", {}).get("id") == 0
-                for branch in branches
-            )
 
-            if is_on_moderation:
-                continue
-                
             valid_branches = []
-            for branch in branches:
+            for branch in chapter.get("branches", []) or []:
                 if isinstance(branch, dict):
+                    moderation = branch.get("moderation") or {}
+                    if moderation.get("id") == 0:
+                        continue
+
                     restricted = branch.get("restricted_view")
                     if restricted and restricted.get("is_open") is False:
                         continue
+
                 valid_branches.append(branch)
 
             if valid_branches:
-                chapter["branches"] = valid_branches
-                filtered_chapters.append(chapter)
+                filtered_chapters.append({**chapter, "branches": valid_branches})
 
         if event.is_set():
             raise OperationCancelledError("Операция отменена")
