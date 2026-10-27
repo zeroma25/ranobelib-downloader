@@ -8,10 +8,11 @@ import re
 import threading
 from copy import copy
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
+from urllib.parse import unquote, urljoin, urlsplit
 import uuid
 
 from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QTextCursor
+from PyQt6.QtGui import QColor, QDesktopServices, QTextCursor
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -35,6 +36,63 @@ from .thread_state import is_thread_started
 
 if TYPE_CHECKING:
     from ..processing import ContentProcessor
+
+
+_DEFAULT_SITE_BASE = "https://ranobelib.me/"
+_IMAGE_PLACEHOLDER_HTML = (
+    '<div class="image-container"><div class="image-placeholder">[Изображение не загружено]</div></div>'
+)
+
+
+def _decode_repeatedly(value: str, max_rounds: int = 3) -> str:
+    """Возвращает полностью раскодированное представление строки для классификации."""
+    decoded = value
+    for _ in range(max_rounds):
+        candidate = unquote(decoded)
+        if candidate == decoded:
+            break
+        decoded = candidate
+    return decoded
+
+
+def _allowed_http_url(raw: Any, base_url: str = _DEFAULT_SITE_BASE) -> Optional[str]:
+    """Приводит ссылку к абсолютному HTTP(S)-адресу; прочие схемы и файловые пути отклоняются."""
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    base = base_url.strip() if isinstance(base_url, str) and base_url.strip() else _DEFAULT_SITE_BASE
+    if not base.lower().startswith(("http://", "https://")):
+        base = _DEFAULT_SITE_BASE
+    if not base.endswith("/"):
+        base += "/"
+
+    decoded = _decode_repeatedly(value)
+    if "\\" in decoded or any(ord(ch) < 32 for ch in decoded):
+        return None
+
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+
+    if parsed.scheme:
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return None
+        return value
+
+    if " " in value:
+        return None
+
+    try:
+        absolute = urljoin(base, value)
+        resolved = urlsplit(absolute)
+    except ValueError:
+        return None
+    if resolved.scheme.lower() not in ("http", "https") or not resolved.netloc:
+        return None
+    return absolute
 
 
 class _PreviewAPI:
@@ -132,7 +190,7 @@ class ContentLoader(QThread):
         try:
             if self._stop.is_set():
                 raise OperationCancelledError("Операция отменена")
-            from ..processing import ContentProcessor
+            from ..processing import ContentProcessor, _is_meaningful_html, without_images
 
             novel_id = str(self.novel_info.get("id"))
             options = settings.snapshot()
@@ -186,10 +244,17 @@ class ContentLoader(QThread):
             if not html_content:
                 raise ValueError("Содержимое главы пустое")
 
+            if options.download_images:
+                html_content = self._process_images_in_content(html_content)
+            else:
+                html_content = without_images(html_content)
+
+            if not _is_meaningful_html(html_content):
+                raise ValueError("Содержимое главы пустое")
+
             if options.cache_chapters and not processed_chapter.get("is_cached", False):
                 self.chapter_cached.emit(novel_id, branch_id_str, volume, number)
 
-            html_content = self._process_images_in_content(html_content)
             if self._stop.is_set():
                 raise OperationCancelledError("Операция отменена")
             self._result_emitted = True
@@ -218,31 +283,33 @@ class ContentLoader(QThread):
             if self._stop.is_set():
                 raise OperationCancelledError("Операция отменена")
 
-            img_url = match.group(1)
+            raw_url = match.group(1)
+            img_url = html_lib.unescape(raw_url).strip()
             try:
                 if img_url.startswith('data:'):
-                    return f'<div class="image-container"><img src="{img_url}" alt="Изображение"></div>'
+                    return (
+                        f'<div class="image-container"><img src="{raw_url.strip()}" '
+                        f'alt="Изображение"></div>'
+                    )
 
                 novel_id = str(self.novel_info.get("id"))
 
-                local_path = None
-                if os.path.exists(img_url):
-                    local_path = img_url
-                elif img_url.startswith("images/"):
+                if img_url.startswith("images/"):
                     local_path = self.cache.resolve_cached_image_path(novel_id, img_url)
-
-                if local_path:
+                    if not local_path:
+                        return _IMAGE_PLACEHOLDER_HTML
                     res_url = QUrl.fromLocalFile(os.path.abspath(local_path)).toString()
                     return f'<div class="image-container"><img src="{res_url}" alt="Изображение"></div>'
 
-                if img_url.startswith('/'):
-                    img_url = f"https://ranobelib.me{img_url}"
-                elif not img_url.startswith(('http://', 'https://')):
-                    img_url = f"https://ranobelib.me/{img_url}"
+                remote_url = _allowed_http_url(
+                    img_url, getattr(self.api, "site_url", None) or _DEFAULT_SITE_BASE
+                )
+                if remote_url is None:
+                    return _IMAGE_PLACEHOLDER_HTML
 
                 if self._stop.is_set():
                     raise OperationCancelledError("Операция отменена")
-                response = self.api.session.get(img_url, timeout=10)
+                response = self.api.session.get(remote_url, timeout=10)
                 if self._stop.is_set():
                     raise OperationCancelledError("Операция отменена")
                 response.raise_for_status()
@@ -258,7 +325,7 @@ class ContentLoader(QThread):
                 elif "image/svg" in content_type:
                     ext = ".svg"
                 else:
-                    lower_url = img_url.lower()
+                    lower_url = remote_url.lower()
                     if lower_url.endswith(".png") or ".png?" in lower_url:
                         ext = ".png"
                     elif lower_url.endswith(".gif") or ".gif?" in lower_url:
@@ -284,7 +351,7 @@ class ContentLoader(QThread):
                 raise
             except Exception as e:
                 print(f"Ошибка загрузки изображения {img_url}: {e}")
-                return '<div class="image-container"><div class="image-placeholder">[Изображение не загружено]</div></div>'
+                return _IMAGE_PLACEHOLDER_HTML
 
         pattern = r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>'
         processed_content = re.sub(pattern, replace_image, content)
@@ -414,6 +481,8 @@ class PreviewDialog(QDialog):
         self.content_area = QTextBrowser()
         self.content_area.setReadOnly(True)
         self.content_area.setOpenExternalLinks(False)
+        self.content_area.setOpenLinks(False)
+        self.content_area.anchorClicked.connect(self._on_anchor_clicked)
         self.content_area.document().setDocumentMargin(15)
         self.content_area.setFrameShape(QFrame.Shape.NoFrame)
         self.content_area.setObjectName("previewContentArea")
@@ -424,6 +493,23 @@ class PreviewDialog(QDialog):
 
         self._update_window_title(self.chapter_info.get("name"))
         self._apply_font_size()
+
+    def _on_anchor_clicked(self, url: QUrl) -> None:
+        """Открывает во внешнем браузере только разрешённые HTTP(S)-ссылки."""
+        try:
+            raw = url.toString()
+        except Exception:
+            return
+        if not raw:
+            return
+        if raw.startswith("#"):
+            self.content_area.scrollToAnchor(raw[1:])
+            return
+
+        target = _allowed_http_url(raw, getattr(self.api, "site_url", None) or _DEFAULT_SITE_BASE)
+        if target is None:
+            return
+        QDesktopServices.openUrl(QUrl(target))
 
     def _setup_content_styles(self):
         """Настройка стилей для содержимого"""

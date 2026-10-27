@@ -73,6 +73,16 @@ def _is_meaningful_html(html: Optional[str]) -> bool:
     return bool(container.get_text(strip=True))
 
 
+def without_images(content: str) -> str:
+    """Удаляет теги <img> из HTML, сохраняя текст и подписи (например, <figcaption>)."""
+    if not isinstance(content, str) or "<img" not in content.lower():
+        return content
+    soup = BeautifulSoup(content, "lxml")
+    for image in soup.find_all("img"):
+        image.decompose()
+    return (soup.body or soup).decode_contents()
+
+
 def _is_malformed_cached_dict(cached_html: str) -> bool:
     """Проверяет, не является ли кэш старым строковым артефактом Python-словаря TipTap."""
     stripped = cached_html.strip()
@@ -404,6 +414,12 @@ class HtmlProcessor:
         executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
     ) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
+        if not self.options.download_images:
+            for img in soup.find_all("img"):
+                if isinstance(img, Tag):
+                    img.decompose()
+            return
+
         if not image_folder:
             for img in soup.find_all("img"):
                 if isinstance(img, Tag):
@@ -414,10 +430,6 @@ class HtmlProcessor:
         valid_images: List[Tuple[Tag, str]] = []
         for img in soup.find_all("img"):
             if not isinstance(img, Tag):
-                continue
-
-            if not self.options.download_images:
-                img.decompose()
                 continue
 
             img_src = img.get("src")
