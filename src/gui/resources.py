@@ -393,7 +393,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
         themed = themed.replace('stroke="#fff"', f'stroke="{tokens.text_primary}"')
     elif svg_str == SVG_BTN_OPEN_FOLDER:
-        themed = themed.replace('fill="#fcc419"', f'fill="{tokens.folder_icon}"')
+        themed = themed.replace('fill="#fcc419"', f'fill="{tokens.warning}"')
     elif svg_str in (SVG_STEP_PREPARE, SVG_STEP_IMAGES, SVG_STEP_FORMAT, SVG_BTN_OPEN_FILE):
         themed = themed.replace('fill="#2a82da"', f'fill="{tokens.accent}"')
     elif svg_str == SVG_STEP_DOWNLOAD:
@@ -405,7 +405,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
     elif svg_str in (SVG_STEP_FAILED, SVG_STEP_CANCELLED):
         themed = themed.replace('fill="#ef5350"', f'fill="{tokens.error}"')
     elif svg_str == SVG_CLEAR_CACHE:
-        themed = themed.replace('stroke="#e07a72"', f'stroke="{tokens.clear_cache_icon}"')
+        themed = themed.replace('stroke="#e07a72"', f'stroke="{tokens.error}"')
 
     return themed
 

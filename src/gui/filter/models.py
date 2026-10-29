@@ -63,7 +63,7 @@ def get_focus_outline_color() -> str:
 
 def get_row_hover_bg_color() -> str:
     """Цвет подложки строки при наведении курсора."""
-    return get_current_tokens().row_hover_bg
+    return get_current_tokens().menu_item_hover
 
 
 @dataclass

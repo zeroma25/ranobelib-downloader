@@ -60,7 +60,7 @@ QDialog {
 
 /* Базовые кнопки */
 QPushButton {
-    background-color: {{SURFACE_CONTROL}};
+    background-color: none;
     border: 1px solid {{BORDER_CONTROL}};
     border-radius: 4px;
     padding: 5px 10px;
@@ -70,10 +70,6 @@ QPushButton {
 QPushButton:hover {
     background-color: {{SURFACE_HOVER}};
     border-color: {{BORDER_HOVER}};
-}
-
-QPushButton:pressed {
-    background-color: {{SURFACE_PRESSED}};
 }
 
 QPushButton:disabled {
@@ -142,8 +138,8 @@ QComboBox::drop-down {
 QComboBox QAbstractItemView {
     background-color: {{SURFACE_FLOAT}};
     border: 1px solid {{MENU_BORDER}};
-    selection-background-color: {{SELECTION}};
-    selection-color: {{SELECTION_TEXT}};
+    selection-background-color: {{MENU_ITEM_HOVER}};
+    selection-color: {{TEXT_PRIMARY}};
     color: {{TEXT_PRIMARY}};
     padding: 3px;
     outline: none;
@@ -158,8 +154,8 @@ QComboBox QAbstractItemView::item {
 
 QComboBox QAbstractItemView::item:hover,
 QComboBox QAbstractItemView::item:selected {
-    background-color: {{SELECTION}};
-    color: {{SELECTION_TEXT}};
+    background-color: {{MENU_ITEM_HOVER}};
+    color: {{TEXT_PRIMARY}};
 }
 
 QComboBox QAbstractItemView QScrollBar:vertical {
@@ -325,8 +321,8 @@ QMenu::item {
 }
 
 QMenu::item:selected {
-    background-color: {{SELECTION}};
-    color: {{SELECTION_TEXT}};
+    background-color: {{MENU_ITEM_HOVER}};
+    color: {{TEXT_PRIMARY}};
     border-radius: 2px;
 }
 
@@ -689,8 +685,7 @@ QFrame#drawerMetaCard {
     margin: 0px;
 }
 
-.drawerMetaItemKey,
-.drawerSectionTitle {
+.drawerMetaItemKey {
     font-size: 11px;
     font-weight: normal;
     color: {{TEXT_SECONDARY}};
@@ -952,8 +947,7 @@ QToolButton#teamMenuItem QLabel {
 
 /* Быстрые кнопки Все / Снять в меню */
 QPushButton#menuQuickBtn {
-    background-color: {{SURFACE_CONTROL}};
-    border: 1px solid {{BORDER_CARD}};
+    background-color: {{MENU_ITEM_HOVER}};
     border-radius: 3px;
     padding: 1px 7px;
     font-size: 10px;
@@ -1125,8 +1119,7 @@ QComboBox#rangeComboBox QAbstractItemView::item {
 }
 
 QPushButton#rangeResetBtn {
-    background-color: {{SURFACE_CONTROL}};
-    border: 1px solid {{BORDER_CARD}};
+    background-color: {{MENU_ITEM_HOVER}};
     border-radius: 3px;
     padding: 1px 7px;
     font-size: 10px;
@@ -1174,8 +1167,7 @@ QLabel#emptyStateFilterLabel {
 }
 
 QPushButton#emptyStateResetBtn {
-    background-color: {{SURFACE_INSET}};
-    border: 1px solid {{BORDER_CARD}};
+    background-color: {{MENU_ITEM_HOVER}};
     border-radius: 3px;
     padding: 1px 8px;
     font-size: 11px;
@@ -1326,7 +1318,7 @@ QPushButton#formatChip:focus {
 
 QPushButton#formatChip:checked {
     background-color: {{CHIP_ACTIVE_BG}};
-    border: 1px solid {{CHIP_ACTIVE_BORDER}};
+    border: 2px solid {{CHIP_ACTIVE_BORDER}};
     color: {{ACCENT}};
     font-weight: bold;
 }

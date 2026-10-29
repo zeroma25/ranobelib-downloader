@@ -92,6 +92,7 @@ class ThemeTokens:
     tooltip_text: str     # Текст тултипов
     tooltip_border: str   # Рамка тултипов
     menu_border: str      # Рамка меню
+    menu_item_hover: str  # Фон пункта меню при наведении
 
     # Компоненты чипов и фильтров
     chip_bg: str
@@ -107,15 +108,10 @@ class ThemeTokens:
     drawer_chip_bg: str          # Фон чипов жанров и тегов
     drawer_chip_border: str      # Рамка чипов жанров и тегов
     drawer_age_chip_bg: str      # Фон чипа возрастного ограничения
-    row_hover_bg: str
 
     # Бейдж кэша маркеров глав
     badge_outer: str
     badge_inner: str
-
-    # Иконки
-    folder_icon: str
-    clear_cache_icon: str
 
     # Верхняя панель заголовка (шапка)
     header_bg: str        # Фон панели инструментов
@@ -143,9 +139,9 @@ DARK_TOKENS = ThemeTokens(
     surface_content="#1c1c1c",
     surface_control="#252528",
     surface_inset="#121214",
-    surface_float="#222225",
+    surface_float="#303032",
     surface_alt="#202022",
-    surface_hover="#333438",
+    surface_hover="#414145",
     surface_pressed="#28292d",
     surface_disabled="#282828",
     # Текст
@@ -194,6 +190,7 @@ DARK_TOKENS = ThemeTokens(
     tooltip_text="#e0e0e0",
     tooltip_border="#424348",
     menu_border="#38393e",
+    menu_item_hover="#37373a",
     # Чипы и фильтры
     chip_bg="#252528",
     chip_border="#424348",
@@ -208,13 +205,9 @@ DARK_TOKENS = ThemeTokens(
     drawer_chip_bg="#242425",
     drawer_chip_border="#414143",
     drawer_age_chip_bg="#2b2323",
-    row_hover_bg="#28292d",
     # Бейдж кэша
     badge_outer="#121214",
     badge_inner="#ffffff",
-    # Иконки
-    folder_icon="#fcc419",
-    clear_cache_icon="#de7072",
     # Шапка
     header_bg="#252527",
     header_btn_hover="#444445",
@@ -232,9 +225,9 @@ LIGHT_TOKENS = ThemeTokens(
     surface_content="#ffffff",
     surface_control="#f4f5f7",
     surface_inset="#ffffff",
-    surface_float="#f7f8fb",
+    surface_float="#ffffff",
     surface_alt="#f7f8fa",
-    surface_hover="#e4e7eb",
+    surface_hover="#eeeef0",
     surface_pressed="#d8dce2",
     surface_disabled="#efefef",
     # Текст
@@ -283,6 +276,7 @@ LIGHT_TOKENS = ThemeTokens(
     tooltip_text="#1c1e21",
     tooltip_border="#cbd0d8",
     menu_border="#d2d6dd",
+    menu_item_hover="#f8f8f8",
     # Чипы и фильтры
     chip_bg="#f4f5f7",
     chip_border="#d6dae0",
@@ -297,13 +291,9 @@ LIGHT_TOKENS = ThemeTokens(
     drawer_chip_bg="#f9f9f9",
     drawer_chip_border="#e5e5e5",
     drawer_age_chip_bg="#fef0ef",
-    row_hover_bg="#f0f2f5",
     # Бейдж кэша
     badge_outer="#ffffff",
     badge_inner="#1c1e21",
-    # Иконки
-    folder_icon="#d9a218",
-    clear_cache_icon="#f44336",
     # Шапка
     header_bg="#e0f2ff",
     header_btn_hover="#bae0fd",
