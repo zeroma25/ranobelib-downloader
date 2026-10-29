@@ -172,15 +172,15 @@ SVG_AUTH_USER = (
     '</svg>'
 )
 
-SVG_TRANSLATE = (
+SVG_BRANCHES = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="#888888" d="m11.9 22l4.55-12h2.1l4.55 12H21l-1.075-3.05h-4.85L14 22zM4 19l-1.4-1.4l5.05-5.05q-.875-.875-1.588-2T4.75 8h2.1q.5.975 1 1.7t1.2 1.45q.825-.825 1.713-2.313T12.1 6H1V4h7V2h2v2h7v2h-2.9q-.525 1.8-1.575 3.7t-2.075 2.9l2.4 2.45l-.75 2.05l-3.05-3.125zm11.7-1.8h3.6l-1.8-5.1z"/>'
+    '<path fill="#888888" d="M15 .2V9h8.8V.2zM22 2v5.2h-5.2V2zm-7.2 17.2a4.6 4.6 0 1 0 9.201-.001 4.6 4.6 0 0 0-9.201.001m7.4 0c0 1.55-1.25 2.8-2.8 2.8s-2.8-1.25-2.8-2.8 1.25-2.8 2.8-2.8 2.8 1.25 2.8 2.8m-7.5-.9v1.8h-2.92v-.003H9.974v-7.791H0v-1.8h9.974V3.7H14.7v1.8h-2.92v12.8z"/>'
     '</svg>'
 )
 
 SVG_RESET_ORDER = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="#fff" d="M7.207 2.543a1 1 0 0 1 0 1.414L5.414 5.75h7.836a8 8 0 1 1-8 8a1 1 0 1 1 2 0a6 6 0 1 0 6-6H5.414l1.793 1.793a1 1 0 0 1-1.414 1.414l-3.5-3.5a1 1 0 0 1 0-1.414l3.5-3.5a1 1 0 0 1 1.414 0"/>'
+    '<path fill="#fff" d="M14.8 4.6a4.6 4.6 0 1 0 9.201-.001A4.6 4.6 0 0 0 14.8 4.6m7.4 0c0 1.55-1.25 2.8-2.8 2.8s-2.8-1.25-2.8-2.8 1.25-2.8 2.8-2.8 2.8 1.25 2.8 2.8M15 14.8v8.8h8.8v-8.8zm7 1.8v5.2h-5.2v-5.2zM0 7.5a1 1 0 0 1 2 0v1.257a6.66 6.66 0 1 1 .894 9.662.997.997 0 1 1 1.232-1.576A4.667 4.667 0 1 0 2.782 11.2h2.882a1 1 0 0 1 0 2H0z"/>'
     '</svg>'
 )
 
@@ -293,7 +293,7 @@ THEME_DEPENDENT_SVGS = {
     SVG_SELECT_DEFAULT,
     SVG_DESELECT_ALL,
     SVG_AUTH_USER,
-    SVG_TRANSLATE,
+    SVG_BRANCHES,
     SVG_RESET_ORDER,
     SVG_CACHE_SAVED,
     SVG_SEARCH,
@@ -381,7 +381,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_CHEVRON_DOWN,
         SVG_CHEVRON_LEFT,
         SVG_CHEVRON_RIGHT,
-        SVG_TRANSLATE,
+        SVG_BRANCHES,
     ):
         themed = themed.replace('stroke="#888888"', f'stroke="{tokens.text_secondary}"')
         themed = themed.replace('fill="#888888"', f'fill="{tokens.text_secondary}"')

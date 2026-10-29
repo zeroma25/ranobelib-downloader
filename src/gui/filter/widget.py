@@ -15,8 +15,8 @@ from PyQt6.QtWidgets import (
 from ...branches import branch_sort_key
 from ..branch_visual import BRANCH_SHAPES
 from ..resources import (
+    SVG_BRANCHES,
     SVG_RESET_ORDER,
-    SVG_TRANSLATE,
     get_svg_icon,
 )
 from ..theme import get_theme_manager
@@ -102,7 +102,7 @@ class TranslationFilterWidget(QFrame):
 
         self.reset_btn = QToolButton(self)
         self.reset_btn.setObjectName("filterResetOrderBtn")
-        self.reset_btn.setIcon(get_svg_icon(SVG_TRANSLATE, disabled_opacity=0.75))
+        self.reset_btn.setIcon(get_svg_icon(SVG_BRANCHES, disabled_opacity=0.75))
         self.reset_btn.setIconSize(QSize(FILTER_BUTTON_ICON_SIZE, FILTER_BUTTON_ICON_SIZE))
         self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
         self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
@@ -269,7 +269,7 @@ class TranslationFilterWidget(QFrame):
         if hasattr(self, "reset_btn"):
             self.reset_btn.setVisible(False)
             self.reset_btn.setEnabled(False)
-            self.reset_btn.setIcon(get_svg_icon(SVG_TRANSLATE, disabled_opacity=0.75))
+            self.reset_btn.setIcon(get_svg_icon(SVG_BRANCHES, disabled_opacity=0.75))
             self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
             self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
             self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
@@ -449,7 +449,7 @@ class TranslationFilterWidget(QFrame):
                 self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.reset_btn.setEnabled(True)
             else:
-                self.reset_btn.setIcon(get_svg_icon(SVG_TRANSLATE, disabled_opacity=0.75))
+                self.reset_btn.setIcon(get_svg_icon(SVG_BRANCHES, disabled_opacity=0.75))
                 self.reset_btn.setToolTip(TOOLTIP_CHIPS_HELP)
                 self.reset_btn.setAccessibleName("Подсказка по управлению чипами")
                 self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)

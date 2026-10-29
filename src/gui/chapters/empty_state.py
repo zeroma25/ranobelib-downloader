@@ -18,9 +18,9 @@ from PyQt6.QtWidgets import (
 )
 
 from ..resources import (
+    SVG_BRANCHES,
     SVG_RANGE_FILTER,
     SVG_SEARCH,
-    SVG_TRANSLATE,
     get_svg_pixmap,
 )
 from ..theme import get_current_tokens
@@ -199,7 +199,7 @@ class EmptyStateOverlay(QFrame):
         if branches_active:
             active_count += 1
             self._add_filter_row(
-                SVG_TRANSLATE,
+                SVG_BRANCHES,
                 "Ветки: отключены некоторые переводы",
                 "Включить все",
                 self._reset_branches,
