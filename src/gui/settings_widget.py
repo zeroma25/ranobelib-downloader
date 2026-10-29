@@ -420,13 +420,15 @@ class SettingsWidget(QWidget):
         action_clear_all = menu.addAction("Очистить весь кэш")
         action_clear_all.triggered.connect(self._clear_cache)
 
-        if self.current_novel_id:
+        cached_novels = self.cache.get_all_cached_novels()
+        if self.current_novel_id and any(
+            novel["id"] == str(self.current_novel_id) for novel in cached_novels
+        ):
             action_clear_current = menu.addAction("Очистить кэш текущей новеллы")
             action_clear_current.triggered.connect(
                 lambda checked: self._clear_novel_cache(self.current_novel_id)
             )
 
-        cached_novels = self.cache.get_all_cached_novels()
         if cached_novels:
             menu.addSeparator()
             novels_submenu = menu.addMenu("Очистить кэш новеллы")
@@ -540,4 +542,4 @@ class SettingsWidget(QWidget):
         if checkbox is not None:
             chain.append(checkbox)
         chain.append(self.download_button)
-        return chain 
+        return chain
