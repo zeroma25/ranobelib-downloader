@@ -102,6 +102,7 @@ class Settings:
             "selected_formats": ["EPUB"],
             "theme_mode": DEFAULT_THEME_MODE,
             "show_branch_checkboxes": True,
+            "recent_novels": [],
         }
         self.load()
 

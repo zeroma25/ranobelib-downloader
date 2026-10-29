@@ -210,6 +210,9 @@ class NovelLoaderController:
             cover_cache,
         )
         self.window.novel_info_worker = worker
+        recent_novels_menu = _safe_get(self.window, "_recent_novels_menu")
+        if recent_novels_menu:
+            recent_novels_menu.set_loading(True)
 
         worker.info_loaded.connect(
             lambda info, chs, thumb, w=worker: self.window._on_novel_info_loaded(
@@ -250,6 +253,9 @@ class NovelLoaderController:
         url_input = _safe_get(self.window, "url_input")
         if url_input:
             url_input.set_state("idle")
+        recent_novels_menu = _safe_get(self.window, "_recent_novels_menu")
+        if recent_novels_menu:
+            recent_novels_menu.set_loading(False)
 
         novel_info = _safe_get(self.window, "novel_info")
         chapters_data = _safe_get(self.window, "chapters_data")
@@ -344,6 +350,17 @@ class NovelLoaderController:
         statusbar = _safe_get(self.window, "statusbar")
         if statusbar:
             statusbar.showMessage("Информация о новелле загружена", 5000)
+
+        recent_novels_menu = _safe_get(self.window, "_recent_novels_menu")
+        if novel_info and chapters_data and recent_novels_menu:
+            source_worker = worker if worker is not None else current_worker
+            saved = recent_novels_menu.record_novel(
+                novel_info, requested_slug=_safe_get(source_worker, "slug"),
+            )
+            if saved is False and statusbar:
+                statusbar.showMessage(
+                    "Новелла загружена, но историю не удалось сохранить между запусками.", 8000,
+                )
 
     def on_novel_info_error(
         self,

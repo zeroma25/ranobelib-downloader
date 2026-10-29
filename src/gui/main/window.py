@@ -5,6 +5,7 @@
 import logging
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from PyQt6.QtCore import QEvent, QSettings, QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QIcon
@@ -37,12 +38,13 @@ from ..chapters import ChaptersWidget
 from ..download import DownloadDialog
 from ..novel_info_drawer import NovelInfoDrawer
 from ..preview_dialog import PreviewDialog
-from ..resources import SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
+from ..resources import SVG_HISTORY, SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
-from ..utils import show_error_message, show_warning_message
+from ..utils import ask_confirmation, show_error_message, show_warning_message
 from ..widgets import PANEL_BAR_HEIGHT, ElidedLabel, UrlLineEdit
 from .header_menu import HeaderMenu
 from .novel_loader import NovelLoaderController
+from .recent_novels_menu import RecentNovelsMenu
 from .settings_persistence import SettingsPersistence
 from .shutdown import ShutdownController
 from .theme_controller import ThemeController
@@ -92,6 +94,8 @@ class MainWindow(QMainWindow):
         self._current_thumb_b64: Optional[str] = None
         self.menu_button: Optional[QPushButton] = None
         self._header_menu: Optional[HeaderMenu] = None
+        self.recent_novels_button: Optional[QPushButton] = None
+        self._recent_novels_menu: Optional[RecentNovelsMenu] = None
         self._cover_thumb_cache: "OrderedDict[str, str]" = OrderedDict()
         self._MAX_CACHED_THUMBS = 50
         self._initial_layout_done = False
@@ -170,6 +174,9 @@ class MainWindow(QMainWindow):
         menu_button = _safe_get(self, "menu_button")
         if menu_button:
             menu_button.setIcon(get_svg_icon(SVG_MENU))
+        recent_novels_button = _safe_get(self, "recent_novels_button")
+        if recent_novels_button:
+            recent_novels_button.setIcon(get_svg_icon(SVG_HISTORY))
         info_button = _safe_get(self, "info_button")
         if info_button:
             info_button.setIcon(get_svg_icon(SVG_NOVEL_INFO))
@@ -202,6 +209,9 @@ class MainWindow(QMainWindow):
         header_menu = _safe_get(self, "_header_menu")
         if header_menu:
             header_menu.close()
+        recent_novels_menu = _safe_get(self, "_recent_novels_menu")
+        if recent_novels_menu:
+            recent_novels_menu.close()
         novel_info_drawer = _safe_get(self, "novel_info_drawer")
         if novel_info_drawer and hasattr(novel_info_drawer, "deactivate_filter"):
             novel_info_drawer.deactivate_filter()
@@ -221,6 +231,9 @@ class MainWindow(QMainWindow):
             menu_button = _safe_get(self, "menu_button")
             if menu_button:
                 menu_button.setFixedSize(button_height, button_height)
+            recent_novels_button = _safe_get(self, "recent_novels_button")
+            if recent_novels_button:
+                recent_novels_button.setFixedSize(button_height, button_height)
             info_button = _safe_get(self, "info_button")
             if info_button:
                 info_button.setFixedSize(button_height, button_height)
@@ -270,6 +283,18 @@ class MainWindow(QMainWindow):
         self.url_input = UrlLineEdit()
         self.load_button = self.url_input.load_button
         address_layout.addWidget(self.url_input)
+
+        self.recent_novels_button = QPushButton()
+        self.recent_novels_button.setObjectName("recentNovelsButton")
+        self.recent_novels_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recent_novels_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.recent_novels_button.setIcon(get_svg_icon(SVG_HISTORY))
+        self.recent_novels_button.setIconSize(QSize(18, 18))
+        self.recent_novels_button.setFixedSize(32, 32)
+        self.recent_novels_button.setToolTip("История новелл")
+        self.recent_novels_button.setAccessibleName("История недавно открытых новелл")
+        address_layout.addWidget(self.recent_novels_button)
+        self._recent_novels_menu = RecentNovelsMenu(self.recent_novels_button, app_settings, self)
 
         self.auth_button = QPushButton("Вход")
         self.auth_button.setObjectName("authButton")
@@ -361,6 +386,11 @@ class MainWindow(QMainWindow):
             self.load_button.clicked.connect(self._on_load_button_clicked)
         if self.auth_button:
             self.auth_button.clicked.connect(self._show_auth_menu)
+        if self.recent_novels_button:
+            self.recent_novels_button.clicked.connect(self._show_recent_novels_menu)
+        if self._recent_novels_menu:
+            self._recent_novels_menu.novel_selected.connect(self._open_recent_novel)
+            self._recent_novels_menu.clear_requested.connect(self._clear_recent_novels)
         if self.menu_button:
             self.menu_button.clicked.connect(self._show_header_menu)
         if self._header_menu:
@@ -437,6 +467,11 @@ class MainWindow(QMainWindow):
 
     def _show_header_menu(self) -> None:
         """Показ меню темы и информации о приложении."""
+        if _safe_get(self, "_close_requested", False):
+            return
+        recent_novels_menu = _safe_get(self, "_recent_novels_menu")
+        if recent_novels_menu:
+            recent_novels_menu.close()
         header_menu = _safe_get(self, "_header_menu")
         chapters_widget = _safe_get(self, "chapters_widget")
         if header_menu:
@@ -445,6 +480,57 @@ class MainWindow(QMainWindow):
                     chapters_widget.chapters_tree.branch_checkboxes_visible
                 )
             header_menu.show_menu()
+
+    def _show_recent_novels_menu(self) -> None:
+        if _safe_get(self, "_close_requested", False):
+            return
+        menu = _safe_get(self, "_recent_novels_menu")
+        if menu:
+            header_menu = _safe_get(self, "_header_menu")
+            if header_menu:
+                header_menu.close()
+            url_input = _safe_get(self, "url_input")
+            menu.set_loading(
+                _safe_get(self, "novel_info_worker") is not None
+                or (url_input is not None and getattr(url_input, "state", "idle") != "idle")
+            )
+            menu.show_menu()
+
+    def _open_recent_novel(self, slug_url: str) -> None:
+        if _safe_get(self, "_close_requested", False):
+            return
+        url_input = _safe_get(self, "url_input")
+        if (
+            url_input is None
+            or _safe_get(self, "novel_info_worker") is not None
+            or getattr(url_input, "state", "idle") != "idle"
+        ):
+            return
+        api = _safe_get(self, "api")
+        if api is not None:
+            url_input.setText(f"{api.site_url.rstrip('/')}/ru/book/{quote(slug_url, safe='-_%')}")
+            self._load_novel()
+
+    def _clear_recent_novels(self) -> None:
+        if _safe_get(self, "_close_requested", False):
+            return
+        menu = _safe_get(self, "_recent_novels_menu")
+        if menu is None or not menu.entries:
+            return
+        confirmed = ask_confirmation(
+            self,
+            "Очистить историю",
+            "Удалить историю недавно открытых новелл?\nКэш и скачанные файлы останутся без изменений.",
+        )
+        if not confirmed or _safe_get(self, "_close_requested", False):
+            return
+        if not menu.clear_history():
+            show_warning_message(
+                self, "История не очищена",
+                "Не удалось сохранить изменения на диск. История не очищена.",
+            )
+        else:
+            self.statusbar.showMessage("История очищена", 3000)
 
     def _on_url_return_pressed(self):
         """Обработка нажатия Enter в поле ввода URL."""
