@@ -1679,21 +1679,6 @@ QDialog#downloadDialog QLabel#errorLabel {
     font-size: 11px;
 }
 
-QDialog#downloadDialog QPushButton#errorDetailsBtn {
-    background-color: transparent;
-    border: 1px solid {{ERROR}};
-    border-radius: 3px;
-    padding: 2px 6px;
-    font-size: 11px;
-    color: {{ERROR}};
-}
-
-QDialog#downloadDialog QPushButton#errorDetailsBtn:hover {
-    background-color: {{BTN_ERROR_BG}};
-    border-color: {{BTN_ERROR_BG}};
-    color: {{ON_ERROR}};
-}
-
 /* Прогресс-бар шага */
 QDialog#downloadDialog QProgressBar#stepProgressBar {
     background-color: {{SURFACE_INSET}};

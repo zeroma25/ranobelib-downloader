@@ -13,7 +13,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -104,7 +103,6 @@ class StepWidget(QFrame):
         PROGRESS_BAR_HEIGHT + DYNAMIC_VERTICAL_MARGINS + STEP_CONTENT_SPACING
     )
 
-    details_requested = pyqtSignal()
     open_file_requested = pyqtSignal(str)
     open_folder_requested = pyqtSignal(str)
 
@@ -218,17 +216,12 @@ class StepWidget(QFrame):
         self.error_widget.setObjectName("errorWidget")
         error_layout = QHBoxLayout(self.error_widget)
         error_layout.setContentsMargins(0, 0, 0, 0)
-        error_layout.setSpacing(6)
+        error_layout.setSpacing(0)
 
         self.error_label = QLabel()
         self.error_label.setObjectName("errorLabel")
         self.error_label.setWordWrap(True)
-        error_layout.addWidget(self.error_label, 1)
-
-        self.details_btn = QPushButton("Подробнее")
-        self.details_btn.setObjectName("errorDetailsBtn")
-        self.details_btn.clicked.connect(self.details_requested.emit)
-        error_layout.addWidget(self.details_btn)
+        error_layout.addWidget(self.error_label)
 
         self.error_widget.hide()
         self.dynamic_layout.addWidget(self.error_widget)

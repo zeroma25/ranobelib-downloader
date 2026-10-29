@@ -220,7 +220,6 @@ class DownloadDialog(QDialog):
         self._steps[key] = step
 
         widget = StepWidget(step, self.steps_container)
-        widget.details_requested.connect(self.expand_log)
         widget.open_file_requested.connect(self._open_file)
         widget.open_folder_requested.connect(self._open_file_folder)
         self._step_widgets[key] = widget
