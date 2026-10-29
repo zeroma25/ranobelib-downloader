@@ -721,6 +721,9 @@ class ChapterLoader:
         event_sink: Optional[EventSink] = None,
     ) -> List[Dict[str, Any]]:
         """Получение списка подготовленных глав."""
+        if self.api.cancellation_event.is_set() is True:
+            raise OperationCancelledError("Операция отменена")
+
         cache_key = (novel_info.get("id"), selected_branch_id)
         cached_list: Optional[List[Dict[str, Any]]] = None
         with self._cache_lock:
@@ -754,6 +757,9 @@ class ChapterLoader:
                 return _image_executor
 
             for i, ch_data in enumerate(filtered):
+                if self.api.cancellation_event.is_set() is True:
+                    raise OperationCancelledError("Операция отменена")
+
                 ch_start = time.time()
                 try:
                     prep = self.prepare_single_chapter(
@@ -783,6 +789,9 @@ class ChapterLoader:
                         "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
                         "is_cached": False,
                     }
+
+                if self.api.cancellation_event.is_set() is True:
+                    raise OperationCancelledError("Операция отменена")
 
                 ch_time = time.time() - ch_start
                 prepared.append(prep)
@@ -822,6 +831,9 @@ class ChapterLoader:
                         on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
                     except Exception:
                         pass
+
+        if self.api.cancellation_event.is_set() is True:
+            raise OperationCancelledError("Операция отменена")
 
         if failed:
             sink.emit(

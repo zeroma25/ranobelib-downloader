@@ -309,6 +309,9 @@ class DownloadService:
                 event_sink=sink,
             )
 
+            if self.api.cancellation_event.is_set() is True:
+                raise OperationCancelledError("Операция отменена")
+
             if request.cache_only:
                 sink.emit(StatusEvent(operation_id=operation_id, code="cache.completed", message="✅ Главы успешно сохранены в кэш"))
                 sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=100))

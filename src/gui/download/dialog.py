@@ -66,6 +66,7 @@ class DownloadDialog(QDialog):
         self.download_worker: Optional[DownloadWorker] = None
         self.created_files: List[str] = []
         self._close_requested = False
+        self._cancel_requested = False
         self._is_terminal = False
         self._start_time = time.monotonic()
         self._last_remaining: Optional[float] = None
@@ -408,14 +409,20 @@ class DownloadDialog(QDialog):
 
     def _on_status_event(self, code: str, message: str, context: Any) -> None:
         """Обработка структурированного события статуса через контроллер шагов."""
+        if self._cancel_requested or self._is_terminal:
+            return
         self.step_controller.handle_status_event(code, message, context)
 
     def _on_format_failed(self, format_name: str, error: str) -> None:
         """Обработка ошибки создания конкретного формата."""
+        if self._cancel_requested or self._is_terminal:
+            return
         self.step_controller.handle_format_failed(format_name, error)
 
     def _on_chapter_download(self, current: int, total: int) -> None:
         """Обновление прогресса скачивания глав."""
+        if self._cancel_requested or self._is_terminal:
+            return
         if "chapters" in self._step_widgets:
             was_hidden = self._step_widgets["chapters"].progress_bar.isHidden()
             self._step_widgets["chapters"].set_progress(
@@ -428,6 +435,8 @@ class DownloadDialog(QDialog):
 
     def _on_image_progress(self, current: int, total: int) -> None:
         """Обновление прогресса сжатия изображений."""
+        if self._cancel_requested or self._is_terminal:
+            return
         if "images" in self._step_widgets:
             was_hidden = self._step_widgets["images"].progress_bar.isHidden()
             self._step_widgets["images"].set_progress(current, total)
@@ -438,6 +447,8 @@ class DownloadDialog(QDialog):
 
     def _on_time_update(self, elapsed: float, remaining: float) -> None:
         """Обновление времени скачивания."""
+        if self._cancel_requested or self._is_terminal:
+            return
         self._last_remaining = remaining
         if "chapters" in self._step_widgets:
             self._step_widgets["chapters"].update_eta(remaining)
@@ -448,10 +459,14 @@ class DownloadDialog(QDialog):
 
     def _on_progress_update(self, message: str) -> None:
         """Запись обычного сообщения в журнал."""
+        if self._cancel_requested or self._is_terminal:
+            return
         self.log_text.appendPlainText(message)
 
     def _on_warning_event(self, message: str, auto_expand: bool) -> None:
         """Запись предупреждения и выборочный автопоказ журнала."""
+        if self._cancel_requested or self._is_terminal:
+            return
         self.log_text.appendPlainText(message)
         if auto_expand:
             self.expand_log()
@@ -465,7 +480,9 @@ class DownloadDialog(QDialog):
         elapsed = time.monotonic() - self._start_time
         self.elapsed_time_label.setText(format_duration(elapsed))
 
-        is_cancelled = self.download_worker.is_cancelled if self.download_worker else False
+        is_cancelled = self._cancel_requested or (
+            self.download_worker.is_cancelled if self.download_worker else False
+        )
         format_errors = self.download_worker.format_errors if self.download_worker else {}
         completed_formats = (
             self.download_worker.completed_formats if self.download_worker else ()
@@ -503,19 +520,19 @@ class DownloadDialog(QDialog):
 
     def _cancel_download(self) -> None:
         """Запрос на отмену загрузки."""
-        if self.download_worker and self.download_worker.isRunning():
+        if not self._cancel_requested and self.download_worker and self.download_worker.isRunning():
+            self._cancel_requested = True
             self.close_btn.setText("Отмена...")
             self.close_btn.setEnabled(False)
             self.download_worker.cancel()
+            self.log_text.appendPlainText("Отмена процесса...")
 
     def closeEvent(self, event) -> None:
         """Безопасная обработка закрытия диалога."""
         if not self._is_terminal and self.download_worker and self.download_worker.isRunning():
             self.log_text.appendPlainText("\n⏳ Ожидание завершения фонового потока...")
             self._close_requested = True
-            self.close_btn.setEnabled(False)
-            self.close_btn.setText("Отмена...")
-            self.download_worker.cancel()
+            self._cancel_download()
             event.ignore()
         elif self._is_terminal and self.download_worker and self.download_worker.isRunning():
             self._close_requested = True

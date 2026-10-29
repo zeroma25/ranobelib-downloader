@@ -65,7 +65,6 @@ class DownloadWorker(QThread):
     def cancel(self) -> None:
         """Сигнал потоку на остановку."""
         if not self.is_cancelled:
-            self.progress_update.emit("Отмена процесса...")
             self.is_cancelled = True
             self.api.cancel_pending_requests()
 
