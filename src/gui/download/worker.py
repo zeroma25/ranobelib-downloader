@@ -2,6 +2,7 @@
 Фоновый рабочий поток для скачивания глав и сборки книг.
 """
 
+import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -11,10 +12,15 @@ from ...branches import normalize_chapter_selections
 from ...cache import ChapterCache
 from ...creators import CREATORS
 from ...download_service import DownloadRequest, DownloadService
+from ...events import CompositeEventSink, StatusEvent
 from ...img import ImageHandler
+from ...novel_service import get_novel_display_name
 from ...parser import RanobeLibParser
 from ...settings import settings
 from ..event_sink import QtEventSink
+from .log_pipeline import DownloadLogSink, DownloadLogSummary
+
+logger = logging.getLogger(__name__)
 
 
 class DownloadWorker(QThread):
@@ -30,6 +36,8 @@ class DownloadWorker(QThread):
     format_failed = pyqtSignal(str, str)
     download_finished = pyqtSignal(list)
     error = pyqtSignal(str)
+    log_record = pyqtSignal(object)
+    log_summary_ready = pyqtSignal(object)
 
     def __init__(
         self,
@@ -61,23 +69,37 @@ class DownloadWorker(QThread):
         self.created_files: List[str] = []
         self.format_errors: Dict[str, str] = {}
         self.completed_formats: Tuple[str, ...] = ()
+        self.log_summary: Optional[DownloadLogSummary] = None
+        self._service_returned = False
 
     def cancel(self) -> None:
         """Сигнал потоку на остановку."""
+        if self._service_returned or self.log_summary is not None:
+            return
         if not self.is_cancelled:
             self.is_cancelled = True
             self.api.cancel_pending_requests()
 
     def run(self) -> None:
         """Запуск процесса скачивания и создания книг через DownloadService."""
-        if self.is_cancelled:
-            self.api.close_thread_session()
-            self.download_finished.emit(self.created_files)
-            return
-
+        log_sink = DownloadLogSink(
+            self.log_record.emit, total=len(self.selected_chapters), formats=self.selected_formats,
+        )
         should_emit_finish = True
+        result = None
+        fatal_error = ""
         try:
+            if self.is_cancelled:
+                return
             chapters_list = normalize_chapter_selections(self.selected_chapters)
+            log_sink.configure(len(chapters_list), self.selected_formats)
+            log_sink.emit(StatusEvent(
+                operation_id="gui_start", code="download.started",
+                context={
+                    "novel_title": get_novel_display_name(self.novel_info), "total": len(chapters_list),
+                    "formats": tuple(dict.fromkeys(self.selected_formats)),
+                },
+            ))
             download_options = settings.snapshot(**self.overrides)
             all_chs = (
                 self.all_chapters
@@ -113,17 +135,17 @@ class DownloadWorker(QThread):
                 CREATORS,
             )
 
-            sink = QtEventSink(self)
+            sink = CompositeEventSink([log_sink, QtEventSink(self)])
             result = service.execute(
                 request,
                 event_sink=sink,
             )
+            self._service_returned = True
             self.created_files = list(result.created_files)
             self.format_errors = dict(result.format_errors)
             self.completed_formats = tuple(result.completed_formats)
-            if result.cancelled:
-                self.is_cancelled = True
-            elif result.format_errors:
+            self.is_cancelled = result.cancelled
+            if result.format_errors:
                 self.has_errors = True
 
         except OperationCancelledError:
@@ -131,9 +153,25 @@ class DownloadWorker(QThread):
         except Exception as e:
             should_emit_finish = False
             self.has_errors = True
-            if not self.is_cancelled:
-                self.error.emit(str(e))
+            fatal_error = str(e)
         finally:
-            self.api.close_thread_session()
+            try:
+                self.api.close_thread_session()
+            except Exception as exc:
+                logger.exception("Не удалось закрыть сетевую сессию загрузки")
+                if not fatal_error:
+                    fatal_error = str(exc)
+                should_emit_finish = False
+                self.has_errors = True
+            self.log_summary = log_sink.finish(
+                result=result, cancelled=self.is_cancelled, fatal_error=fatal_error,
+            )
+            if result is None:
+                self.created_files = list(self.log_summary.created_files)
+                self.format_errors = dict(self.log_summary.format_errors)
+                self.completed_formats = self.log_summary.completed_formats
+            self.log_summary_ready.emit(self.log_summary)
             if should_emit_finish:
                 self.download_finished.emit(self.created_files)
+            elif not self.is_cancelled:
+                self.error.emit(fatal_error)

@@ -2,12 +2,13 @@
 Модуль структурированных событий и приемников событий (EventSink) для pipeline загрузки.
 """
 
-from dataclasses import dataclass, field
-from enum import Enum
 import logging
+import math
 import re
 import threading
 import types
+from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence, Union, runtime_checkable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -120,6 +121,7 @@ class ChapterProgressEvent:
     remaining: float = 0.0
     is_cached: bool = False
     context: Mapping[str, Any] = field(default_factory=dict)
+    succeeded: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.operation_id, str) or not self.operation_id.strip():
@@ -132,6 +134,28 @@ class ChapterProgressEvent:
             raise ValueError(f"current ({self.current}) не может быть отрицательным")
         if self.current > self.total:
             raise ValueError(f"current ({self.current}) не может превышать total ({self.total})")
+        object.__setattr__(self, "context", _freeze_context(self.context))
+
+
+@dataclass(frozen=True)
+class StageEvent:
+    """Границы этапа и его результат без изменения legacy-текстового вывода."""
+
+    operation_id: str
+    stage_key: str
+    state: str
+    elapsed: float = 0.0
+    context: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.operation_id, str) or not self.operation_id.strip():
+            raise ValueError("operation_id должен быть непустой строкой")
+        if not isinstance(self.stage_key, str) or not self.stage_key.strip():
+            raise ValueError("stage_key должен быть непустой строкой")
+        if self.state not in {"started", "completed", "failed", "cancelled", "skipped"}:
+            raise ValueError(f"Недопустимое состояние этапа: {self.state}")
+        if not math.isfinite(self.elapsed) or self.elapsed < 0:
+            raise ValueError("elapsed должен быть конечным неотрицательным числом")
         object.__setattr__(self, "context", _freeze_context(self.context))
 
 
@@ -296,6 +320,7 @@ class NetworkRetryEvent:
 
 
 PipelineEvent = Union[
+    StageEvent,
     StatusEvent,
     OverallProgressEvent,
     ChapterProgressEvent,
@@ -382,6 +407,17 @@ class CompositeEventSink:
                 sink.emit(event)
 
 
+class ContextEventSink:
+    """Контекст одного вызова, безопасный для параллельных запросов."""
+
+    def __init__(self, target: EventSink, context: Mapping[str, Any]) -> None:
+        self._target = SafeEventSink(target)
+        self._context = _freeze_context(context)
+
+    def emit(self, event: PipelineEvent) -> None:
+        self._target.emit(replace(event, context={**self._context, **event.context}))
+
+
 class CallbackEventSink:
     """Адаптер для обеспечения обратной совместимости со старыми функциями обратного вызова."""
 
@@ -405,6 +441,9 @@ class CallbackEventSink:
 
     def emit(self, event: PipelineEvent) -> None:
         try:
+            if isinstance(event, StageEvent):
+                return
+
             if isinstance(event, StatusEvent):
                 if event.code == "file.created" and not event.message:
                     return

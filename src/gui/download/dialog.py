@@ -3,6 +3,7 @@
 """
 
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QTimer
@@ -21,12 +22,14 @@ from ...api import RanobeLibAPI
 from ...branches import normalize_chapter_selections
 from ...cache import ChapterCache
 from ...download_service import should_compress_images
+from ...events import ChapterSkippedEvent, EventLevel, FormatFailedEvent, MessageEvent, StageEvent, StatusEvent
 from ...img import ImageHandler
 from ...novel_service import get_novel_display_name
 from ...parser import RanobeLibParser
 from ..utils import open_path, reveal_in_file_manager
 from ..widgets import ElidedLabel
-from .formatters import format_duration
+from .formatters import format_duration, format_log_line, format_log_record, format_log_summary
+from .log_pipeline import DownloadLogSummary, LogRecord
 from .log_view import LogViewer
 from .step_controller import StepController
 from .steps import FileResult, PipelineStep, StepState, StepWidget
@@ -70,6 +73,9 @@ class DownloadDialog(QDialog):
         self._is_terminal = False
         self._start_time = time.monotonic()
         self._last_remaining: Optional[float] = None
+        self._log_summary: Optional[DownloadLogSummary] = None
+        self._logged_files: set[str] = set()
+        self._logged_format_errors: set[str] = set()
 
         self._steps: Dict[str, PipelineStep] = {}
         self._step_widgets: Dict[str, StepWidget] = {}
@@ -389,7 +395,8 @@ class DownloadDialog(QDialog):
             all_chapters=self.all_chapters,
         )
 
-        self.download_worker.progress_update.connect(self._on_progress_update)
+        self.download_worker.log_record.connect(self._on_log_record)
+        self.download_worker.log_summary_ready.connect(self._on_log_summary_ready)
         self.download_worker.chapter_download.connect(self._on_chapter_download)
         self.download_worker.image_progress.connect(self._on_image_progress)
         self.download_worker.time_update.connect(self._on_time_update)
@@ -423,6 +430,9 @@ class DownloadDialog(QDialog):
         """Обновление прогресса скачивания глав."""
         if self._cancel_requested or self._is_terminal:
             return
+        step = self._steps.get("chapters")
+        if step and step.state not in (StepState.PENDING, StepState.RUNNING):
+            return
         if "chapters" in self._step_widgets:
             was_hidden = self._step_widgets["chapters"].progress_bar.isHidden()
             self._step_widgets["chapters"].set_progress(
@@ -437,6 +447,9 @@ class DownloadDialog(QDialog):
         """Обновление прогресса сжатия изображений."""
         if self._cancel_requested or self._is_terminal:
             return
+        step = self._steps.get("images")
+        if step and step.state not in (StepState.PENDING, StepState.RUNNING):
+            return
         if "images" in self._step_widgets:
             was_hidden = self._step_widgets["images"].progress_bar.isHidden()
             self._step_widgets["images"].set_progress(current, total)
@@ -449,6 +462,9 @@ class DownloadDialog(QDialog):
         """Обновление времени скачивания."""
         if self._cancel_requested or self._is_terminal:
             return
+        step = self._steps.get("chapters")
+        if step and step.state not in (StepState.PENDING, StepState.RUNNING):
+            return
         self._last_remaining = remaining
         if "chapters" in self._step_widgets:
             self._step_widgets["chapters"].update_eta(remaining)
@@ -458,21 +474,79 @@ class DownloadDialog(QDialog):
         pass
 
     def _on_progress_update(self, message: str) -> None:
-        """Запись обычного сообщения в журнал."""
-        if self._cancel_requested or self._is_terminal:
-            return
-        self.log_text.appendPlainText(message)
+        """Legacy-текст не дублирует отдельный канал structured records."""
+        pass
 
     def _on_warning_event(self, message: str, auto_expand: bool) -> None:
-        """Запись предупреждения и выборочный автопоказ журнала."""
+        """Выборочный автопоказ; само сообщение приходит через log_record."""
         if self._cancel_requested or self._is_terminal:
             return
-        self.log_text.appendPlainText(message)
         if auto_expand:
             self.expand_log()
 
+    def _on_log_record(self, record: LogRecord) -> None:
+        if self._cancel_requested or self._is_terminal:
+            return
+        if isinstance(record.event, StageEvent):
+            self.step_controller.handle_stage_event(record.event)
+        lines = format_log_record(record)
+        if lines:
+            self.log_text.appendPlainText("\n".join(lines))
+            if isinstance(record.event, StatusEvent) and record.event.code == "file.created":
+                self._logged_files.add(str(record.event.context.get("filename", "")))
+            elif isinstance(record.event, FormatFailedEvent):
+                self._logged_format_errors.add(str(record.event.context.get("format_id", record.event.format_name)))
+        if isinstance(record.event, (ChapterSkippedEvent, FormatFailedEvent)) or (
+            isinstance(record.event, MessageEvent) and record.event.level == EventLevel.ERROR
+        ):
+            self.expand_log()
+
+    def _on_log_summary_ready(self, summary: DownloadLogSummary) -> None:
+        if self._log_summary is not None:
+            return
+        self._log_summary = summary
+        self._is_terminal = True
+        self._cancel_requested = summary.outcome == "cancelled"
+        self.created_files = list(summary.created_files)
+        self._timer.stop()
+        self.elapsed_time_label.setText(format_duration(summary.elapsed))
+        self.step_controller.handle_log_summary(summary)
+        for path in summary.created_files:
+            if path not in self._logged_files:
+                record = LogRecord(
+                    summary.completed_at, StatusEvent("gui_summary", "file.created", context={"filename": path}),
+                    size_bytes=summary.file_sizes.get(path),
+                )
+                self.log_text.appendPlainText("\n".join(format_log_record(record)))
+                self._logged_files.add(path)
+        stages = {event.stage_key: event for event in summary.stages}
+        for fmt, error in summary.format_errors.items():
+            if fmt not in self._logged_format_errors:
+                stage = stages.get(f"format:{fmt}")
+                paths = stage.context.get("paths", ()) if stage else ()
+                record = LogRecord(
+                    summary.completed_at, FormatFailedEvent("gui_summary", fmt, error, context={"paths": paths}),
+                    elapsed=stage.elapsed if stage else None,
+                )
+                self.log_text.appendPlainText("\n".join(format_log_record(record)))
+                self._logged_format_errors.add(fmt)
+        self.log_text.appendPlainText("\n".join(format_log_summary(summary)))
+        if summary.fatal_error or summary.outcome == "failed":
+            self.expand_log()
+        self.close_btn.setText("Закрыть")
+        self.close_btn.setEnabled(True)
+        self.close_btn.setDefault(True)
+
+    def _sync_log_summary(self) -> None:
+        summary = self.download_worker.log_summary if self.download_worker else None
+        if isinstance(summary, DownloadLogSummary):
+            self._on_log_summary_ready(summary)
+
     def _on_download_finished(self, created_files: List[str]) -> None:
         """Обработка завершения работы сервиса."""
+        self._sync_log_summary()
+        if self._log_summary is not None:
+            return
         self._is_terminal = True
         self.created_files = created_files
         self._timer.stop()
@@ -504,33 +578,41 @@ class DownloadDialog(QDialog):
 
     def _on_error(self, error_message: str) -> None:
         """Обработка фатальной ошибки."""
+        self._sync_log_summary()
+        if self._log_summary is not None:
+            return
         self._is_terminal = True
         self._timer.stop()
         self.step_controller.handle_error(error_message)
 
         self.expand_log()
-        self.log_text.appendPlainText(f"\n❌ Фатальная ошибка: {error_message}")
         self.close_btn.setText("Закрыть")
         self.close_btn.setEnabled(True)
 
     def _on_worker_thread_finished(self) -> None:
         """Безопасное закрытие окна после фактической остановки QThread."""
+        self._sync_log_summary()
         if self._close_requested:
             self.accept()
 
     def _cancel_download(self) -> None:
         """Запрос на отмену загрузки."""
+        if self._is_terminal or (self.download_worker and self.download_worker._service_returned is True):
+            return
         if not self._cancel_requested and self.download_worker and self.download_worker.isRunning():
             self._cancel_requested = True
             self.close_btn.setText("Отмена...")
             self.close_btn.setEnabled(False)
             self.download_worker.cancel()
-            self.log_text.appendPlainText("Отмена процесса...")
+            self.log_text.appendPlainText(format_log_line(datetime.now().astimezone(), "ИНФО", "Запрошена отмена..."))
 
     def closeEvent(self, event) -> None:
         """Безопасная обработка закрытия диалога."""
         if not self._is_terminal and self.download_worker and self.download_worker.isRunning():
-            self.log_text.appendPlainText("\n⏳ Ожидание завершения фонового потока...")
+            if not self._close_requested:
+                self.log_text.appendPlainText(format_log_line(
+                    datetime.now().astimezone(), "ИНФО", "Ожидание завершения фонового потока...",
+                ))
             self._close_requested = True
             self._cancel_download()
             event.ignore()

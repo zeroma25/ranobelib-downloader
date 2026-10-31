@@ -6,9 +6,11 @@ import copy
 import logging
 import os
 import shutil
+import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Type, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Type, Union
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .cache import ChapterCache
@@ -26,6 +28,7 @@ from .events import (
     NULL_EVENT_SINK,
     OverallProgressEvent,
     SafeEventSink,
+    StageEvent,
     StatusEvent,
 )
 from .img import ImageHandler
@@ -196,6 +199,30 @@ class DownloadService:
         self.processor_factory = processor_factory if processor_factory is not None else ContentProcessor.build
 
     @staticmethod
+    @contextmanager
+    def _stage(
+        sink: EventSink, operation_id: str, key: str, context: Optional[Mapping[str, Any]] = None,
+    ) -> Iterator[None]:
+        started_at = time.monotonic()
+        state, error = "completed", ""
+        sink.emit(StageEvent(operation_id, key, "started", context=context or {}))
+        try:
+            yield
+        except OperationCancelledError as exc:
+            state, error = "cancelled", str(exc)
+            raise
+        except Exception as exc:
+            state, error = "failed", str(exc)
+            raise
+        finally:
+            sink.emit(
+                StageEvent(
+                    operation_id, key, state, elapsed=max(0.0, time.monotonic() - started_at),
+                    context={**(context or {}), "error": error},
+                )
+            )
+
+    @staticmethod
     def cleanup_temp_folder(novel_id: Any, cache_or_dir: Union[ChapterCache, str]) -> None:
         """Удаление временной папки сессии и очистка in-memory кэша."""
         if isinstance(cache_or_dir, ChapterCache):
@@ -251,47 +278,38 @@ class DownloadService:
         format_errors: Dict[str, str] = {}
 
         try:
-            if novel_id is not None:
-                self.cleanup_temp_folder(novel_id, self.cache)
+            with self._stage(sink, operation_id, "prepare"):
+                if novel_id is not None:
+                    self.cleanup_temp_folder(novel_id, self.cache)
 
-            opts = request.options if request.options is not None else settings.snapshot()
+                opts = request.options if request.options is not None else settings.snapshot()
+                if not opts.cache_chapters and len(request.format_ids) == 1 and request.format_ids[0] == "TXT":
+                    opts = replace(opts, download_images=False, download_cover=False)
 
-            if not opts.cache_chapters and len(request.format_ids) == 1 and request.format_ids[0] == "TXT":
-                opts = replace(opts, download_images=False, download_cover=False)
+                processor = self.processor_factory(
+                    api=self.api, parser=self.parser, image_handler=self.image_handler,
+                    options=opts, cache=self.cache, event_sink=sink, operation_id=operation_id,
+                )
+                source_folder = self.cache.get_image_dir(novel_id, is_cached=opts.cache_chapters)
+                if opts.cache_chapters and novel_id is not None:
+                    novel_name = get_novel_display_name(novel_info_copy, fallback_id=novel_id)
+                    self.cache.save_novel_info(str(novel_id), str(novel_name))
+                _, image_folder = processor.file_manager.prepare_dirs(novel_id)
 
-            processor = self.processor_factory(
-                api=self.api,
-                parser=self.parser,
-                image_handler=self.image_handler,
-                options=opts,
-                cache=self.cache,
-                event_sink=sink,
-                operation_id=operation_id,
-            )
-
-            source_folder = self.cache.get_image_dir(novel_id, is_cached=opts.cache_chapters)
-
-            if opts.cache_chapters and novel_id is not None:
-                novel_name = get_novel_display_name(novel_info_copy, fallback_id=novel_id)
-                self.cache.save_novel_info(str(novel_id), str(novel_name))
-
-            _, image_folder = processor.file_manager.prepare_dirs(novel_id)
-
-            if not request.cache_only:
-                try:
-                    cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
-                    if cover_fn:
-                        novel_info_copy["cover_filename"] = cover_fn
-                except OperationCancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning("Ошибка при загрузке обложки новеллы %s: %s", novel_id, exc, exc_info=True)
-                    sink.emit(
-                        ImageWarningEvent(
-                            operation_id=operation_id,
-                            reason=f"Не удалось загрузить обложку: {exc}",
+                if not request.cache_only:
+                    try:
+                        cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
+                        if cover_fn:
+                            novel_info_copy["cover_filename"] = cover_fn
+                    except OperationCancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("Ошибка при загрузке обложки новеллы %s: %s", novel_id, exc, exc_info=True)
+                        sink.emit(
+                            ImageWarningEvent(
+                                operation_id=operation_id, reason=f"Не удалось загрузить обложку: {exc}",
+                            )
                         )
-                    )
 
             if request.cache_only:
                 sink.emit(StatusEvent(operation_id=operation_id, code="cache.preparing", message="🔄 Загрузка глав в кэш..."))
@@ -346,20 +364,19 @@ class DownloadService:
                 cover_fn = novel_info_copy.get("cover_filename")
                 needed_files = extract_referenced_image_filenames(prepared_chapters, cover_fn)
                 if not needed_files:
+                    sink.emit(StageEvent(operation_id, "images", "skipped"))
                     sink.emit(StatusEvent(operation_id=operation_id, code="images.skipped", message="Сжатие изображений пропущено"))
                     sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
                 else:
-                    sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
-                    sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
-                    self.image_handler.compress_folder(
-                        source_folder,
-                        target_folder,
-                        filenames=list(needed_files),
-                        event_sink=sink,
-                        operation_id=operation_id,
-                    )
-                    sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Изображения сжаты"))
-                    override_folder = target_folder
+                    with self._stage(sink, operation_id, "images"):
+                        sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
+                        sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
+                        self.image_handler.compress_folder(
+                            source_folder, target_folder, filenames=list(needed_files),
+                            event_sink=sink, operation_id=operation_id,
+                        )
+                        sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Изображения сжаты"))
+                        override_folder = target_folder
 
             if override_folder:
                 processor.override_image_folder = override_folder
@@ -370,69 +387,56 @@ class DownloadService:
                     raise OperationCancelledError("Операция отменена")
 
                 creator_cls = self.creators_registry.get(fmt_id)
-                if not creator_cls:
-                    error_msg = f"Неизвестный формат: {fmt_id}"
-                    format_errors[fmt_id] = error_msg
-                    sink.emit(FormatFailedEvent(operation_id=operation_id, format_name=fmt_id, error=error_msg))
-                    sink.emit(FormatProgressEvent(operation_id=operation_id, format_name=fmt_id, current=idx + 1, total=total_formats))
-                    continue
-
                 format_files: List[str] = []
                 try:
-                    creator = creator_cls(processor)
-                    gen = creator.create(
-                        novel_info_copy,
-                        chapters_list,
-                        request.branch_id,
-                        save_dir=request.save_dir,
-                        prepared_chapters=prepared_chapters,
-                        total_volumes=total_volumes,
-                    )
-                    if isinstance(gen, (str, bytes)) or not hasattr(gen, "__iter__"):
-                        raise TypeError(
-                            f"creator.create() вернул {type(gen).__name__} вместо итератора путей"
+                    with self._stage(
+                        sink, operation_id, f"format:{fmt_id}", {"format": str(fmt_id), "paths": format_files},
+                    ):
+                        if not creator_cls:
+                            raise ValueError(f"Неизвестный формат: {fmt_id}")
+                        creator = creator_cls(processor)
+                        gen = creator.create(
+                            novel_info_copy, chapters_list, request.branch_id, save_dir=request.save_dir,
+                            prepared_chapters=prepared_chapters, total_volumes=total_volumes,
                         )
+                        if isinstance(gen, (str, bytes)) or not hasattr(gen, "__iter__"):
+                            raise TypeError(
+                                f"creator.create() вернул {type(gen).__name__} вместо итератора путей"
+                            )
+                        for filename in gen:
+                            created_files.append(filename)
+                            format_files.append(filename)
+                            sink.emit(
+                                StatusEvent(
+                                    operation_id=operation_id, code="file.created",
+                                    context={"format": str(fmt_id), "filename": filename},
+                                )
+                            )
+                            if self.api.cancellation_event.is_set() is True:
+                                raise OperationCancelledError("Операция отменена")
+                        if not format_files:
+                            raise RuntimeError(f"Формат {fmt_id} не создал ни одного файла")
 
-                    for filename in gen:
-                        created_files.append(filename)
-                        format_files.append(filename)
+                        completed_formats.append(fmt_id)
+                        created_format_name = getattr(creator, "format_name", None)
+                        if not isinstance(created_format_name, str):
+                            created_format_name = str(fmt_id)
                         sink.emit(
                             StatusEvent(
-                                operation_id=operation_id,
-                                code="file.created",
-                                context={"format": str(fmt_id), "filename": filename},
+                                operation_id=operation_id, code="format.created",
+                                message=f"✅ {created_format_name} успешно создан",
+                                context={
+                                    "filename": format_files[0], "format": created_format_name,
+                                    "format_id": str(fmt_id), "paths": tuple(format_files),
+                                },
                             )
                         )
-                        if self.api.cancellation_event.is_set() is True:
-                            raise OperationCancelledError("Операция отменена")
-
-                    if not format_files:
-                        raise RuntimeError(f"Формат {fmt_id} не создал ни одного файла")
-
-                    completed_formats.append(fmt_id)
-                    created_format_name = getattr(creator, "format_name", None)
-                    if not isinstance(created_format_name, str):
-                        created_format_name = str(fmt_id)
-                    sink.emit(
-                        StatusEvent(
-                            operation_id=operation_id,
-                            code="format.created",
-                            message=f"✅ {created_format_name} успешно создан",
-                            context={
-                                "filename": format_files[0],
-                                "format": created_format_name,
-                                "paths": tuple(format_files),
-                            },
+                        sink.emit(
+                            FormatProgressEvent(
+                                operation_id=operation_id, format_name=str(fmt_id),
+                                current=idx + 1, total=total_formats,
+                            )
                         )
-                    )
-                    sink.emit(
-                        FormatProgressEvent(
-                            operation_id=operation_id,
-                            format_name=str(fmt_id),
-                            current=idx + 1,
-                            total=total_formats,
-                        )
-                    )
                 except OperationCancelledError:
                     raise
                 except Exception as exc:
@@ -445,7 +449,7 @@ class DownloadService:
                             operation_id=operation_id,
                             format_name=fmt_name,
                             error=str(exc),
-                            context={"paths": tuple(format_files)},
+                            context={"paths": tuple(format_files), "format_id": str(fmt_id)},
                         )
                     )
                     sink.emit(

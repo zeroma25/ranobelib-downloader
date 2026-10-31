@@ -1708,11 +1708,9 @@ QDialog#downloadDialog QToolButton#toggleLogBtn:hover {
 }
 
 /* Журнал операций */
-QDialog#downloadDialog QPlainTextEdit#dialogLogViewer {
+QDialog#downloadDialog QTextEdit#dialogLogViewer {
     background-color: {{SURFACE_INSET}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 4px;
-    font-family: monospace;
-    font-size: 11px;
     color: {{TEXT_PRIMARY}};
 }

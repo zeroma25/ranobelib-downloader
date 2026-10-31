@@ -18,6 +18,8 @@ from urllib.parse import urlparse, urlsplit
 import requests
 from requests.auth import AuthBase
 
+from .events import ContextEventSink, NetworkRetryEvent, ensure_operation_id
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_REQUESTS_LIMIT = 100
@@ -476,7 +478,6 @@ class RanobeLibAPI:
             raise OperationCancelledError("Операция отменена")
 
         if event_sink is not None:
-            from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
 
         kwargs: Dict[str, Any] = {"auto_refresh": auto_refresh}
@@ -532,7 +533,6 @@ class RanobeLibAPI:
     ) -> Dict[str, Any]:
         """Получение информации о новелле."""
         if event_sink is not None:
-            from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
 
         fields = [
@@ -569,8 +569,8 @@ class RanobeLibAPI:
     ) -> List[Dict[str, Any]]:
         """Получение списка обложек новеллы."""
         if event_sink is not None:
-            from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
+            event_sink = ContextEventSink(event_sink, {"resource_kind": "cover_metadata"})
 
         url = f"{self.api_url}{slug_url}/covers"
         data = self.make_request(url, event_sink=event_sink, operation_id=operation_id)
@@ -586,7 +586,6 @@ class RanobeLibAPI:
     ) -> List[Dict[str, Any]]:
         """Получение списка глав новеллы."""
         if event_sink is not None:
-            from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
 
         url = f"{self.api_url}{slug}/chapters"
@@ -647,8 +646,11 @@ class RanobeLibAPI:
     ) -> Dict[str, Any]:
         """Получение содержимого главы."""
         if event_sink is not None:
-            from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
+            event_sink = ContextEventSink(
+                event_sink,
+                {"resource_kind": "chapter", "volume": volume, "number": number, "branch_id": branch_id},
+            )
 
         url = f"{self.api_url}{slug}/chapter"
         params = {"volume": volume, "number": number}
@@ -709,7 +711,6 @@ class RanobeLibAPI:
         """Выполнение функции с экспоненциальным backoff и джиттером."""
         event = cancel_event if cancel_event is not None else self.cancellation_event
         if event_sink is not None:
-            from .events import ensure_operation_id
             operation_id = ensure_operation_id(operation_id)
 
         MAX_ATTEMPTS = 5
@@ -745,7 +746,6 @@ class RanobeLibAPI:
                     if blocked > delay:
                         delay = blocked
                 if event_sink:
-                    from .events import NetworkRetryEvent
                     event_sink.emit(
                         NetworkRetryEvent(
                             operation_id=operation_id,
@@ -778,7 +778,6 @@ class RanobeLibAPI:
                     if blocked > delay:
                         delay = blocked
                 if event_sink:
-                    from .events import NetworkRetryEvent
                     event_sink.emit(
                         NetworkRetryEvent(
                             operation_id=operation_id,

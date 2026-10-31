@@ -4,6 +4,7 @@ CLI EventSink для вывода событий pipeline в консоль и �
 
 import threading
 from typing import Mapping, Optional
+
 from tqdm import tqdm
 
 from ..events import (
@@ -15,6 +16,7 @@ from ..events import (
     MessageEvent,
     NetworkRetryEvent,
     PipelineEvent,
+    StageEvent,
     StatusEvent,
 )
 
@@ -30,6 +32,8 @@ class CLIEventSink:
     def emit(self, event: PipelineEvent) -> None:
         """Обработка события pipeline."""
         with self._lock:
+            if isinstance(event, StageEvent):
+                return
             if isinstance(event, ChapterProgressEvent):
                 self._handle_chapter_progress(event)
             elif isinstance(event, ImageProgressEvent):

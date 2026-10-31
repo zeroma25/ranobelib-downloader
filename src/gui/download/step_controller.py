@@ -6,6 +6,9 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
+from ...events import StageEvent
+from .formatters import sanitize_log_diagnostic
+from .log_pipeline import DownloadLogSummary
 from .steps import FileResult, PipelineStep, StepState
 
 
@@ -21,6 +24,7 @@ class StepController:
         self.steps = steps
         self.selected_formats = list(selected_formats or [])
         self.on_step_updated = on_step_updated
+        self._terminal_stages: set[str] = set()
 
     def _notify(self, key: str) -> None:
         if self.on_step_updated and key in self.steps:
@@ -109,6 +113,15 @@ class StepController:
     def handle_status_event(self, code: str, message: str, context: Any) -> None:
         """Обработка структурированного события статуса."""
         ctx = context if isinstance(context, (dict, Mapping)) else {}
+        fmt = str(ctx.get("format_id", ctx.get("format", "")))
+        stage_key = (
+            "chapters" if code in ("chapters.preparing", "cache.preparing")
+            else "images" if code.startswith("images.")
+            else f"format:{fmt}" if code in ("format.creating", "format.created", "file.created")
+            else ""
+        )
+        if stage_key in self._terminal_stages:
+            return
 
         if code in ("chapters.preparing", "cache.preparing"):
             self.finish_step("prepare", StepState.COMPLETED)
@@ -128,7 +141,6 @@ class StepController:
                 self.finish_step("images", StepState.SKIPPED)
 
         elif code == "format.creating":
-            fmt = str(ctx.get("format", ""))
             if "images" in self.steps:
                 if self.steps["images"].state == StepState.RUNNING:
                     self.finish_step("images", StepState.COMPLETED)
@@ -142,7 +154,6 @@ class StepController:
                 self.start_step(fmt_key)
 
         elif code == "file.created":
-            fmt = str(ctx.get("format", ""))
             filename = str(ctx.get("filename", ""))
             fmt_key = f"format:{fmt}"
             if fmt_key in self.steps and filename:
@@ -157,7 +168,6 @@ class StepController:
                     self._notify(fmt_key)
 
         elif code == "format.created":
-            fmt = str(ctx.get("format", ""))
             filename = str(ctx.get("filename", ""))
             raw_paths = ctx.get("paths")
             fmt_key = f"format:{fmt}"
@@ -182,6 +192,8 @@ class StepController:
 
     def handle_chapter_download(self, current: int, total: int) -> None:
         """Обновление шагов при скачивании глав."""
+        if "chapters" in self._terminal_stages:
+            return
         if "prepare" in self.steps and self.steps["prepare"].state in (
             StepState.PENDING,
             StepState.RUNNING,
@@ -192,11 +204,10 @@ class StepController:
             if self.steps["chapters"].state != StepState.RUNNING:
                 self.start_step("chapters")
 
-            if total > 0 and current >= total:
-                self.finish_step("chapters", StepState.COMPLETED)
-
     def handle_image_progress(self, current: int, total: int) -> None:
         """Обновление шагов при обработке изображений."""
+        if "images" in self._terminal_stages:
+            return
         if "prepare" in self.steps and self.steps["prepare"].state in (
             StepState.PENDING,
             StepState.RUNNING,
@@ -214,6 +225,80 @@ class StepController:
 
             if total > 0 and current >= total:
                 self.finish_step("images", StepState.COMPLETED)
+
+    def handle_stage_event(self, event: StageEvent) -> None:
+        """Результат producer авторитетнее достижения конца processed-прогресса."""
+        key = event.stage_key
+        if key not in self.steps or key in self._terminal_stages:
+            return
+        if event.state == "started":
+            self.start_step(key)
+            return
+        step = self.steps[key]
+        step.state = StepState(event.state)
+        step.finished_at = time.monotonic()
+        step.started_at = step.finished_at - event.elapsed
+        step.error = sanitize_log_diagnostic(event.context.get("error", "")) or None
+        if key.startswith("format:"):
+            step.file_result = self._build_file_result(key.removeprefix("format:"), event.context.get("paths", ()))
+        self._terminal_stages.add(key)
+        self._notify(key)
+
+    def handle_log_summary(self, summary: DownloadLogSummary) -> None:
+        """Сверяет шаги и сохранённые файлы с одним immutable итогом операции."""
+        stages = {event.stage_key: event for event in summary.stages}
+        for event in summary.stages:
+            self.handle_stage_event(event)
+        interrupted = summary.outcome == "cancelled" or bool(summary.fatal_error) or bool(summary.chapter_errors)
+        for key in ("prepare", "chapters", "images"):
+            step = self.steps.get(key)
+            if step is None or key in self._terminal_stages:
+                continue
+            if interrupted:
+                state = (
+                    StepState.CANCELLED if summary.outcome == "cancelled" else StepState.FAILED
+                ) if step.state == StepState.RUNNING else StepState.SKIPPED
+            else:
+                state = StepState.COMPLETED
+            self.finish_step(key, state, error=sanitize_log_diagnostic(summary.fatal_error) or None)
+            self._terminal_stages.add(key)
+
+        completed = set(summary.completed_formats)
+        for fmt in self.selected_formats:
+            key = f"format:{fmt}"
+            step = self.steps.get(key)
+            if step is None:
+                continue
+            stage = stages.get(key)
+            stage_paths = stage.context.get("paths", ()) if stage else None
+            paths = [
+                path for path in summary.created_files
+                if path in stage_paths
+            ] if stage_paths is not None else [
+                path for path in summary.created_files if os.path.splitext(path)[1].lstrip(".").upper() == fmt.upper()
+            ]
+            step.file_result = self._build_file_result(fmt, paths)
+            if fmt in summary.format_errors:
+                step.state = StepState.FAILED
+                step.error = sanitize_log_diagnostic(summary.format_errors[fmt])
+            elif fmt in completed and paths:
+                step.state, step.error = StepState.COMPLETED, None
+            elif interrupted:
+                was_started = bool(stage) or step.started_at is not None or bool(paths)
+                step.state = (
+                    StepState.CANCELLED if summary.outcome == "cancelled" else StepState.FAILED
+                ) if was_started else StepState.SKIPPED
+                step.error = sanitize_log_diagnostic(summary.fatal_error) or None
+            else:
+                step.state = StepState.FAILED
+                step.error = "Создание формата не подтверждено" if paths else "Файл не был создан"
+            now = time.monotonic()
+            if step.started_at is None:
+                step.started_at = now
+            if step.finished_at is None:
+                step.finished_at = now
+            self._terminal_stages.add(key)
+            self._notify(key)
 
     def handle_download_finished(
         self,

@@ -19,7 +19,7 @@ from PIL import Image
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .cache import ChapterCache, resolve_safe_image_path
-from .events import EventSink, ImageProgressEvent, ImageWarningEvent, ensure_operation_id
+from .events import ContextEventSink, EventSink, ImageProgressEvent, ImageWarningEvent, ensure_operation_id
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions
@@ -188,6 +188,13 @@ class ImageHandler:
         """Скачивание, обработка и сохранение изображения."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
+            event_sink = ContextEventSink(
+                event_sink,
+                {
+                    "resource_kind": "cover" if filename == "cover" else "image",
+                    "url_sanitized": _sanitize_url(url), "filename": filename,
+                },
+            )
 
         cache_key = (folder, url)
 

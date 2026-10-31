@@ -35,6 +35,8 @@ from .events import (
     ImageWarningEvent,
     MessageEvent,
     NULL_EVENT_SINK,
+    SafeEventSink,
+    StageEvent,
     ensure_operation_id,
 )
 from .img import ImageHandler
@@ -730,129 +732,145 @@ class ChapterLoader:
             if cache_key in self._global_cache:
                 cached_list = list(self._global_cache[cache_key])
 
-        sink = event_sink if event_sink is not None else self.event_sink
+        sink = SafeEventSink(event_sink if event_sink is not None else self.event_sink)
         op_id = self.operation_id
-
-        if cached_list is not None:
-            return cached_list
-
-        filtered = self._filter_chapters(chapters_data, selected_branch_id)
-
+        filtered = self._filter_chapters(chapters_data, selected_branch_id) if cached_list is None else []
         prepared: List[Dict[str, Any]] = []
         failed: List[str] = []
-        start_time = time.time()
+        start_time = time.monotonic()
         non_cached_done = 0
         total_dl_time = 0.0
-        total_chapters = len(filtered)
+        total_chapters = len(cached_list) if cached_list is not None else len(filtered)
+        cached_done = 0
+        network_done = 0
+        stage_state = "completed"
+        stage_error = ""
+        sink.emit(StageEvent(op_id, "chapters", "started", context={"total": total_chapters}))
+        try:
+            if cached_list is not None:
+                cached_done = len(cached_list)
+                return cached_list
 
-        with self._batch_saves(), ExitStack() as stack:
-            _image_executor: Optional[ThreadPoolExecutor] = None
+            with self._batch_saves(), ExitStack() as stack:
+                _image_executor: Optional[ThreadPoolExecutor] = None
 
-            def _get_image_executor() -> ThreadPoolExecutor:
-                nonlocal _image_executor
-                if _image_executor is None:
-                    _image_executor = stack.enter_context(
-                        self.api.worker_pool(IMAGE_DOWNLOAD_WORKERS, thread_name_prefix="img_dl")
-                    )
-                return _image_executor
+                def _get_image_executor() -> ThreadPoolExecutor:
+                    nonlocal _image_executor
+                    if _image_executor is None:
+                        _image_executor = stack.enter_context(
+                            self.api.worker_pool(IMAGE_DOWNLOAD_WORKERS, thread_name_prefix="img_dl")
+                        )
+                    return _image_executor
 
-            for i, ch_data in enumerate(filtered):
-                if self.api.cancellation_event.is_set() is True:
-                    raise OperationCancelledError("Операция отменена")
+                for i, ch_data in enumerate(filtered):
+                    if self.api.cancellation_event.is_set() is True:
+                        raise OperationCancelledError("Операция отменена")
 
-                ch_start = time.time()
-                try:
-                    prep = self.prepare_single_chapter(
-                        ch_data, novel_info, image_folder, executor_factory=_get_image_executor
-                    )
-                except OperationCancelledError:
-                    raise
-                except Exception as exc:
-                    num = str(ch_data.get("chapter", {}).get("number", "?"))
-                    raw_vol = ch_data.get("chapter", {}).get("volume", "0") if isinstance(ch_data.get("chapter"), Mapping) else "0"
-                    vol = str(raw_vol)
-                    failed.append(num)
+                    ch_info = ch_data.get("chapter", {})
+                    branch_id = extract_branch_id(ch_data.get("branch"))
+                    chapter_id = ch_info.get("id")
+                    chapter_context = {
+                        "current": i + 1, "total": total_chapters,
+                        "branch_id": branch_id, "chapter_id": chapter_id,
+                    }
+                    ch_start = time.monotonic()
+                    succeeded = True
+                    try:
+                        prep = self.prepare_single_chapter(
+                            ch_data, novel_info, image_folder, executor_factory=_get_image_executor
+                        )
+                    except OperationCancelledError:
+                        raise
+                    except Exception as exc:
+                        succeeded = False
+                        num = str(ch_info.get("number", "?"))
+                        raw_vol = ch_info.get("volume", "0")
+                        vol = str(raw_vol)
+                        failed.append(num)
+                        sink.emit(
+                            ChapterSkippedEvent(
+                                operation_id=op_id, volume=vol, number=num,
+                                name=ch_info.get("name"), reason=str(exc), context=chapter_context,
+                            )
+                        )
+                        prep = {
+                            "volume": vol, "canonical_volume": normalize_volume_key(raw_vol),
+                            "number": num, "name": ch_info.get("name"),
+                            "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
+                            "is_cached": False,
+                        }
+
+                    if self.api.cancellation_event.is_set() is True:
+                        raise OperationCancelledError("Операция отменена")
+
+                    ch_time = time.monotonic() - ch_start
+                    prepared.append(prep)
+                    is_cached = bool(prep.get("is_cached", False))
+                    if succeeded:
+                        if is_cached:
+                            cached_done += 1
+                        else:
+                            network_done += 1
+                            non_cached_done += 1
+                            total_dl_time += ch_time
+
+                    elapsed_time = time.monotonic() - start_time
+                    chapters_done = i + 1
+                    chapters_remaining = total_chapters - chapters_done
+                    rem_time = -1.0
+                    if non_cached_done > 0:
+                        rem_time = (total_dl_time / non_cached_done) * chapters_remaining
+                    elif chapters_done > 0:
+                        rem_time = (elapsed_time / chapters_done) * chapters_remaining
+
                     sink.emit(
-                        ChapterSkippedEvent(
-                            operation_id=op_id,
-                            volume=vol,
-                            number=num,
-                            name=ch_data.get("chapter", {}).get("name"),
-                            reason=str(exc),
+                        ChapterProgressEvent(
+                            operation_id=op_id, current=chapters_done, total=total_chapters,
+                            chapter_id=str(chapter_id) if chapter_id is not None else None,
+                            volume=str(prep.get("volume", "0")), number=str(prep.get("number", "0")),
+                            name=prep.get("name"), elapsed=elapsed_time, remaining=rem_time,
+                            is_cached=is_cached, succeeded=succeeded, context=chapter_context,
                         )
                     )
-                    prep = {
-                        "volume": vol,
-                        "canonical_volume": normalize_volume_key(raw_vol),
-                        "number": num,
-                        "name": ch_data.get("chapter", {}).get("name"),
-                        "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
-                        "is_cached": False,
-                    }
+                    if on_chapter_progress:
+                        try:
+                            on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
+                        except Exception:
+                            pass
 
-                if self.api.cancellation_event.is_set() is True:
-                    raise OperationCancelledError("Операция отменена")
-
-                ch_time = time.time() - ch_start
-                prepared.append(prep)
-
-                if not prep.get("is_cached", False):
-                    non_cached_done += 1
-                    total_dl_time += ch_time
-
-                elapsed_time = time.time() - start_time
-                chapters_done = i + 1
-                chapters_remaining = total_chapters - chapters_done
-                rem_time = -1.0
-
-                if non_cached_done > 0:
-                    avg_time = total_dl_time / non_cached_done
-                    rem_time = avg_time * chapters_remaining
-                elif chapters_done > 0:
-                    avg_time = elapsed_time / chapters_done
-                    rem_time = avg_time * chapters_remaining
-
+            if self.api.cancellation_event.is_set() is True:
+                raise OperationCancelledError("Операция отменена")
+            if failed:
                 sink.emit(
-                    ChapterProgressEvent(
-                        operation_id=op_id,
-                        current=chapters_done,
-                        total=total_chapters,
-                        volume=str(prep.get("volume", "0")),
-                        number=str(prep.get("number", "0")),
-                        name=prep.get("name"),
-                        elapsed=elapsed_time,
-                        remaining=rem_time,
-                        is_cached=prep.get("is_cached", False),
+                    MessageEvent(
+                        operation_id=op_id, code="chapters.failed_summary", level=EventLevel.WARNING,
+                        message=f"⚠️ Не удалось загрузить {len(failed)} глав",
+                        context={"failed_count": len(failed), "failed_numbers": failed[:10]},
                     )
                 )
-
-                if on_chapter_progress:
-                    try:
-                        on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
-                    except Exception:
-                        pass
-
-        if self.api.cancellation_event.is_set() is True:
-            raise OperationCancelledError("Операция отменена")
-
-        if failed:
+                raise IncompleteDownloadError(
+                    f"Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}"
+                    + (f" и ещё {len(failed) - 10}..." if len(failed) > 10 else "")
+                )
+            self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
+            return prepared
+        except OperationCancelledError as exc:
+            stage_state, stage_error = "cancelled", str(exc)
+            raise
+        except Exception as exc:
+            stage_state, stage_error = "failed", str(exc)
+            raise
+        finally:
             sink.emit(
-                MessageEvent(
-                    operation_id=op_id,
-                    code="chapters.failed_summary",
-                    level=EventLevel.WARNING,
-                    message=f"⚠️ Не удалось загрузить {len(failed)} глав",
-                    context={"failed_count": len(failed), "failed_numbers": failed[:10]},
+                StageEvent(
+                    op_id, "chapters", stage_state, elapsed=max(0.0, time.monotonic() - start_time),
+                    context={
+                        "total": total_chapters, "cached": cached_done, "network": network_done,
+                        "errors": len(failed), "error": stage_error,
+                        "reused_prepared": cached_list is not None,
+                    },
                 )
             )
-            raise IncompleteDownloadError(
-                f"Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}"
-                + (f" и ещё {len(failed) - 10}..." if len(failed) > 10 else "")
-            )
-
-        self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
-
-        return prepared
 
     def _filter_chapters(
         self,
