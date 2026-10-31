@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -416,6 +416,9 @@ class HtmlProcessor:
         executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
     ) -> None:
         """Обработка HTML-контента: скачивание изображений, обновление путей и обработка дубликатов."""
+        event = self.image_handler.api.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         if not self.options.download_images:
             for img in soup.find_all("img"):
                 if isinstance(img, Tag):
@@ -445,6 +448,8 @@ class HtmlProcessor:
             return
 
         def _apply_download_result(img: Tag, filename: Optional[str]) -> None:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
             if filename:
                 img["src"] = f"images/{filename}"
                 img.insert_before(soup.new_tag("br"))
@@ -454,6 +459,8 @@ class HtmlProcessor:
 
         if len(valid_images) == 1 or executor_factory is None:
             for img, img_src in valid_images:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 filename = self.image_handler.download_image(
                     url=img_src,
                     folder=image_folder,
@@ -465,11 +472,15 @@ class HtmlProcessor:
                 _apply_download_result(img, filename)
             return
 
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         executor = executor_factory()
-        tasks = [
-            (
-                img,
-                executor.submit(
+        tasks = []
+        try:
+            for img, img_src in valid_images:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                future = executor.submit(
                     self.image_handler.download_image,
                     url=img_src,
                     folder=image_folder,
@@ -477,14 +488,24 @@ class HtmlProcessor:
                     filename_prefix=f"img_b{branch_id}",
                     event_sink=self.event_sink,
                     operation_id=self.operation_id,
-                ),
-            )
-            for img, img_src in valid_images
-        ]
+                )
+                tasks.append((img, future))
 
-        for img, future in tasks:
-            filename = future.result()
-            _apply_download_result(img, filename)
+            for img, future in tasks:
+                while True:
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
+                    done, _ = wait((future,), timeout=0.1)
+                    if done:
+                        break
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                filename = future.result()
+                _apply_download_result(img, filename)
+        except OperationCancelledError:
+            for _, future in tasks:
+                future.cancel()
+            raise
 
     def convert_br_to_paragraphs(self, soup: BeautifulSoup) -> str:
         """Замена разрывов строк <br> вне абзацев на абзацы <p>...</p>."""
@@ -989,6 +1010,9 @@ class ChapterLoader:
         executor_factory: Optional[Callable[[], ThreadPoolExecutor]] = None,
     ) -> Dict[str, Any]:
         """Загрузка, кэширование и подготовка содержимого одной главы."""
+        event = self.api.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         ch_info = ch_data.get("chapter", {}) if isinstance(ch_data, Mapping) else {}
         branch = ch_data.get("branch") if isinstance(ch_data, Mapping) else None
 
@@ -1021,6 +1045,8 @@ class ChapterLoader:
                     chapter_name = cached_name
 
         if raw_html is None:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
             raw_html, fetched_name = self._fetch_chapter_html(novel_info, volume, number, branch_id)
             if fetched_name:
                 chapter_name = fetched_name
@@ -1029,6 +1055,8 @@ class ChapterLoader:
                     novel_id, branch_id, volume, number, chapter_name, raw_html
                 )
 
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         if executor_factory is not None:
             processed_html = self._prepare_chapter_content(
                 raw_html, image_folder, branch_id, executor_factory=executor_factory
@@ -1036,6 +1064,8 @@ class ChapterLoader:
         else:
             processed_html = self._prepare_chapter_content(raw_html, image_folder, branch_id)
 
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         if self.options.add_translator and isinstance(branch, (dict, Mapping)):
             translator_str = "Переводчик: " + format_team_names(branch)
             translator_html = (
@@ -1044,6 +1074,8 @@ class ChapterLoader:
             )
             processed_html = translator_html + processed_html
 
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         return {
             "volume": volume,
             "canonical_volume": canonical_volume,

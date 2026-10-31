@@ -186,6 +186,9 @@ class ImageHandler:
         operation_id: Optional[str] = None,
     ) -> Optional[str]:
         """Скачивание, обработка и сохранение изображения."""
+        event = self.api.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
             event_sink = ContextEventSink(
@@ -202,11 +205,15 @@ class ImageHandler:
             with self._state_lock:
                 cached_name = self.url_cache.get(cache_key)
             if cached_name and os.path.exists(os.path.join(folder, cached_name)):
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 return cached_name
 
             if self.options and self.options.cache_chapters:
                 folder_basename = os.path.basename(os.path.normpath(folder))
                 entry = self.persistent_cache.get_cached_image(folder_basename, url)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 if entry:
                     candidate_path = os.path.join(folder, entry["filename"])
                     try:
@@ -217,6 +224,8 @@ class ImageHandler:
                         if on_disk_size == entry["size"]:
                             with self._state_lock:
                                 self.url_cache[cache_key] = entry["filename"]
+                            if event.is_set():
+                                raise OperationCancelledError("Операция отменена")
                             return entry["filename"]
                         else:
                             try:
@@ -238,6 +247,8 @@ class ImageHandler:
             and not self.options.cache_chapters
         )
 
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         try:
             content, content_type, early_match = self._fetch_image(
                 url,
@@ -247,6 +258,8 @@ class ImageHandler:
                 operation_id=operation_id,
             )
         except (requests.exceptions.RequestException, ValueError) as e:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
             if event_sink:
                 event_sink.emit(
                     ImageWarningEvent(
@@ -257,14 +270,20 @@ class ImageHandler:
                 )
             return None
 
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         if early_match:
             with self._state_lock:
                 self.url_cache[cache_key] = early_match
             if deduplicate:
                 self._save_to_persistent_cache(folder, url, early_match)
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
             return early_match
 
         ext = self._validate_and_get_extension(content, url, event_sink=event_sink, operation_id=operation_id)
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
         if not ext:
             return None
 
@@ -282,6 +301,8 @@ class ImageHandler:
             )
             if can_deduplicate_raw:
                 raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 target_filename: Optional[str] = None
                 with self._state_lock:
                     if raw_full_hash in self.hash_to_filename:
@@ -294,131 +315,154 @@ class ImageHandler:
 
                 if target_filename:
                     self._save_to_persistent_cache(folder, url, target_filename)
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
                     return target_filename
 
         temp_name = f"temp_{secrets.token_hex(8)}{ext}"
         temp_path = os.path.join(folder, temp_name)
+        temp_paths = {temp_path}
+        if ext.lower() in (".webp", ".bmp"):
+            temp_paths.add(os.path.splitext(temp_path)[0] + ".jpg")
 
-        with open(temp_path, "wb") as f:
-            f.write(content)
+        try:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            with open(temp_path, "wb") as f:
+                f.write(content)
 
-        processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
-        content_is_current = (processed_path == temp_path)
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
+            content_is_current = (processed_path == temp_path)
 
-        if compression_enabled:
-            was_compressed = self._compress_image(
-                processed_path, processed_path, event_sink=event_sink, operation_id=operation_id
-            )
-            if was_compressed:
-                content_is_current = False
-
-        if deduplicate:
-            if content_is_current:
-                processed_size = len(content)
-                if raw_full_hash is None:
-                    raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
-                file_hash = raw_full_hash
-                processed_partial_hash = raw_partial_hash
-            else:
-                try:
-                    processed_size = os.path.getsize(processed_path)
-                except OSError:
-                    processed_size = -1
-
-                file_hash, processed_partial_hash = self._get_full_and_partial_hash(
-                    processed_path, event_sink=event_sink, operation_id=operation_id
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            if compression_enabled:
+                was_compressed = self._compress_image(
+                    processed_path, processed_path, event_sink=event_sink, operation_id=operation_id
                 )
+                if was_compressed:
+                    content_is_current = False
 
-            if processed_size > 0:
-                with self._state_lock:
-                    size_files = list(self.size_to_filenames.get(processed_size, []))
-                    known_names = set(self.hash_to_filename.values())
-                    unhashed_files = [fn for fn in size_files if fn not in known_names]
-
-                new_hashes = {}
-                for fn in unhashed_files:
-                    p = os.path.join(folder, fn)
-                    if os.path.exists(p):
-                        h = self._get_file_hash(p, event_sink=event_sink, operation_id=operation_id)
-                        if h:
-                            new_hashes[h] = fn
-
-                if new_hashes:
-                    with self._state_lock:
-                        for h, fn in new_hashes.items():
-                            self.hash_to_filename.setdefault(h, fn)
-
-        match_filename: Optional[str] = None
-        final_name: Optional[str] = None
-
-        with self._state_lock:
-            if deduplicate and file_hash and file_hash in self.hash_to_filename:
-                candidate_target = self.hash_to_filename[file_hash]
-                target_path = os.path.join(folder, candidate_target)
-                if os.path.exists(target_path):
-                    self.url_cache[cache_key] = candidate_target
-                    match_filename = candidate_target
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            if deduplicate:
+                if content_is_current:
+                    processed_size = len(content)
+                    if raw_full_hash is None:
+                        raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
+                    file_hash = raw_full_hash
+                    processed_partial_hash = raw_partial_hash
                 else:
-                    del self.hash_to_filename[file_hash]
-
-            if match_filename is None:
-                if filename:
-                    _, ext = os.path.splitext(processed_path)
-                    final_name = f"{filename}{ext}"
-                else:
-                    _, ext = os.path.splitext(processed_path)
-                    self._init_counter(folder, filename_prefix)
-                    counter = self.image_counters[filename_prefix]
-                    self.image_counters[filename_prefix] = counter + 1
-                    final_name = f"{filename_prefix}_{counter}{ext}"
-
-                final_path = os.path.join(folder, final_name)
-                if os.path.exists(processed_path) and processed_path != final_path:
                     try:
-                        os.replace(processed_path, final_path)
-                    except OSError as e:
-                        if event_sink:
-                            event_sink.emit(
-                                ImageWarningEvent(
-                                    operation_id=operation_id,
-                                    reason=f"Не удалось заменить изображение {processed_path} -> {final_path}: {e}",
-                                    filename=final_name,
-                                )
-                            )
-                        if os.path.exists(processed_path):
-                            try:
-                                os.remove(processed_path)
-                            except OSError:
-                                pass
+                        processed_size = os.path.getsize(processed_path)
+                    except OSError:
+                        processed_size = -1
+
+                    file_hash, processed_partial_hash = self._get_full_and_partial_hash(
+                        processed_path, event_sink=event_sink, operation_id=operation_id
+                    )
+
+                if processed_size > 0:
+                    with self._state_lock:
+                        size_files = list(self.size_to_filenames.get(processed_size, []))
+                        known_names = set(self.hash_to_filename.values())
+                        unhashed_files = [fn for fn in size_files if fn not in known_names]
+
+                    new_hashes = {}
+                    for fn in unhashed_files:
+                        if event.is_set():
+                            raise OperationCancelledError("Операция отменена")
+                        p = os.path.join(folder, fn)
+                        if os.path.exists(p):
+                            h = self._get_file_hash(p, event_sink=event_sink, operation_id=operation_id)
+                            if h:
+                                new_hashes[h] = fn
+
+                    if new_hashes:
+                        with self._state_lock:
+                            for h, fn in new_hashes.items():
+                                self.hash_to_filename.setdefault(h, fn)
+
+            match_filename: Optional[str] = None
+            final_name: Optional[str] = None
+
+            with self._state_lock:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                if deduplicate and file_hash and file_hash in self.hash_to_filename:
+                    candidate_target = self.hash_to_filename[file_hash]
+                    target_path = os.path.join(folder, candidate_target)
+                    if os.path.exists(target_path):
+                        self.url_cache[cache_key] = candidate_target
+                        match_filename = candidate_target
+                    else:
+                        del self.hash_to_filename[file_hash]
+
+                if match_filename is None:
+                    if filename:
+                        _, ext = os.path.splitext(processed_path)
+                        final_name = f"{filename}{ext}"
+                    else:
+                        _, ext = os.path.splitext(processed_path)
+                        self._init_counter(folder, filename_prefix)
+                        counter = self.image_counters[filename_prefix]
+                        self.image_counters[filename_prefix] = counter + 1
+                        final_name = f"{filename_prefix}_{counter}{ext}"
+
+                    final_path = os.path.join(folder, final_name)
+                    if not os.path.exists(processed_path):
                         return None
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
+                    if processed_path != final_path:
+                        try:
+                            os.replace(processed_path, final_path)
+                        except OSError as e:
+                            if event.is_set():
+                                raise OperationCancelledError("Операция отменена")
+                            if event_sink:
+                                event_sink.emit(
+                                    ImageWarningEvent(
+                                        operation_id=operation_id,
+                                        reason=f"Не удалось заменить изображение {processed_path} -> {final_path}: {e}",
+                                        filename=final_name,
+                                    )
+                                )
+                            return None
 
-                if deduplicate:
-                    self.url_cache[cache_key] = final_name
-                    if file_hash:
-                        self.hash_to_filename[file_hash] = final_name
-                        if processed_size > 0:
-                            if processed_size not in self.size_to_filenames:
-                                self.size_to_filenames[processed_size] = []
-                            if final_name not in self.size_to_filenames[processed_size]:
-                                self.size_to_filenames[processed_size].append(final_name)
+                    temp_paths.discard(final_path)
+                    if deduplicate:
+                        self.url_cache[cache_key] = final_name
+                        if file_hash:
+                            self.hash_to_filename[file_hash] = final_name
+                            if processed_size > 0:
+                                if processed_size not in self.size_to_filenames:
+                                    self.size_to_filenames[processed_size] = []
+                                if final_name not in self.size_to_filenames[processed_size]:
+                                    self.size_to_filenames[processed_size].append(final_name)
 
-                    self.partial_hash_to_filename[(len(content), raw_partial_hash)] = final_name
-                    if processed_size > 0 and processed_partial_hash:
-                        self.partial_hash_to_filename[(processed_size, processed_partial_hash)] = final_name
+                        self.partial_hash_to_filename[(len(content), raw_partial_hash)] = final_name
+                        if processed_size > 0 and processed_partial_hash:
+                            self.partial_hash_to_filename[(processed_size, processed_partial_hash)] = final_name
 
-        if match_filename:
-            if os.path.exists(processed_path):
+            if match_filename:
+                self._save_to_persistent_cache(folder, url, match_filename)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                return match_filename
+
+            if deduplicate:
+                self._save_to_persistent_cache(folder, url, final_name)
+
+            return final_name
+        finally:
+            for path in temp_paths:
                 try:
-                    os.remove(processed_path)
+                    os.remove(path)
                 except OSError:
                     pass
-            self._save_to_persistent_cache(folder, url, match_filename)
-            return match_filename
-
-        if deduplicate:
-            self._save_to_persistent_cache(folder, url, final_name)
-
-        return final_name
 
     def _fetch_image(
         self,
@@ -429,10 +473,13 @@ class ImageHandler:
         operation_id: Optional[str] = None,
     ) -> Tuple[bytes, Optional[str], Optional[str]]:
         """Скачивание содержимого изображения и его Content-Type с повторными попытками."""
+        event = self.api.cancellation_event
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
         def fetch():
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
             full_url = self.api.site_url.rstrip("/") + url if url.startswith("/") else url
 
             try:
@@ -453,17 +500,21 @@ class ImageHandler:
             limiter = None
             if is_trusted_host:
                 limiter = self.api.rate_limiter if is_api_host else self.api.image_limiter
-                req_id = limiter.acquire(self.api.cancellation_event)
+                req_id = limiter.acquire(event)
 
-            if self.api.cancellation_event.is_set():
+            if event.is_set():
                 raise OperationCancelledError
 
             response = self.api.session.get(
                 full_url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True
             )
             try:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 if req_id is not None and limiter is not None:
                     limiter.observe(response, req_id)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 response.raise_for_status()
 
                 declared = response.headers.get("Content-Length")
@@ -489,7 +540,16 @@ class ImageHandler:
                 buf = bytearray()
                 match_result: Optional[str] = None
                 checked_prefix = partial_hash_cache is None or declared_size is None
-                for chunk in response.iter_content(64 * 1024):
+                chunks = response.iter_content(8 * 1024)
+                while True:
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration:
+                        break
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
                     buf.extend(chunk)
 
                     if not checked_prefix and len(buf) >= PARTIAL_HASH_BYTES:
@@ -499,15 +559,25 @@ class ImageHandler:
                         if match_result and declared_size is not None:
                             remaining = declared_size - len(buf)
                             if remaining >= EARLY_ABORT_MIN_REMAINING_BYTES:
+                                if event.is_set():
+                                    raise OperationCancelledError("Операция отменена")
                                 return bytes(buf), content_type, match_result
 
                     if len(buf) > MAX_IMAGE_BYTES:
                         raise ValueError("Изображение превысило лимит размера")
 
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 if not checked_prefix:
                     match_result = check_prefix_match(bytes(buf))
 
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 return bytes(buf), content_type, match_result
+            except requests.exceptions.RequestException:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                raise
             finally:
                 response.close()
 

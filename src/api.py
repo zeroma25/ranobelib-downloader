@@ -730,7 +730,10 @@ class RanobeLibAPI:
             if event.is_set():
                 raise OperationCancelledError("Операция отменена")
             try:
-                return func(*args, **call_kwargs)
+                result = func(*args, **call_kwargs)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                return result
             except requests.exceptions.HTTPError as e:
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
@@ -800,6 +803,50 @@ class RanobeLibAPI:
 
         return None
 
+    def _get_buffered_response(
+        self,
+        session: requests.Session,
+        url: str,
+        req_id: int,
+        cancel_event: threading.Event,
+        **get_kwargs: Any,
+    ) -> requests.Response:
+        """Полное чтение ответа с кооперативной отменой и сохранением семантики JSON в Requests."""
+        response = None
+        try:
+            if cancel_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            response = session.get(url, stream=True, **get_kwargs)
+            if cancel_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            self.rate_limiter.observe(response, req_id)
+
+            content = bytearray()
+            chunks = response.iter_content(8 * 1024)
+            while True:
+                if cancel_event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                try:
+                    chunk = next(chunks)
+                except StopIteration:
+                    break
+                if cancel_event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                content.extend(chunk)
+            if cancel_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+
+            response._content = bytes(content)
+            response._content_consumed = True
+            return response
+        except requests.exceptions.RequestException:
+            if cancel_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            raise
+        finally:
+            if response is not None:
+                response.close()
+
     def _perform_request(
         self,
         url: str,
@@ -825,15 +872,21 @@ class RanobeLibAPI:
             if auth_token is not None:
                 get_kwargs["auth"] = DomainRestrictedAuth(auth_token)
 
-            response = session.get(url, **get_kwargs)
-            self.rate_limiter.observe(response, req_id)
+            response = self._get_buffered_response(session, url, req_id, event, **get_kwargs)
             if event.is_set():
                 raise OperationCancelledError("Операция отменена")
 
             effective_auto_refresh = auto_refresh if auth_token is None else False
             if response.status_code == 401 and self.token_refresh_callback and effective_auto_refresh:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 logger.info("Токен недействителен. Попытка обновления...")
-                if self._refresh_token_once(request_generation):
+                try:
+                    refreshed = self._refresh_token_once(request_generation)
+                finally:
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
+                if refreshed:
                     logger.info("Токен обновлен. Повторяем запрос...")
                     if event.is_set():
                         raise OperationCancelledError("Операция отменена")
@@ -841,8 +894,7 @@ class RanobeLibAPI:
                     if event.is_set():
                         raise OperationCancelledError("Операция отменена")
                     session, _ = self._get_session_and_generation()
-                    response = session.get(url, **get_kwargs)
-                    self.rate_limiter.observe(response, req_id)
+                    response = self._get_buffered_response(session, url, req_id, event, **get_kwargs)
                     if event.is_set():
                         raise OperationCancelledError("Операция отменена")
                 else:
