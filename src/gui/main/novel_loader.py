@@ -10,15 +10,18 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from ...api import OperationCancelledError, RanobeLibAPI
+from ...cache import ChapterCache
 from ...novel_service import (
     LicensedContentError,
     NoChaptersError,
     NovelLoadError,
     NovelNotFoundError,
     NovelService,
+    get_novel_display_name,
     get_novel_title_parts,
 )
 from ...parser import RanobeLibParser
+from ..chapters.model import PreparedChapters, prepare_chapters
 from ..utils import set_widget_property, show_error_message
 
 if TYPE_CHECKING:
@@ -43,7 +46,7 @@ def _safe_get(obj: Any, attr: str, default: Any = None) -> Any:
 class NovelInfoWorker(QThread):
     """Рабочий поток для загрузки информации о новелле"""
 
-    info_loaded = pyqtSignal(dict, list, object)
+    info_loaded = pyqtSignal(dict, object, object)
     error = pyqtSignal(str)
     cancelled = pyqtSignal()
 
@@ -56,6 +59,7 @@ class NovelInfoWorker(QThread):
         thumb_cache: dict,
         novel_service: Optional[NovelService] = None,
         cancel_event: Optional[threading.Event] = None,
+        cache: Optional[ChapterCache] = None,
     ):
         super().__init__()
         self.api = api
@@ -65,6 +69,8 @@ class NovelInfoWorker(QThread):
         self.thumb_cache = thumb_cache
         self.novel_service = novel_service if novel_service is not None else NovelService(api)
         self.cancel_event = cancel_event if cancel_event is not None else threading.Event()
+        self.cache = cache
+        self.prepared_chapters: Optional[PreparedChapters] = None
 
     def cancel(self) -> None:
         """Идемпотентный запрос отмены операции."""
@@ -122,6 +128,19 @@ class NovelInfoWorker(QThread):
                         logger.warning("Не удалось загрузить миниатюру обложки: %s", e)
 
             self._check_cancelled()
+            self.prepared_chapters = prepare_chapters(novel_info, chapters_data)
+            self._check_cancelled()
+            novel_id = str(novel_info.get("id", ""))
+            if self.cache is not None:
+                self.prepared_chapters.cached_chapters = set()
+            if self.cache is not None and chapters_data and novel_id:
+                self.cache.save_novel_info(novel_id, get_novel_display_name(novel_info))
+                self._check_cancelled()
+                try:
+                    self.prepared_chapters.cached_chapters = self.cache.get_cached_chapters(novel_id)
+                except Exception:
+                    self.prepared_chapters.cached_chapters = set()
+                self._check_cancelled()
             self.info_loaded.emit(novel_info, chapters_data, thumb_b64)
         except OperationCancelledError:
             self.cancelled.emit()
@@ -136,14 +155,28 @@ class NovelLoaderController:
 
     def __init__(self, window: "MainWindow"):
         self.window = window
+        self._population_worker: Optional[Any] = None
+        self._finished_worker: Optional[Any] = None
 
     def cancel_novel_loading(self) -> None:
         """Запрос отмены загрузки информации о новелле."""
         worker = _safe_get(self.window, "novel_info_worker")
         if worker is not None:
-            if worker.is_cancelled():
-                return
             shutting_down = bool(_safe_get(self.window, "_close_requested", False))
+            if self._population_worker is worker:
+                self._population_worker = None
+                chapters_widget = _safe_get(self.window, "chapters_widget")
+                if chapters_widget:
+                    chapters_widget.cancel_population()
+                if not shutting_down:
+                    self._clear_novel("Загрузка отменена", state="")
+                    self.on_novel_info_cancelled(worker=worker)
+                worker.cancel()
+                self._finish_loading_if_ready(worker)
+                return
+            if worker.is_cancelled():
+                self._finish_loading_if_ready(worker)
+                return
             if not shutting_down:
                 url_input = _safe_get(self.window, "url_input")
                 if url_input:
@@ -208,7 +241,9 @@ class NovelLoaderController:
             slug,
             is_authenticated,
             cover_cache,
+            cache=_safe_get(chapters_widget, "cache"),
         )
+        self._finished_worker = None
         self.window.novel_info_worker = worker
         recent_novels_menu = _safe_get(self.window, "_recent_novels_menu")
         if recent_novels_menu:
@@ -246,6 +281,21 @@ class NovelLoaderController:
         current_worker = _safe_get(self.window, "novel_info_worker")
         if worker is not None and worker is not current_worker:
             return
+        self._finished_worker = current_worker
+        if _safe_get(self.window, "_close_requested", False):
+            self._population_worker = None
+            chapters_widget = _safe_get(self.window, "chapters_widget")
+            if chapters_widget:
+                chapters_widget.cancel_population()
+        self._finish_loading_if_ready(current_worker)
+
+    def _finish_loading_if_ready(self, worker: Optional[Any]) -> None:
+        """Завершает операцию, когда поток остановлен, а наполнение интерфейса завершено или отменено."""
+        if worker is not _safe_get(self.window, "novel_info_worker"):
+            return
+        if self._finished_worker is not worker or self._population_worker is not None:
+            return
+        self._finished_worker = None
         self.window.novel_info_worker = None
         if _safe_get(self.window, "_close_requested", False):
             self.window.close()
@@ -340,12 +390,50 @@ class NovelLoaderController:
             info_button.setVisible(True)
 
         chapters_widget = _safe_get(self.window, "chapters_widget")
+        source_worker = worker if worker is not None else current_worker
         if chapters_widget:
             api = _safe_get(self.window, "api")
             parser = _safe_get(self.window, "parser")
             image_handler = _safe_get(self.window, "image_handler")
             chapters_widget.set_api_components(api, parser, image_handler)
+            if source_worker is not None:
+                self._population_worker = source_worker
+                try:
+                    chapters_widget.update_chapters(
+                        novel_info, chapters_data,
+                        prepared=_safe_get(source_worker, "prepared_chapters"),
+                        incremental=True,
+                        on_finished=lambda error, w=source_worker: self._on_population_finished(w, error),
+                    )
+                except Exception as exc:
+                    logger.exception("Не удалось начать заполнение списка глав")
+                    self._on_population_finished(source_worker, str(exc) or type(exc).__name__)
+                return
             chapters_widget.update_chapters(novel_info, chapters_data)
+
+        self._on_novel_ready(source_worker)
+
+    def _on_population_finished(self, worker: Any, error: Optional[str]) -> None:
+        if worker is not self._population_worker or worker is not _safe_get(self.window, "novel_info_worker"):
+            return
+        self._population_worker = None
+        if not _safe_get(self.window, "_close_requested", False):
+            if worker.is_cancelled():
+                self._clear_novel("Загрузка отменена", state="")
+                self.on_novel_info_cancelled(worker=worker)
+            elif error is not None:
+                self.window.novel_info = None
+                self.on_novel_info_error(error, worker=worker)
+            else:
+                self._on_novel_ready(worker)
+            chapters_widget = _safe_get(self.window, "chapters_widget")
+            if chapters_widget:
+                chapters_widget.download_button.setEnabled(False)
+        self._finish_loading_if_ready(worker)
+
+    def _on_novel_ready(self, source_worker: Optional[Any]) -> None:
+        novel_info = _safe_get(self.window, "novel_info")
+        chapters_data = _safe_get(self.window, "chapters_data")
 
         statusbar = _safe_get(self.window, "statusbar")
         if statusbar:
@@ -353,7 +441,6 @@ class NovelLoaderController:
 
         recent_novels_menu = _safe_get(self.window, "_recent_novels_menu")
         if novel_info and chapters_data and recent_novels_menu:
-            source_worker = worker if worker is not None else current_worker
             saved = recent_novels_menu.record_novel(
                 novel_info, requested_slug=_safe_get(source_worker, "slug"),
             )
@@ -380,6 +467,10 @@ class NovelLoaderController:
         if _safe_get(self.window, "novel_info") is not None:
             return
 
+        self._clear_novel(error_message)
+
+    def _clear_novel(self, message: str, state: str = "error") -> None:
+        """Очищает незавершённые данные новеллы и соответствующие элементы интерфейса."""
         if hasattr(self.window, "__dict__"):
             self.window.__dict__["_current_thumb_b64"] = None
         else:
@@ -391,8 +482,8 @@ class NovelLoaderController:
 
         novel_title_label = _safe_get(self.window, "novel_title_label")
         if novel_title_label:
-            novel_title_label.setText(error_message)
-            set_widget_property(novel_title_label, "state", "error")
+            novel_title_label.setText(message)
+            set_widget_property(novel_title_label, "state", state)
 
         novel_subtitle_label = _safe_get(self.window, "novel_subtitle_label")
         if novel_subtitle_label:

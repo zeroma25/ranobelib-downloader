@@ -3,7 +3,7 @@
 """
 
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from PyQt6.QtCore import (
     QEvent,
@@ -16,13 +16,7 @@ from PyQt6.QtCore import (
     QVariant,
     pyqtSignal,
 )
-from PyQt6.QtGui import (
-    QCursor,
-    QIcon,
-    QKeyEvent,
-    QMouseEvent,
-    QResizeEvent,
-)
+from PyQt6.QtGui import QCursor, QIcon, QKeyEvent, QMouseEvent, QResizeEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QMenu,
@@ -231,6 +225,7 @@ class ChapterTree(QTreeWidget):
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.setAllColumnsShowFocus(True)
+        self.setUniformRowHeights(True)
         self.itemChanged.connect(self._on_item_changed)
 
         self.delegate = ChapterItemDelegate(self)
@@ -420,6 +415,17 @@ class ChapterTree(QTreeWidget):
         cached_chapters: Optional[Set[Tuple[str, str, str]]] = None,
     ):
         """Обновление дерева глав на основе данных о томах и главах."""
+        for _ in self.iter_update_chapters_tree(volumes_data, chapters_state, cached_chapters):
+            pass
+
+    def iter_update_chapters_tree(
+        self,
+        volumes_data: Dict[str, List[tuple]],
+        chapters_state: Optional[Dict[tuple, Qt.CheckState]] = None,
+        cached_chapters: Optional[Set[Tuple[str, str, str]]] = None,
+    ) -> Iterator[None]:
+        """Создаёт элементы по одной главе, позволяя возвращать управление циклу событий Qt."""
+        self._stats_update_timer.stop()
         self._capture_expanded_state()
 
         if chapters_state:
@@ -592,6 +598,8 @@ class ChapterTree(QTreeWidget):
                             self._sync_marker_states_for_row(ch_item)
                             vol_item.addChild(ch_item)
 
+                        yield
+
                     top_level_items.append(vol_item)
 
                 self.addTopLevelItems(top_level_items)
@@ -609,6 +617,7 @@ class ChapterTree(QTreeWidget):
                         chapter_item.setExpanded(
                             self._expanded_state.get(chapter_expanded_key, False) if chapter_expanded_key else False
                         )
+                        yield
         finally:
             self.setUpdatesEnabled(prev_updates)
 

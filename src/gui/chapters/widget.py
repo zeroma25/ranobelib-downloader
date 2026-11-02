@@ -4,7 +4,7 @@
 
 import logging
 import time
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
 
 from PyQt6.QtCore import QPoint, QTimer, Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -17,20 +17,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...branches import (
-    branch_sort_key,
-    compute_natural_branch_order,
-    extract_branch_id,
-    extract_team_names,
-    get_formatted_branches_with_teams,
-)
+from ...branches import branch_sort_key
 from ...cache import ChapterCache
 from ...novel_service import get_novel_display_name
-from ..branch_visual import (
-    BRANCH_SHAPES,
-    BranchVisualSpec,
-)
-from ..tree import ChapterTree
+from ..branch_visual import BRANCH_SHAPES, BranchVisualSpec
 from ..filter import TranslationFilterWidget
 from ..resources import (
     SVG_DESELECT_ALL,
@@ -40,21 +30,19 @@ from ..resources import (
 )
 from ..settings_widget import SettingsWidget
 from ..theme import get_current_tokens, get_theme_manager
-from ..widgets import (
-    create_horizontal_separator,
-    create_icon_button,
-)
+from ..tree import ChapterTree
+from ..widgets import create_horizontal_separator, create_icon_button
 from .empty_state import EmptyStateOverlay
 from .model import (
     BRANCH_PRIORITY_FALLBACK,
     PrecomputedChapter,
-    build_indexed_volumes,
-    compute_range_ordered_pairs,
-    merge_duplicate_chapters,
+    PreparedChapters,
+    prepare_chapters,
 )
 from .range_popup import ChapterRangePopup, ChapterSearchLineEdit
 
 logger = logging.getLogger(__name__)
+_POPULATION_BUDGET_SECONDS = 0.008
 
 
 class ChaptersWidget(QWidget):
@@ -82,6 +70,12 @@ class ChaptersWidget(QWidget):
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(25)
         self._filter_timer.timeout.connect(self._update_chapters_tree)
+        self._population_timer = QTimer(self)
+        self._population_timer.setSingleShot(True)
+        self._population_timer.timeout.connect(self._populate_next_batch)
+        self._population_iterator: Optional[Generator[None, None, None]] = None
+        self._population_finished: Optional[Callable[[Optional[str]], None]] = None
+        self._population_was_enabled = True
         self._shutdown_requested = False
 
         self._setup_ui()
@@ -264,6 +258,7 @@ class ChaptersWidget(QWidget):
 
     def clear(self):
         """Очищает виджет от информации о новелле."""
+        self.cancel_population()
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
         if hasattr(self, "range_popup") and self.range_popup:
@@ -399,6 +394,7 @@ class ChaptersWidget(QWidget):
     def request_shutdown(self) -> None:
         """Запрещает новые операции и останавливает отложенные обновления."""
         self._shutdown_requested = True
+        self.cancel_population()
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
         tree = getattr(self, "chapters_tree", None)
@@ -433,15 +429,90 @@ class ChaptersWidget(QWidget):
 
     def _on_filters_changed(self):
         """Слот для объединения серии сигналов фильтра/поиска через таймер (дебаунс)."""
+        if self.is_populating() or self.is_shutting_down():
+            return
         self._filter_timer.start(25)
 
-    def update_chapters(self, novel_info: Dict[str, Any], chapters_data: List[Dict[str, Any]]):
-        """Обновление списка глав на основе данных новеллы"""
+    def is_populating(self) -> bool:
+        return self._population_iterator is not None
+
+    def cancel_population(self) -> None:
+        """Останавливает порционное построение и восстанавливает состояние сигналов и отрисовки Qt."""
+        self._population_timer.stop()
+        iterator = self._population_iterator
+        self._population_iterator = None
+        self._population_finished = None
+        if iterator is not None:
+            iterator.close()
+            self.setEnabled(self._population_was_enabled)
+
+    def closeEvent(self, event) -> None:
+        self.request_shutdown()
+        super().closeEvent(event)
+
+    def _populate_next_batch(self) -> None:
+        iterator = self._population_iterator
+        if iterator is None or self.is_shutting_down():
+            return
+        deadline = time.perf_counter() + _POPULATION_BUDGET_SECONDS
+        error = None
+        try:
+            while True:
+                next(iterator)
+                if time.perf_counter() >= deadline:
+                    self._population_timer.start(0)
+                    return
+        except StopIteration:
+            pass
+        except Exception as exc:
+            logger.exception("Не удалось заполнить список глав")
+            error = str(exc) or type(exc).__name__
+
+        finished = self._population_finished
+        self.cancel_population()
+        if error is not None:
+            self.clear()
+        self._update_download_summary()
+        if finished is not None:
+            finished(error)
+
+    def update_chapters(
+        self,
+        novel_info: Optional[Dict[str, Any]],
+        chapters_data: Optional[List[Dict[str, Any]]],
+        *,
+        prepared: Optional[PreparedChapters] = None,
+        incremental: bool = False,
+        on_finished: Optional[Callable[[Optional[str]], None]] = None,
+    ) -> None:
+        """Обновляет главы синхронно или порциями на основе предварительно подготовленных данных."""
+        self.cancel_population()
+        if self.is_shutting_down():
+            return
+        if prepared is None:
+            prepared = prepare_chapters(novel_info, chapters_data)
+        iterator = self._iter_update_chapters(novel_info, prepared)
+        if incremental:
+            self._population_was_enabled = self.isEnabled()
+            self.setEnabled(False)
+            self._population_iterator = iterator
+            self._population_finished = on_finished
+            self.download_button.setEnabled(False)
+            self._population_timer.start(0)
+        else:
+            for _ in iterator:
+                pass
+            if on_finished is not None:
+                on_finished(None)
+
+    def _iter_update_chapters(
+        self, novel_info: Optional[Dict[str, Any]], prepared: PreparedChapters
+    ) -> Generator[None, None, None]:
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
 
         self.novel_info = novel_info
-        self.chapters_data = merge_duplicate_chapters(chapters_data)
+        self.chapters_data = prepared.chapters
         self.chapters_state.clear()
         self._indexed_volumes.clear()
         self.search_input.clear()
@@ -452,6 +523,8 @@ class ChaptersWidget(QWidget):
         novel_id = str(novel_info.get("id", "")) if novel_info else ""
         if hasattr(self, "settings_widget") and self.settings_widget:
             self.settings_widget.set_current_novel_id(novel_id)
+
+        yield
 
         if not self.chapters_data:
             self.branches.clear()
@@ -475,17 +548,17 @@ class ChaptersWidget(QWidget):
             return
 
         novel_name = get_novel_display_name(novel_info, fallback_id=novel_id)
-        cached_chapters: Set[Tuple[str, str, str]] = set()
-        if novel_id:
+        cached_chapters = prepared.cached_chapters
+        if cached_chapters is None and novel_id:
             self.cache.save_novel_info(novel_id, str(novel_name))
             try:
                 cached_chapters = self.cache.get_cached_chapters(novel_id)
             except Exception:
                 cached_chapters = set()
 
-        self.chapters_tree.set_cached_chapters(cached_chapters)
-        self.branches = get_formatted_branches_with_teams(novel_info, self.chapters_data)
-        initial_order = compute_natural_branch_order(self.chapters_data, self.branches)
+        self.chapters_tree.set_cached_chapters(cached_chapters or set())
+        self.branches = prepared.branches
+        initial_order = prepared.branch_order
 
         self._branch_shapes = {
             bid: BRANCH_SHAPES[idx % len(BRANCH_SHAPES)]
@@ -493,28 +566,9 @@ class ChaptersWidget(QWidget):
         }
         self.filter_widget.set_branch_shapes(self._branch_shapes)
 
-        branch_team_groups_ordered = {bid: [] for bid in self.branches}
-        seen_per_branch = {bid: set() for bid in self.branches}
-
-        for chapter in self.chapters_data or []:
-            for branch in chapter.get("branches", []) or []:
-                if not isinstance(branch, (dict, Mapping)):
-                    continue
-
-                branch_id = extract_branch_id(branch)
-                display_group = extract_team_names(branch)
-                key_group = tuple(sorted(display_group))
-
-                if key_group not in seen_per_branch.get(branch_id, set()):
-                    if branch_id not in branch_team_groups_ordered:
-                        branch_team_groups_ordered[branch_id] = []
-                        seen_per_branch[branch_id] = set()
-                    branch_team_groups_ordered[branch_id].append(display_group)
-                    seen_per_branch[branch_id].add(key_group)
-
         self.filter_widget.update_filters(
             self.branches,
-            branch_team_groups_ordered,
+            prepared.team_groups,
             branch_order=initial_order,
             branch_shapes=self._branch_shapes,
         )
@@ -535,6 +589,8 @@ class ChaptersWidget(QWidget):
         ]
         self.chapters_tree.set_branch_specs(specs)
 
+        yield
+
         if hasattr(self.chapters_tree, 'set_api_components') and hasattr(self, '_api_components'):
             self.chapters_tree.set_api_components(
                 self._api_components['api'],
@@ -543,10 +599,8 @@ class ChaptersWidget(QWidget):
                 self.novel_info
             )
 
-        self._range_ordered_pairs = compute_range_ordered_pairs(self.chapters_data)
-        self._range_pair_index = {
-            pair: idx for idx, pair in enumerate(self._range_ordered_pairs)
-        }
+        self._range_ordered_pairs = prepared.range_pairs
+        self._range_pair_index = prepared.range_index
         self._range_from_idx = 0 if self._range_ordered_pairs else None
         self._range_to_idx = (len(self._range_ordered_pairs) - 1) if self._range_ordered_pairs else None
 
@@ -555,15 +609,28 @@ class ChaptersWidget(QWidget):
 
         self._update_range_indicator()
 
-        self._indexed_volumes = build_indexed_volumes(
-            self.chapters_data,
-            self.branch_priority,
-            self._range_pair_index,
-        )
+        self._indexed_volumes = prepared.indexed_volumes
+        self.chapters_state = {
+            key: Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            for key, checked in prepared.initial_states.items()
+        }
+        volumes = {}
+        for vol, chapters in self._indexed_volumes.items():
+            entries = [
+                (chapter.chapter_dict, [{"id": t.branch_id, "teams": t.teams} for t in chapter.translations])
+                for chapter in chapters if chapter.translations
+            ]
+            if entries:
+                volumes[vol] = entries
 
         self.chapters_tree.set_chapters_data(self.chapters_data)
-        self._update_chapters_tree()
-        self.chapters_tree.select_default_chapters(branch_priority_order=current_order)
+        self._filter_timer.stop()
+        yield
+        yield from self.chapters_tree.iter_update_chapters_tree(volumes, self.chapters_state)
+        if volumes:
+            self.empty_state_overlay.hide()
+        else:
+            self.empty_state_overlay.show_empty_novel("В главах нет доступных переводов.")
         self._apply_tab_order()
         self.chapters_tree.verticalScrollBar().setValue(0)
 
@@ -713,6 +780,9 @@ class ChaptersWidget(QWidget):
 
     def _update_download_summary(self):
         """Синхронизирует строку-сводку и доступность кнопки скачивания."""
+        if self.is_populating():
+            self.download_button.setEnabled(False)
+            return
         novel_loaded = bool(self.novel_info and self.chapters_data)
         if hasattr(self, "settings_widget") and hasattr(self.settings_widget, "update_download_summary"):
             self.settings_widget.update_download_summary(novel_loaded, self._selected_chapters_count)

@@ -628,6 +628,8 @@ class MainWindow(QMainWindow):
         """Начало процесса загрузки выбранных глав"""
         if _safe_get(self, "_close_requested", False):
             return
+        if _safe_get(self, "novel_info_worker") is not None:
+            return
         novel_info = _safe_get(self, "novel_info")
         chapters_data = _safe_get(self, "chapters_data")
         if not novel_info or not chapters_data:

@@ -4,12 +4,15 @@
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from ...branches import (
     branch_sort_key,
+    compute_natural_branch_order,
     extract_branch_id,
     extract_team_names,
+    get_default_branch_chapters,
+    get_formatted_branches_with_teams,
     parse_chapter_number,
     parse_volume_number,
 )
@@ -40,6 +43,21 @@ class PrecomputedChapter:
     translations: List[PrecomputedTranslation]
     search_text: str
     order_index: int = 0
+
+
+@dataclass
+class PreparedChapters:
+    """Предварительно подготовленные данные для отображения глав в виджетах Qt."""
+
+    chapters: List[Dict[str, Any]]
+    branches: Dict[str, Dict[str, Any]]
+    branch_order: List[str]
+    team_groups: Dict[str, List[Tuple[str, ...]]]
+    range_pairs: List[Tuple[str, str]]
+    range_index: Dict[Tuple[str, str], int]
+    indexed_volumes: Dict[str, List[PrecomputedChapter]]
+    initial_states: Dict[Tuple[str, str, str], bool]
+    cached_chapters: Optional[Set[Tuple[str, str, str]]] = None
 
 
 def merge_duplicate_chapters(
@@ -177,3 +195,53 @@ def build_indexed_volumes(
         )
 
     return indexed_volumes
+
+
+def prepare_chapters(
+    novel_info: Optional[Dict[str, Any]], chapters_data: Optional[List[Dict[str, Any]]]
+) -> PreparedChapters:
+    """Рассчитывает индексы, порядок веток и первоначальный выбор глав без обращения к Qt."""
+    chapters = merge_duplicate_chapters(chapters_data)
+    branches = get_formatted_branches_with_teams(novel_info or {}, chapters)
+    branch_order = compute_natural_branch_order(chapters, branches)
+    team_groups: Dict[str, List[Tuple[str, ...]]] = {bid: [] for bid in branches}
+    seen_groups: Dict[str, Set[Tuple[str, ...]]] = {bid: set() for bid in branches}
+    for chapter in chapters:
+        for branch in chapter.get("branches", []) or []:
+            if not isinstance(branch, (dict, Mapping)):
+                continue
+            bid = extract_branch_id(branch)
+            group = extract_team_names(branch)
+            key = tuple(sorted(group))
+            if key not in seen_groups.setdefault(bid, set()):
+                team_groups.setdefault(bid, []).append(group)
+                seen_groups[bid].add(key)
+
+    range_pairs = compute_range_ordered_pairs(chapters)
+    range_index = {pair: idx for idx, pair in enumerate(range_pairs)}
+    priority = {bid: idx for idx, bid in enumerate(branch_order)}
+    indexed_volumes = build_indexed_volumes(chapters, priority, range_index)
+    allowed = {
+        (chapter.volume, chapter.number): {t.branch_id for t in chapter.translations}
+        for volume in indexed_volumes.values()
+        for chapter in volume
+    }
+    selected = {
+        (
+            str(item["chapter"].get("volume", "0")),
+            str(item["chapter"].get("number", "0")),
+            extract_branch_id(item["branch"]),
+        )
+        for item in get_default_branch_chapters(
+            chapters, allowed_branch_ids=allowed, branch_priority_order=branch_order
+        )
+    }
+    initial_states = {
+        (vol, num, bid): (vol, num, bid) in selected
+        for (vol, num), bids in allowed.items()
+        for bid in bids
+    }
+    return PreparedChapters(
+        chapters, branches, branch_order, team_groups, range_pairs, range_index,
+        indexed_volumes, initial_states,
+    )
