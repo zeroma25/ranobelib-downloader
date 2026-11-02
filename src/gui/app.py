@@ -6,11 +6,13 @@ import logging
 import sys
 import traceback
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from ..cache import build_migration_notice
 from .main import MainWindow
+from .main.shutdown import PHASE_FINALIZED
+from .resources import clear_resources_cache
 from .theme import init_theme
 
 logger = logging.getLogger(__name__)
@@ -81,5 +83,11 @@ def run_gui():
     _notify_migration_result(main_window)
 
     result = app.exec()
-    main_window.api.close_thread_session()
+    try:
+        main_window.api.close_thread_session()
+    finally:
+        if main_window._get_shutdown_controller().phase == PHASE_FINALIZED:
+            main_window.deleteLater()
+            app.sendPostedEvents(main_window, QEvent.Type.DeferredDelete)
+            clear_resources_cache()
     return result

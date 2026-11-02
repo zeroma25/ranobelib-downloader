@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set
 from urllib.parse import urlparse
 
 from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, QUrl
-from PyQt6.QtGui import QIcon, QKeyEvent, QPainter, QPainterPath, QPixmap
+from PyQt6.QtGui import QIcon, QImage, QKeyEvent, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -144,7 +144,7 @@ class AuthWorker(QThread):
 class AvatarLoader(QThread):
     """Рабочий поток для асинхронной загрузки аватара"""
 
-    avatar_loaded = pyqtSignal(QPixmap)
+    avatar_loaded = pyqtSignal(bytes)
     error = pyqtSignal(str)
 
     def __init__(self, url: str, api, parent=None):
@@ -157,10 +157,7 @@ class AvatarLoader(QThread):
         try:
             response = self.api.session.get(self.url, timeout=10)
             response.raise_for_status()
-            pixmap = QPixmap()
-            if not pixmap.loadFromData(response.content):
-                raise ValueError("Не удалось создать QPixmap из полученных данных")
-            self.avatar_loaded.emit(pixmap)
+            self.avatar_loaded.emit(response.content)
         except Exception as e:
             self.error.emit(str(e))
         finally:
@@ -814,10 +811,15 @@ class AuthManager(QObject):
             self._avatar_workers = set()
         self._avatar_workers.add(worker)
 
-        def on_avatar_loaded(avatar_pixmap: QPixmap):
+        def on_avatar_loaded(content: bytes):
             """Обработка успешной загрузки аватара."""
             if self._is_shutting_down():
                 return
+            image = QImage.fromData(content)
+            if image.isNull():
+                on_avatar_error("Не удалось декодировать изображение аватара")
+                return
+            avatar_pixmap = QPixmap.fromImage(image)
             self.raw_avatar_pixmap = avatar_pixmap
             if not _is_widget_alive(target_widget):
                 return
@@ -862,6 +864,7 @@ class AuthManager(QObject):
         worker = self.sender()
         if worker is None:
             return
+        worker.deleteLater()
         workers = getattr(self, "_avatar_workers", None)
         if workers is not None:
             workers.discard(worker)

@@ -656,7 +656,7 @@ class MainWindow(QMainWindow):
         save_dir = settings_widget.get_save_directory()
         if not save_dir:
             selected_dir = QFileDialog.getExistingDirectory(self, "Выберите каталог для сохранения")
-            if not selected_dir:
+            if not selected_dir or _safe_get(self, "_close_requested", False):
                 return
             if not settings_widget.set_save_directory(selected_dir):
                 show_error_message(self, "Ошибка", "Не удалось подготовить выбранный каталог для сохранения")
@@ -665,6 +665,8 @@ class MainWindow(QMainWindow):
 
         options = settings_widget.get_options()
 
+        if _safe_get(self, "_close_requested", False):
+            return
         download_dialog = DownloadDialog(
             novel_info,
             selected_chapters,
@@ -679,7 +681,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         download_dialog.exec()
-        if hasattr(chapters_widget, "refresh_cached_chapters"):
+        if not _safe_get(self, "_close_requested", False) and hasattr(chapters_widget, "refresh_cached_chapters"):
             chapters_widget.refresh_cached_chapters()
 
     def closeEvent(self, event):
@@ -704,6 +706,13 @@ class MainWindow(QMainWindow):
         """Все принадлежащие окну предпросмотры, включая скрытые."""
         try:
             return list(self.findChildren(PreviewDialog))
+        except RuntimeError:
+            return []
+
+    def download_dialogs(self) -> List[DownloadDialog]:
+        """Все принадлежащие окну скачивания, включая скрытые диалоги."""
+        try:
+            return list(self.findChildren(DownloadDialog))
         except RuntimeError:
             return []
 

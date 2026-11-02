@@ -118,6 +118,18 @@ class ShutdownController(QObject):
             if loader is not None:
                 tasks.append(loader)
 
+        for dialog in self.download_dialogs():
+            getter = _safe_attr(dialog, "pending_worker")
+            if not callable(getter):
+                continue
+            try:
+                worker = getter()
+            except Exception:
+                logger.error("Не удалось получить поток скачивания", exc_info=True)
+                continue
+            if worker is not None:
+                tasks.append(worker)
+
         return [task for task in tasks if is_thread_started(task)]
 
     def preview_dialogs(self) -> List[Any]:
@@ -131,11 +143,26 @@ class ShutdownController(QObject):
             logger.error("Не удалось получить список предпросмотров", exc_info=True)
             return []
 
+    def download_dialogs(self) -> List[Any]:
+        """Скачивания, принадлежащие окну, независимо от видимости."""
+        getter = _safe_attr(self.window, "download_dialogs")
+        if not callable(getter):
+            return []
+        try:
+            return list(getter())
+        except Exception:
+            logger.error("Не удалось получить список скачиваний", exc_info=True)
+            return []
+
     def _mark_shutdown(self) -> None:
         try:
             self.window._close_requested = True
         except (AttributeError, RuntimeError):
             logger.error("Не удалось установить флаг закрытия окна", exc_info=True)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.setQuitOnLastWindowClosed(False)
 
         for name in ("auth_manager", "chapters_widget"):
             owner = _safe_attr(self.window, name)
@@ -161,6 +188,9 @@ class ShutdownController(QObject):
 
         for dialog in self.preview_dialogs():
             self._run_named("preview.request_shutdown", _safe_attr(dialog, "request_shutdown"))
+
+        for dialog in self.download_dialogs():
+            self._run_named("download.request_shutdown", _safe_attr(dialog, "request_shutdown"))
 
     def _tick(self) -> None:
         pending = self.pending_tasks()
@@ -227,6 +257,7 @@ class ShutdownController(QObject):
 
         self._run_named("save_settings", _safe_attr(self.window, "_save_settings"))
         self._run_step("закрытие предпросмотров", self._close_previews)
+        self._run_step("закрытие скачиваний", self._close_downloads)
 
         cache = _safe_attr(self.window, "cache")
         self._run_named("cache.close", _safe_attr(cache, "close"))
@@ -245,6 +276,10 @@ class ShutdownController(QObject):
                 self._run_named("preview.finish_shutdown", finish)
             else:
                 self._run_named("preview.close", _safe_attr(dialog, "close"))
+
+    def _close_downloads(self) -> None:
+        for dialog in self.download_dialogs():
+            self._run_named("download.finish_shutdown", _safe_attr(dialog, "finish_shutdown"))
 
     def _close_window(self) -> None:
         try:

@@ -26,6 +26,7 @@ from ...events import ChapterSkippedEvent, EventLevel, FormatFailedEvent, Messag
 from ...img import ImageHandler
 from ...novel_service import get_novel_display_name
 from ...parser import RanobeLibParser
+from ..thread_state import is_thread_started
 from ..utils import open_path, reveal_in_file_manager
 from ..widgets import ElidedLabel
 from .formatters import format_duration, format_log_line, format_log_record, format_log_summary
@@ -69,6 +70,9 @@ class DownloadDialog(QDialog):
         self.download_worker: Optional[DownloadWorker] = None
         self.created_files: List[str] = []
         self._close_requested = False
+        self._pending_result = QDialog.DialogCode.Rejected.value
+        self._dialog_finished = False
+        self._worker_finished = False
         self._cancel_requested = False
         self._is_terminal = False
         self._start_time = time.monotonic()
@@ -372,7 +376,7 @@ class DownloadDialog(QDialog):
 
     def _on_action_button_clicked(self) -> None:
         """Обработка клика по кнопке Отмена / Закрыть."""
-        if not self._is_terminal and self.download_worker and self.download_worker.isRunning():
+        if not self._worker_finished and not self._is_terminal and self.download_worker and self.download_worker.isRunning():
             self._cancel_download()
         else:
             self.close()
@@ -573,9 +577,6 @@ class DownloadDialog(QDialog):
         self.close_btn.setEnabled(True)
         self.close_btn.setDefault(True)
 
-        if self._close_requested and (not self.download_worker or not self.download_worker.isRunning()):
-            self.accept()
-
     def _on_error(self, error_message: str) -> None:
         """Обработка фатальной ошибки."""
         self._sync_log_summary()
@@ -592,12 +593,15 @@ class DownloadDialog(QDialog):
     def _on_worker_thread_finished(self) -> None:
         """Безопасное закрытие окна после фактической остановки QThread."""
         self._sync_log_summary()
+        self._worker_finished = True
+        if self.download_worker is not None:
+            self.download_worker.deleteLater()
         if self._close_requested:
-            self.accept()
+            self.done(self._pending_result)
 
     def _cancel_download(self) -> None:
         """Запрос на отмену загрузки."""
-        if self._is_terminal or (self.download_worker and self.download_worker._service_returned is True):
+        if self._worker_finished or self._is_terminal or (self.download_worker and self.download_worker._service_returned is True):
             return
         if not self._cancel_requested and self.download_worker and self.download_worker.isRunning():
             self._cancel_requested = True
@@ -607,17 +611,49 @@ class DownloadDialog(QDialog):
             self.log_text.appendPlainText(format_log_line(datetime.now().astimezone(), "ИНФО", "Запрошена отмена..."))
 
     def closeEvent(self, event) -> None:
-        """Безопасная обработка закрытия диалога."""
-        if not self._is_terminal and self.download_worker and self.download_worker.isRunning():
-            if not self._close_requested:
+        """Крестик использует тот же протокол, что Esc и done()."""
+        if self._request_close(QDialog.DialogCode.Rejected.value):
+            event.accept()
+        else:
+            event.ignore()
+
+    def reject(self) -> None:
+        self.done(QDialog.DialogCode.Rejected.value)
+
+    def accept(self) -> None:
+        self.done(QDialog.DialogCode.Accepted.value)
+
+    def done(self, result: int) -> None:
+        self._request_close(result)
+
+    def pending_worker(self):
+        """Начатый поток до обработки finished в GUI, включая скрытый диалог."""
+        worker = self.download_worker
+        return worker if not self._worker_finished and is_thread_started(worker) else None
+
+    def request_shutdown(self) -> None:
+        """Запрашивает отмену без ожидания и сохраняет владельца потока."""
+        self.reject()
+        self.hide()
+
+    def finish_shutdown(self) -> None:
+        self.reject()
+
+    def _request_close(self, result: int) -> bool:
+        if self._dialog_finished:
+            return True
+        pending = self.pending_worker() is not None
+        if not self._close_requested:
+            self._pending_result = int(result)
+            if pending:
                 self.log_text.appendPlainText(format_log_line(
                     datetime.now().astimezone(), "ИНФО", "Ожидание завершения фонового потока...",
                 ))
-            self._close_requested = True
+        self._close_requested = True
+        if pending:
             self._cancel_download()
-            event.ignore()
-        elif self._is_terminal and self.download_worker and self.download_worker.isRunning():
-            self._close_requested = True
-            event.ignore()
-        else:
-            super().closeEvent(event)
+            return False
+        self._dialog_finished = True
+        self._timer.stop()
+        super().done(self._pending_result)
+        return True

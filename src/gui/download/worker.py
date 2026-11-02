@@ -155,6 +155,7 @@ class DownloadWorker(QThread):
             self.has_errors = True
             fatal_error = str(e)
         finally:
+            self._service_returned = True
             try:
                 self.api.close_thread_session()
             except Exception as exc:
