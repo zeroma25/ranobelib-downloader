@@ -8,8 +8,10 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
+import time
 import urllib.parse
 import zlib
 from contextlib import closing
@@ -61,6 +63,9 @@ _ROUTE_LEGACY = "legacy"
 
 _ARCHIVE_PREFIX = "legacy-cache-v0-"
 _ARCHIVE_SUFFIX = ".bak"
+
+_TEMP_IMAGES_DIR_PREFIX = "temp_images_"
+_TEMP_IMAGES_TTL_SECONDS = 72 * 60 * 60
 
 
 def build_migration_notice(archive_path: str) -> str:
@@ -247,6 +252,7 @@ class ChapterCache:
         self._migration_archive_path: Optional[str] = None
         self._db_lock = threading.RLock()
         self._init_db()
+        self.cleanup_stale_temp_image_dirs()
 
     def close(self):
         """Закрытие соединения перед выходом."""
@@ -261,6 +267,46 @@ class ChapterCache:
                     shutil.rmtree(self.cache_dir)
                 except OSError:
                     pass
+
+    def cleanup_stale_temp_image_dirs(self) -> None:
+        """Удаление заброшенных временных папок изображений temp_images_* из корня кэша."""
+        cutoff = time.time() - _TEMP_IMAGES_TTL_SECONDS
+        try:
+            with os.scandir(self.cache_dir) as scan:
+                candidates = list(scan)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning(
+                "Не удалось просканировать каталог кэша %s для очистки временных папок: %s",
+                self.cache_dir, exc,
+            )
+            return
+
+        for entry in candidates:
+            path = entry.path
+            try:
+                if not entry.name.startswith(_TEMP_IMAGES_DIR_PREFIX):
+                    continue
+                entry_stat = entry.stat(follow_symlinks=False)
+                if entry.is_symlink():
+                    continue
+                if getattr(entry_stat, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    continue
+                if not stat.S_ISDIR(entry_stat.st_mode):
+                    continue
+                if entry_stat.st_mtime >= cutoff:
+                    continue
+                shutil.rmtree(path)
+                logger.info("Удалена заброшенная временная папка изображений: %s", path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Не удалось удалить заброшенную временную папку %s: %s. "
+                    "Повторная попытка будет выполнена при следующем запуске.",
+                    path, exc,
+                )
 
     @property
     def conn(self) -> sqlite3.Connection:

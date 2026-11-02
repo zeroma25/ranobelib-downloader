@@ -236,6 +236,16 @@ class DownloadService:
                 pass
         ContentProcessor.clear_novel_cache(novel_id)
 
+    @staticmethod
+    def _remove_operation_temp_dir(path: str) -> None:
+        """Удаление уникальной временной папки операции; отсутствие каталога — не ошибка."""
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("Не удалось удалить временную папку операции %s: %s", path, exc)
+
     def execute(
         self,
         request: DownloadRequest,
@@ -249,8 +259,11 @@ class DownloadService:
         """Выполнение сценария загрузки глав и создания книг."""
         novel_info_copy: Dict[str, Any] = copy.deepcopy(dict(request.novel_info))
         novel_id = novel_info_copy.get("id")
-        temp_dir = self.cache.cache_dir
-        operation_id = f"op_{novel_id or '0'}_{uuid.uuid4().hex[:8]}"
+        operation_uuid = uuid.uuid4().hex
+        operation_id = f"op_{novel_id or '0'}_{operation_uuid[:8]}"
+        operation_temp_dir = ChapterCache.resolve_image_dir(
+            self.cache.cache_dir, operation_uuid, is_cached=False
+        )
 
         sinks: List[EventSink] = []
         if event_sink is not None:
@@ -280,7 +293,7 @@ class DownloadService:
         try:
             with self._stage(sink, operation_id, "prepare"):
                 if novel_id is not None:
-                    self.cleanup_temp_folder(novel_id, self.cache)
+                    ContentProcessor.clear_novel_cache(novel_id)
 
                 opts = request.options if request.options is not None else settings.snapshot()
                 if not opts.cache_chapters and len(request.format_ids) == 1 and request.format_ids[0] == "TXT":
@@ -290,11 +303,13 @@ class DownloadService:
                     api=self.api, parser=self.parser, image_handler=self.image_handler,
                     options=opts, cache=self.cache, event_sink=sink, operation_id=operation_id,
                 )
-                source_folder = self.cache.get_image_dir(novel_id, is_cached=opts.cache_chapters)
+                if not opts.cache_chapters:
+                    processor.override_image_folder = operation_temp_dir
                 if opts.cache_chapters and novel_id is not None:
                     novel_name = get_novel_display_name(novel_info_copy, fallback_id=novel_id)
                     self.cache.save_novel_info(str(novel_id), str(novel_name))
                 _, image_folder = processor.file_manager.prepare_dirs(novel_id)
+                source_folder = image_folder
 
                 if not request.cache_only:
                     try:
@@ -360,7 +375,7 @@ class DownloadService:
 
             override_folder = None
             if should_compress_images(opts, request.format_ids, novel_id, request.cache_only):
-                target_folder = self.cache.get_image_dir(novel_id, is_cached=False)
+                target_folder = operation_temp_dir
                 cover_fn = novel_info_copy.get("cover_filename")
                 needed_files = extract_referenced_image_filenames(prepared_chapters, cover_fn)
                 if not needed_files:
@@ -481,8 +496,9 @@ class DownloadService:
                 completed_formats=tuple(completed_formats),
             )
         finally:
+            self._remove_operation_temp_dir(operation_temp_dir)
             if novel_id is not None:
-                self.cleanup_temp_folder(novel_id, temp_dir)
+                ContentProcessor.clear_novel_cache(novel_id)
 
     def execute_cache_only(
         self,
