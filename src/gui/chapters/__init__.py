@@ -12,12 +12,14 @@ from .model import (
     merge_duplicate_chapters,
 )
 from .range_popup import ChapterRangePopup, ChapterSearchLineEdit
+from .start_page import ChaptersStartPage
 from .widget import ChaptersWidget
 
 __all__ = [
     "BRANCH_PRIORITY_FALLBACK",
     "ChapterRangePopup",
     "ChapterSearchLineEdit",
+    "ChaptersStartPage",
     "ChaptersWidget",
     "EmptyStateOverlay",
     "PrecomputedChapter",

@@ -262,7 +262,7 @@ class CursorAdaptiveLineEdit(QLineEdit):
         """Координата X фактического начала области ввода текста."""
         left = float(self.textMargins().left())
         for child in self.children():
-            if isinstance(child, QWidget) and child.isVisible():
+            if isinstance(child, QWidget) and (child.isVisible() or child.isVisibleTo(self)):
                 geom = child.geometry()
                 if geom.center().x() < self.width() / 2:
                     left = max(left, float(geom.right() + 1))
@@ -272,7 +272,7 @@ class CursorAdaptiveLineEdit(QLineEdit):
         """Координата X фактического конца области ввода текста."""
         right = float(self.width() - self.textMargins().right())
         for child in self.children():
-            if isinstance(child, QWidget) and child.isVisible():
+            if isinstance(child, QWidget) and (child.isVisible() or child.isVisibleTo(self)):
                 geom = child.geometry()
                 if geom.center().x() >= self.width() / 2:
                     right = min(right, float(geom.left()))

@@ -106,7 +106,7 @@ class EmptyStateOverlay(QFrame):
 
     def reposition(self) -> None:
         """Центрирует оверлей внутри вьюпорта дерева глав с адаптацией ширины и высоты."""
-        if not self.isVisible() or not self._viewport:
+        if self.isHidden() or not self._viewport:
             return
         margin = 16
         avail = max(160, self._viewport.width() - margin)
@@ -182,6 +182,8 @@ class EmptyStateOverlay(QFrame):
         self._last_filters = (query, range_desc, branches_active)
         self._empty_novel_mode = False
         self._empty_novel_message = None
+        if self.chapters_widget is not None and hasattr(self.chapters_widget, "show_working_page"):
+            self.chapters_widget.show_working_page()
         self._clear_filter_rows()
         self.title_label.setText("Нет глав по заданным фильтрам")
         self.subtitle_label.setText("Измените параметры поиска или сбросьте активные фильтры:")
@@ -220,6 +222,8 @@ class EmptyStateOverlay(QFrame):
         self._last_filters = None
         self._empty_novel_mode = True
         self._empty_novel_message = message
+        if self.chapters_widget is not None and hasattr(self.chapters_widget, "show_working_page"):
+            self.chapters_widget.show_working_page()
         self._clear_filter_rows()
         self.title_label.setText("В этой новелле пока нет глав")
         subtitle = message or "Главы для данного произведения ещё не добавлены или отсутствуют."
@@ -228,11 +232,22 @@ class EmptyStateOverlay(QFrame):
         self.setVisible(True)
         self.reposition()
 
+    def hide(self) -> None:
+        """Скрывает оверлей и очищает запомненное состояние фильтров."""
+        self._last_filters = None
+        self._empty_novel_mode = False
+        self._empty_novel_message = None
+        super().hide()
+
     def update_theme(self) -> None:
         """Обновляет тему иконок и геометрию при смене оформления приложения."""
         self._update_shadow()
-        if not self.isVisible():
+        if self.isHidden():
             return
+        if self.chapters_widget is not None and hasattr(self.chapters_widget, "is_working_page"):
+            if not self.chapters_widget.is_working_page():
+                self.hide()
+                return
         if self._last_filters is not None:
             self.show_for_filters(*self._last_filters)
         elif self._empty_novel_mode:

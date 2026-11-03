@@ -1,4 +1,6 @@
-"""История успешно открытых новелл и её меню в шапке приложения."""
+"""
+История успешно открытых новелл и её меню в шапке приложения.
+"""
 
 import html
 import logging
@@ -51,6 +53,7 @@ class RecentNovelsMenu(FloatingMenu):
 
     novel_selected = pyqtSignal(str)
     clear_requested = pyqtSignal()
+    entries_changed = pyqtSignal()
     MAX_WIDTH = 360
 
     def __init__(
@@ -98,7 +101,9 @@ class RecentNovelsMenu(FloatingMenu):
             old for old in self._entries if old["id"] != entry["id"]
         ][:RECENT_NOVELS_LIMIT - 1]
         self.clear_action.setEnabled(True)
-        return self._save_entries(self._entries)
+        saved = self._save_entries(self._entries)
+        self.entries_changed.emit()
+        return saved
 
     def clear_history(self) -> bool:
         if not self._save_entries([]):
@@ -106,6 +111,7 @@ class RecentNovelsMenu(FloatingMenu):
         self._entries = []
         self.close()
         self._rebuild_menu()
+        self.entries_changed.emit()
         return True
 
     def _save_entries(self, entries: List[Dict[str, str]]) -> bool:
@@ -131,7 +137,6 @@ class RecentNovelsMenu(FloatingMenu):
         self.setMinimumWidth(0)
         self.setMaximumWidth(width)
         metrics = self.fontMetrics()
-        # Ограничение ширины окна не сжимает пункты QMenu: учитываем реальные отступы стиля.
         style = self.style()
         option = QStyleOptionMenuItem()
         option.initFrom(self)

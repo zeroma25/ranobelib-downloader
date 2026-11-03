@@ -593,16 +593,20 @@ QFrame#novelInfoBar QLabel {
     background: transparent;
 }
 
-#novelTitleLabel {
+QFrame#novelInfoBar QLabel#novelTitleLabel {
     color: {{TEXT_PRIMARY}};
+}
+
+QFrame#novelInfoBar QLabel#novelTitleLabel[state="placeholder"] {
+    color: {{TEXT_MUTED}};
+}
+
+QFrame#novelInfoBar QLabel#novelTitleLabel[state="error"] {
+    color: {{ERROR}};
 }
 
 #novelSubtitleLabel {
     color: {{TEXT_SECONDARY}};
-}
-
-#novelTitleLabel[state="error"] {
-    color: {{ERROR}};
 }
 
 /* Кнопка информации о новелле*/
@@ -1713,4 +1717,104 @@ QDialog#downloadDialog QTextEdit#dialogLogViewer {
     border: 1px solid {{BORDER_CARD}};
     border-radius: 4px;
     color: {{TEXT_PRIMARY}};
+}
+
+/* =========================================================================
+   Стартовая область карточки глав (ChaptersStartPage)
+   ========================================================================= */
+
+QLabel#chaptersStartTitle {
+    color: {{TEXT_PRIMARY}};
+    font-size: 14px;
+    font-weight: bold;
+}
+
+QLabel#chaptersStartDescription {
+    color: {{TEXT_SECONDARY}};
+    font-size: 12px;
+}
+
+QLabel#chaptersStartError {
+    color: {{ERROR}};
+    font-size: 12px;
+}
+
+QProgressBar#chaptersStartProgressBar {
+    background-color: {{BORDER_SUBTLE}};
+    border: none;
+    border-radius: 2px;
+}
+
+QProgressBar#chaptersStartProgressBar::chunk {
+    background-color: {{ACCENT}};
+    border-radius: 2px;
+}
+
+QPushButton#chaptersStartRetryBtn {
+    background-color: {{SURFACE_CONTROL}};
+    border: 1px solid {{BORDER_CONTROL}};
+    border-radius: 4px;
+    padding: 6px 16px;
+    color: {{TEXT_PRIMARY}};
+    font-weight: 500;
+}
+
+QPushButton#chaptersStartRetryBtn:hover {
+    background-color: {{SURFACE_HOVER}};
+    border-color: {{BORDER_HOVER}};
+}
+
+QPushButton#chaptersStartRetryBtn:pressed {
+    background-color: {{SURFACE_PRESSED}};
+}
+
+QPushButton#chaptersStartRetryBtn:focus {
+    border-color: {{BORDER_FOCUS}};
+}
+
+QPushButton#chaptersStartRetryBtn:disabled {
+    background-color: {{SURFACE_DISABLED}};
+    color: {{TEXT_DISABLED}};
+    border-color: {{BORDER_DISABLED}};
+}
+
+QLabel#chaptersStartRecentHeader {
+    color: {{TEXT_MUTED}};
+    font-size: 11px;
+    font-weight: 500;
+    margin: 0px;
+    padding: 0px 6px;
+}
+
+QToolButton#recentNovelItemBtn {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+}
+
+QToolButton#recentNovelItemBtn:hover {
+    background-color: {{SURFACE_HOVER}};
+    border-color: transparent;
+}
+
+QToolButton#recentNovelItemBtn:pressed {
+    background-color: {{SURFACE_PRESSED}};
+}
+
+QToolButton#recentNovelItemBtn:focus {
+    border-color: {{BORDER_FOCUS}};
+}
+
+QLabel#recentNovelItemTitle {
+    color: {{TEXT_SECONDARY}};
+    font-size: 12px;
+}
+
+QLabel#recentNovelItemTitle[hover="true"] {
+    color: {{TEXT_PRIMARY}};
+}
+
+QLabel#recentNovelItemTitle:disabled {
+    color: {{TEXT_DISABLED}};
 }

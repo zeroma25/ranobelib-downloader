@@ -157,6 +157,7 @@ class NovelLoaderController:
         self.window = window
         self._population_worker: Optional[Any] = None
         self._finished_worker: Optional[Any] = None
+        self._failed_url_snapshot: Optional[str] = None
 
     def cancel_novel_loading(self) -> None:
         """Запрос отмены загрузки информации о новелле."""
@@ -169,7 +170,8 @@ class NovelLoaderController:
                 if chapters_widget:
                     chapters_widget.cancel_population()
                 if not shutting_down:
-                    self._clear_novel("Загрузка отменена", state="")
+                    self._failed_url_snapshot = None
+                    self._clear_novel("Новелла не загружена", state="placeholder")
                     self.on_novel_info_cancelled(worker=worker)
                 worker.cancel()
                 self._finish_loading_if_ready(worker)
@@ -184,6 +186,16 @@ class NovelLoaderController:
                 statusbar = _safe_get(self.window, "statusbar")
                 if statusbar:
                     statusbar.showMessage("Отмена загрузки...")
+                chapters_widget = _safe_get(self.window, "chapters_widget")
+                if chapters_widget and hasattr(chapters_widget, "set_start_page_busy"):
+                    chapters_widget.set_start_page_busy(True)
+                if _safe_get(self.window, "novel_info") is None:
+                    novel_title_label = _safe_get(self.window, "novel_title_label")
+                    if novel_title_label:
+                        novel_title_label.setText("Отмена загрузки...")
+                        set_widget_property(novel_title_label, "state", "")
+                    if chapters_widget:
+                        chapters_widget.show_cancelling("Отмена загрузки...")
             worker.cancel()
 
     def load_novel(self) -> None:
@@ -208,6 +220,8 @@ class NovelLoaderController:
             show_error_message(self.window, "Ошибка", "Неверный формат ссылки на новеллу")
             return
 
+        self._failed_url_snapshot = url
+
         if url_input:
             url_input.set_state("loading")
         statusbar = _safe_get(self.window, "statusbar")
@@ -215,6 +229,25 @@ class NovelLoaderController:
             statusbar.showMessage("Загрузка информации о новелле...")
 
         chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget and hasattr(chapters_widget, "set_start_page_busy"):
+            chapters_widget.set_start_page_busy(True)
+
+        has_open_novel = bool(_safe_get(self.window, "novel_info") is not None)
+        if not has_open_novel:
+            novel_title_label = _safe_get(self.window, "novel_title_label")
+            if novel_title_label:
+                novel_title_label.setText("Загрузка новеллы...")
+                set_widget_property(novel_title_label, "state", "")
+            novel_subtitle_label = _safe_get(self.window, "novel_subtitle_label")
+            if novel_subtitle_label:
+                novel_subtitle_label.setText("")
+                novel_subtitle_label.setVisible(False)
+            info_button = _safe_get(self.window, "info_button")
+            if info_button:
+                info_button.setVisible(False)
+            if chapters_widget:
+                chapters_widget.show_loading("Загружаем список глав...")
+
         if chapters_widget and hasattr(chapters_widget, "settings_widget"):
             chapters_widget.settings_widget.download_button.setEnabled(False)
             if (
@@ -272,6 +305,7 @@ class NovelLoaderController:
             return
         if _safe_get(self.window, "_close_requested", False):
             return
+        self._failed_url_snapshot = None
         statusbar = _safe_get(self.window, "statusbar")
         if statusbar:
             statusbar.showMessage("Загрузка отменена", 3000)
@@ -306,17 +340,38 @@ class NovelLoaderController:
         recent_novels_menu = _safe_get(self.window, "_recent_novels_menu")
         if recent_novels_menu:
             recent_novels_menu.set_loading(False)
+        chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget and hasattr(chapters_widget, "set_start_page_busy"):
+            chapters_widget.set_start_page_busy(False)
 
         novel_info = _safe_get(self.window, "novel_info")
         chapters_data = _safe_get(self.window, "chapters_data")
-        has_valid_novel = bool(novel_info and chapters_data)
+        has_open_novel = bool(novel_info is not None)
+        has_downloadable_chapters = bool(novel_info and chapters_data)
+
+        if has_open_novel:
+            novel_title_label = _safe_get(self.window, "novel_title_label")
+            if novel_title_label and novel_title_label.text() in ("Загрузка новеллы...", "Отмена загрузки..."):
+                main_title, _ = get_novel_title_parts(novel_info)
+                novel_title_label.setText(main_title)
+                set_widget_property(novel_title_label, "state", "")
+        else:
+            novel_title_label = _safe_get(self.window, "novel_title_label")
+            if novel_title_label and novel_title_label.text() in ("Загрузка новеллы...", "Отмена загрузки..."):
+                novel_title_label.setText("Новелла не загружена")
+                set_widget_property(novel_title_label, "state", "placeholder")
+            chapters_widget = _safe_get(self.window, "chapters_widget")
+            if chapters_widget and hasattr(chapters_widget, "show_prompt"):
+                start_page = getattr(chapters_widget, "start_page", None)
+                if start_page and getattr(start_page, "state", "") in ("cancelling", "loading"):
+                    chapters_widget.show_prompt()
 
         chapters_widget = _safe_get(self.window, "chapters_widget")
         if chapters_widget:
             if hasattr(chapters_widget, "_update_download_summary"):
                 chapters_widget._update_download_summary()
             elif hasattr(chapters_widget, "settings_widget"):
-                chapters_widget.settings_widget.download_button.setEnabled(has_valid_novel)
+                chapters_widget.settings_widget.download_button.setEnabled(has_downloadable_chapters)
 
     def on_novel_info_loaded(
         self,
@@ -398,6 +453,7 @@ class NovelLoaderController:
             chapters_widget.set_api_components(api, parser, image_handler)
             if source_worker is not None:
                 self._population_worker = source_worker
+                chapters_widget.show_preparing("Подготавливаем список глав...")
                 try:
                     chapters_widget.update_chapters(
                         novel_info, chapters_data,
@@ -410,7 +466,9 @@ class NovelLoaderController:
                     self._on_population_finished(source_worker, str(exc) or type(exc).__name__)
                 return
             chapters_widget.update_chapters(novel_info, chapters_data)
+            chapters_widget.show_working_page()
 
+        self._failed_url_snapshot = None
         self._on_novel_ready(source_worker)
 
     def _on_population_finished(self, worker: Any, error: Optional[str]) -> None:
@@ -419,12 +477,17 @@ class NovelLoaderController:
         self._population_worker = None
         if not _safe_get(self.window, "_close_requested", False):
             if worker.is_cancelled():
-                self._clear_novel("Загрузка отменена", state="")
+                self._failed_url_snapshot = None
+                self._clear_novel("Новелла не загружена", state="placeholder")
                 self.on_novel_info_cancelled(worker=worker)
             elif error is not None:
                 self.window.novel_info = None
                 self.on_novel_info_error(error, worker=worker)
             else:
+                self._failed_url_snapshot = None
+                chapters_widget = _safe_get(self.window, "chapters_widget")
+                if chapters_widget:
+                    chapters_widget.show_working_page()
                 self._on_novel_ready(worker)
             chapters_widget = _safe_get(self.window, "chapters_widget")
             if chapters_widget:
@@ -464,12 +527,21 @@ class NovelLoaderController:
         if statusbar:
             statusbar.showMessage(f"Ошибка загрузки: {error_message}", 5000)
 
-        if _safe_get(self.window, "novel_info") is not None:
+        has_open_novel = bool(_safe_get(self.window, "novel_info") is not None)
+        if has_open_novel:
+            novel_title_label = _safe_get(self.window, "novel_title_label")
+            if novel_title_label and novel_title_label.text() in ("Загрузка новеллы...", "Отмена загрузки..."):
+                main_title, _ = get_novel_title_parts(self.window.novel_info)
+                novel_title_label.setText(main_title)
+                set_widget_property(novel_title_label, "state", "")
             return
 
-        self._clear_novel(error_message)
+        self._clear_novel("Новелла не загружена", state="error")
+        chapters_widget = _safe_get(self.window, "chapters_widget")
+        if chapters_widget:
+            chapters_widget.show_error(error_message, retry_url=self._failed_url_snapshot)
 
-    def _clear_novel(self, message: str, state: str = "error") -> None:
+    def _clear_novel(self, message: str = "Новелла не загружена", state: str = "placeholder") -> None:
         """Очищает незавершённые данные новеллы и соответствующие элементы интерфейса."""
         if hasattr(self.window, "__dict__"):
             self.window.__dict__["_current_thumb_b64"] = None
@@ -500,3 +572,20 @@ class NovelLoaderController:
 
         self.window.novel_info = None
         self.window.chapters_data = []
+
+    def retry_last_failed_load(self) -> None:
+        """Повторяет последнюю неудачную попытку загрузки новеллы."""
+        if _safe_get(self.window, "_close_requested", False):
+            return
+        if _safe_get(self.window, "novel_info_worker") is not None:
+            return
+        if self._population_worker is not None:
+            return
+        url_input = _safe_get(self.window, "url_input")
+        if url_input is None or getattr(url_input, "state", "idle") != "idle":
+            return
+        if not self._failed_url_snapshot:
+            return
+        url_to_retry = self._failed_url_snapshot
+        url_input.setText(url_to_retry)
+        self.load_novel()

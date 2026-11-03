@@ -40,7 +40,12 @@ from ..novel_info_drawer import NovelInfoDrawer
 from ..preview_dialog import PreviewDialog
 from ..resources import SVG_HISTORY, SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
-from ..utils import ask_confirmation, show_error_message, show_warning_message
+from ..utils import (
+    ask_confirmation,
+    set_widget_property,
+    show_error_message,
+    show_warning_message,
+)
 from ..widgets import PANEL_BAR_HEIGHT, ElidedLabel, UrlLineEdit
 from .header_menu import HeaderMenu
 from .novel_loader import NovelLoaderController
@@ -346,7 +351,7 @@ class MainWindow(QMainWindow):
         self.novel_titles_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.novel_title_label = ElidedLabel(
-            "Вставьте ссылку на новеллу и нажмите Enter для загрузки",
+            "Новелла не загружена",
             elide_mode=Qt.TextElideMode.ElideRight,
         )
         self.novel_title_label.setObjectName("novelTitleLabel")
@@ -354,6 +359,7 @@ class MainWindow(QMainWindow):
         font.setPointSize(11)
         font.setBold(True)
         self.novel_title_label.setFont(font)
+        set_widget_property(self.novel_title_label, "state", "placeholder")
         self.novel_titles_layout.addWidget(self.novel_title_label)
 
         self.novel_subtitle_label = ElidedLabel(
@@ -391,6 +397,11 @@ class MainWindow(QMainWindow):
         if self._recent_novels_menu:
             self._recent_novels_menu.novel_selected.connect(self._open_recent_novel)
             self._recent_novels_menu.clear_requested.connect(self._clear_recent_novels)
+            self._recent_novels_menu.entries_changed.connect(self._on_recent_entries_changed)
+        if hasattr(self.chapters_widget, "novel_selected"):
+            self.chapters_widget.novel_selected.connect(self._open_recent_novel)
+        if hasattr(self.chapters_widget, "retry_requested"):
+            self.chapters_widget.retry_requested.connect(self._on_retry_requested)
         if self.menu_button:
             self.menu_button.clicked.connect(self._show_header_menu)
         if self._header_menu:
@@ -402,6 +413,7 @@ class MainWindow(QMainWindow):
         if self.info_button:
             self.info_button.clicked.connect(self._toggle_novel_info_drawer)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
+        self._on_recent_entries_changed()
 
     def _toggle_novel_info_drawer(self) -> None:
         """Переключает отображение боковой всплывающей панели с информацией о новелле."""
@@ -531,6 +543,17 @@ class MainWindow(QMainWindow):
             )
         else:
             self.statusbar.showMessage("История очищена", 3000)
+
+    def _on_recent_entries_changed(self) -> None:
+        """Синхронизация последних новелл с карточкой глав."""
+        menu = _safe_get(self, "_recent_novels_menu")
+        chapters_widget = _safe_get(self, "chapters_widget")
+        if menu and chapters_widget and hasattr(chapters_widget, "set_recent_novels"):
+            chapters_widget.set_recent_novels(menu.entries[:3])
+
+    def _on_retry_requested(self) -> None:
+        """Повтор неудачной попытки загрузки новеллы."""
+        self.novel_loader.retry_last_failed_load()
 
     def _on_url_return_pressed(self):
         """Обработка нажатия Enter в поле ввода URL."""

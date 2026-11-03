@@ -296,6 +296,13 @@ SVG_ABOUT = (
     '</svg>'
 )
 
+SVG_BOOK = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+    'd="M12 6.25c-1.5-1.35-3.7-2-6.25-2h-2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h2c2.55 0 4.75.65 6.25 2Zm0 0c1.5-1.35 3.7-2 6.25-2h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2c-2.55 0-4.75.65-6.25 2Z"/>'
+    '</svg>'
+)
+
 
 THEME_DEPENDENT_SVGS = {
     SVG_SELECT_ALL,
@@ -337,6 +344,7 @@ THEME_DEPENDENT_SVGS = {
     SVG_BRANCH_SHAPES,
     SVG_BRANCH_SHAPES_OFF,
     SVG_ABOUT,
+    SVG_BOOK,
 }
 
 
@@ -393,6 +401,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_CHEVRON_LEFT,
         SVG_CHEVRON_RIGHT,
         SVG_BRANCHES,
+        SVG_BOOK,
     ):
         themed = themed.replace('stroke="#888888"', f'stroke="{tokens.text_secondary}"')
         themed = themed.replace('fill="#888888"', f'fill="{tokens.text_secondary}"')

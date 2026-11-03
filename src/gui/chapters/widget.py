@@ -6,13 +6,14 @@ import logging
 import time
 from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QPoint, QTimer, Qt
+from PyQt6.QtCore import QPoint, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +41,7 @@ from .model import (
     prepare_chapters,
 )
 from .range_popup import ChapterRangePopup, ChapterSearchLineEdit
+from .start_page import ChaptersStartPage
 
 logger = logging.getLogger(__name__)
 _POPULATION_BUDGET_SECONDS = 0.008
@@ -47,6 +49,9 @@ _POPULATION_BUDGET_SECONDS = 0.008
 
 class ChaptersWidget(QWidget):
     """Виджет для отображения и выбора глав новеллы."""
+
+    novel_selected = pyqtSignal(str)
+    retry_requested = pyqtSignal()
 
     def __init__(self, cache: ChapterCache):
         super().__init__()
@@ -123,13 +128,28 @@ class ChaptersWidget(QWidget):
         self.chapters_card = QFrame()
         self.chapters_card.setObjectName("chaptersCard")
         chapters_card_layout = QVBoxLayout(self.chapters_card)
-        chapters_card_layout.setContentsMargins(8, 8, 8, 8)
-        chapters_card_layout.setSpacing(6)
+        chapters_card_layout.setContentsMargins(0, 0, 0, 0)
+        chapters_card_layout.setSpacing(0)
 
-        self.filter_widget = TranslationFilterWidget()
-        chapters_card_layout.addWidget(self.filter_widget)
+        self.stacked_widget = QStackedWidget(self.chapters_card)
+        self.stacked_widget.setObjectName("chaptersStackedWidget")
+        chapters_card_layout.addWidget(self.stacked_widget, 1)
 
-        self.search_input = ChapterSearchLineEdit()
+        self.start_page = ChaptersStartPage()
+        self.start_page.novel_selected.connect(self.novel_selected)
+        self.start_page.retry_requested.connect(self.retry_requested)
+        self.stacked_widget.addWidget(self.start_page)
+
+        self.working_page = QWidget()
+        self.working_page.setObjectName("chaptersWorkingPage")
+        working_layout = QVBoxLayout(self.working_page)
+        working_layout.setContentsMargins(8, 8, 8, 8)
+        working_layout.setSpacing(6)
+
+        self.filter_widget = TranslationFilterWidget(self.working_page)
+        working_layout.addWidget(self.filter_widget)
+
+        self.search_input = ChapterSearchLineEdit(self.working_page)
         self.search_input.setObjectName("chapterSearchInput")
         self.search_input.setPlaceholderText("Поиск по номеру или названию главы (Ctrl+F)...")
         self.search_input.setAccessibleName("Поиск по номеру или названию главы")
@@ -145,7 +165,7 @@ class ChaptersWidget(QWidget):
         search_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         search_shortcut.activated.connect(self._focus_search_input)
 
-        chapters_card_layout.addWidget(self.search_input)
+        working_layout.addWidget(self.search_input)
 
         stats_row = QHBoxLayout()
         stats_row.setContentsMargins(0, 0, 0, 0)
@@ -157,7 +177,8 @@ class ChaptersWidget(QWidget):
             stats_muted_color = "#888888"
 
         self.chapters_label = QLabel(
-            f'<span style="font-weight:normal; color:{stats_muted_color};">Глав: 0 · Переводов: 0 · Отмечено: 0</span>'
+            f'<span style="font-weight:normal; color:{stats_muted_color};">Глав: 0 · Переводов: 0 · Отмечено: 0</span>',
+            self.working_page,
         )
         self.chapters_label.setObjectName("chaptersLabel")
         font = self.chapters_label.font()
@@ -176,7 +197,7 @@ class ChaptersWidget(QWidget):
 
         self.select_default_button = create_icon_button(
             get_svg_icon(SVG_SELECT_DEFAULT),
-            "Отметить главы по умолчанию",
+            "Отметить по одному переводу на главу с учетом приоритета веток",
             size=16,
             object_name="selectDefaultButton",
         )
@@ -190,16 +211,19 @@ class ChaptersWidget(QWidget):
         )
         stats_row.addWidget(self.deselect_all_button)
 
-        chapters_card_layout.addLayout(stats_row)
+        working_layout.addLayout(stats_row)
 
         self.chapters_separator = create_horizontal_separator("chaptersSeparator")
-        chapters_card_layout.addWidget(self.chapters_separator)
+        working_layout.addWidget(self.chapters_separator)
 
         self.chapters_tree = ChapterTree(self.cache)
-        chapters_card_layout.addWidget(self.chapters_tree, 1)
+        working_layout.addWidget(self.chapters_tree, 1)
 
         self.empty_state_overlay = EmptyStateOverlay(self.chapters_tree.viewport(), self)
         self.chapters_tree.empty_state_overlay = self.empty_state_overlay
+
+        self.stacked_widget.addWidget(self.working_page)
+        self.stacked_widget.setCurrentWidget(self.start_page)
 
         chapters_container_layout.addWidget(self.chapters_card, 1)
 
@@ -250,20 +274,89 @@ class ChaptersWidget(QWidget):
         self._update_download_summary()
 
     def _focus_search_input(self) -> None:
-        """Фокусирует поле поиска при нажатии Ctrl+F."""
+        """Фокусирует поле поиска при нажатии Ctrl+F только на рабочей странице."""
+        if not self.is_working_page():
+            return
         if self.search_input.isEnabled():
             self.activateWindow()
             self.search_input.setFocus()
             self.search_input.selectAll()
 
+    def show_prompt(self) -> None:
+        """Переключает карточку в состояние стартового приглашения."""
+        if hasattr(self, "range_popup") and self.range_popup.isVisible():
+            self.range_popup.close()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.hide()
+        self.start_page.show_prompt()
+        self.stacked_widget.setCurrentWidget(self.start_page)
+
+    def show_loading(self, message: str = "Загружаем список глав...") -> None:
+        """Отображает процесс первой сетевой загрузки новеллы."""
+        if hasattr(self, "range_popup") and self.range_popup.isVisible():
+            self.range_popup.close()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.hide()
+        self.start_page.show_loading(message)
+        self.stacked_widget.setCurrentWidget(self.start_page)
+
+    def show_preparing(self, message: str = "Подготавливаем список глав...") -> None:
+        """Отображает процесс порционного построения дерева глав."""
+        if hasattr(self, "range_popup") and self.range_popup.isVisible():
+            self.range_popup.close()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.hide()
+        self.start_page.show_preparing(message)
+        self.stacked_widget.setCurrentWidget(self.start_page)
+
+    def show_cancelling(self, message: str = "Отмена загрузки...") -> None:
+        """Отображает статус отмены загрузки или построения."""
+        if hasattr(self, "range_popup") and self.range_popup.isVisible():
+            self.range_popup.close()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.hide()
+        self.start_page.show_cancelling(message)
+        self.stacked_widget.setCurrentWidget(self.start_page)
+
+    def show_error(self, error_message: str, retry_url: Optional[str] = None) -> None:
+        """Отображает сообщение об ошибке и кнопку повтора."""
+        if hasattr(self, "range_popup") and self.range_popup.isVisible():
+            self.range_popup.close()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.hide()
+        self.start_page.show_error(error_message, retry_url=retry_url)
+        self.stacked_widget.setCurrentWidget(self.start_page)
+
+    def show_working_page(self) -> None:
+        """Переключает карточку на рабочую страницу со списком глав."""
+        self.stacked_widget.setCurrentWidget(self.working_page)
+        tree = getattr(self, "chapters_tree", None)
+        if tree is not None and hasattr(tree, "_recalculate_visible_lanes"):
+            tree._recalculate_visible_lanes(force=True)
+
+    def is_working_page(self) -> bool:
+        """Возвращает True, если активна рабочая страница с деревом глав."""
+        return self.stacked_widget.currentWidget() is self.working_page
+
+    def set_recent_novels(self, entries: List[Dict[str, str]]) -> None:
+        """Передаёт последние новеллы на стартовую страницу."""
+        self.start_page.set_recent_novels(entries)
+
+    def set_start_page_busy(self, busy: bool) -> None:
+        """Синхронизирует флаг занятости контроллера со стартовой страницей."""
+        if hasattr(self, "start_page") and self.start_page:
+            self.start_page.set_busy(busy)
+
     def clear(self):
-        """Очищает виджет от информации о новелле."""
+        """Очищает виджет от информации о новелле и возвращает на стартовую страницу."""
         self.cancel_population()
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
         if hasattr(self, "range_popup") and self.range_popup:
             self.range_popup.hide()
             self.range_popup.clear()
+        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
+            self.empty_state_overlay.hide()
         self.novel_info = None
         self.chapters_data = None
         self._indexed_volumes.clear()
@@ -288,6 +381,7 @@ class ChaptersWidget(QWidget):
         self.filter_widget.clear()
         self._update_stats_label(0, 0, 0)
         self._update_download_summary()
+        self.show_prompt()
 
     def _toggle_range_popup(self) -> None:
         """Открывает или закрывает всплывающее окно фильтрации по диапазону."""
@@ -472,6 +566,8 @@ class ChaptersWidget(QWidget):
         self.cancel_population()
         if error is not None:
             self.clear()
+        else:
+            self.show_working_page()
         self._update_download_summary()
         if finished is not None:
             finished(error)
@@ -493,6 +589,7 @@ class ChaptersWidget(QWidget):
             prepared = prepare_chapters(novel_info, chapters_data)
         iterator = self._iter_update_chapters(novel_info, prepared)
         if incremental:
+            self.show_preparing("Подготавливаем список глав...")
             self._population_was_enabled = self.isEnabled()
             self.setEnabled(False)
             self._population_iterator = iterator
@@ -502,6 +599,8 @@ class ChaptersWidget(QWidget):
         else:
             for _ in iterator:
                 pass
+            if novel_info is not None:
+                self.show_working_page()
             if on_finished is not None:
                 on_finished(None)
 
@@ -758,6 +857,8 @@ class ChaptersWidget(QWidget):
             self.range_popup.update()
         if hasattr(self, "empty_state_overlay") and self.empty_state_overlay:
             self.empty_state_overlay.update_theme()
+        if hasattr(self, "start_page") and self.start_page:
+            self.start_page.update_theme()
 
     def _update_stats_label(self, total_chapters: int, total_translations: int, selected_translations: int):
         """Обновляет текст метки с информацией о количестве глав"""
