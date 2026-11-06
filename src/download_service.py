@@ -340,6 +340,7 @@ class DownloadService:
                 request.branch_id,
                 image_folder,
                 event_sink=sink,
+                fail_fast=not request.cache_only,
             )
 
             if self.api.cancellation_event.is_set() is True:

@@ -743,8 +743,10 @@ class ChapterLoader:
         image_folder: str,
         on_chapter_progress: Optional[Callable[[int, int, Dict[str, Any], float, float], None]] = None,
         event_sink: Optional[EventSink] = None,
+        *,
+        fail_fast: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Получение списка подготовленных глав."""
+        """Подготовка глав; fail_fast=False позволяет докачать кэш перед ошибкой."""
         if self.api.cancellation_event.is_set() is True:
             raise OperationCancelledError("Операция отменена")
 
@@ -759,6 +761,8 @@ class ChapterLoader:
         filtered = self._filter_chapters(chapters_data, selected_branch_id) if cached_list is None else []
         prepared: List[Dict[str, Any]] = []
         failed: List[str] = []
+        failed_details: List[str] = []
+        last_error: Optional[Exception] = None
         start_time = time.monotonic()
         non_cached_done = 0
         total_dl_time = 0.0
@@ -805,20 +809,25 @@ class ChapterLoader:
                         raise
                     except Exception as exc:
                         succeeded = False
+                        last_error = exc
                         num = str(ch_info.get("number", "?"))
                         raw_vol = ch_info.get("volume", "0")
                         vol = str(raw_vol)
+                        reason = str(exc) or type(exc).__name__
+                        chapter_description = f"том {vol}, глава {num}"
+                        if ch_info.get("name"):
+                            chapter_description += f" ({ch_info['name']})"
                         failed.append(num)
+                        failed_details.append(f"{chapter_description}: {reason}")
                         sink.emit(
                             ChapterSkippedEvent(
                                 operation_id=op_id, volume=vol, number=num,
-                                name=ch_info.get("name"), reason=str(exc), context=chapter_context,
+                                name=ch_info.get("name"), reason=reason, context=chapter_context,
                             )
                         )
                         prep = {
                             "volume": vol, "canonical_volume": normalize_volume_key(raw_vol),
                             "number": num, "name": ch_info.get("name"),
-                            "html": f"<p><i>Глава не загружена: {html_lib.escape(str(exc))}</i></p>",
                             "is_cached": False,
                         }
 
@@ -826,9 +835,9 @@ class ChapterLoader:
                         raise OperationCancelledError("Операция отменена")
 
                     ch_time = time.monotonic() - ch_start
-                    prepared.append(prep)
                     is_cached = bool(prep.get("is_cached", False))
                     if succeeded:
+                        prepared.append(prep)
                         if is_cached:
                             cached_done += 1
                         else:
@@ -860,20 +869,41 @@ class ChapterLoader:
                         except Exception:
                             pass
 
+                    if not succeeded and fail_fast:
+                        break
+
             if self.api.cancellation_event.is_set() is True:
                 raise OperationCancelledError("Операция отменена")
             if failed:
+                if fail_fast:
+                    error_message = (
+                        f"Загрузка остановлена из-за ошибки главы: {failed_details[0]}\n"
+                        "Книга не создана, чтобы избежать пропущенных глав."
+                    )
+                else:
+                    error_message = (
+                        f"Загрузка глав завершена не полностью. Не удалось загрузить {len(failed)} глав:\n"
+                        + "\n".join(failed_details[:10])
+                        + (f"\nИ ещё {len(failed) - 10}..." if len(failed) > 10 else "")
+                    )
+                error_message += f"\nУспешно подготовлено глав: {cached_done + network_done} из {total_chapters}."
+                if self.options.cache_chapters:
+                    error_message += (
+                        "\nУспешно загруженные главы сохранены в локальном кэше. "
+                        "При повторном запуске они не будут скачиваться заново."
+                    )
+                else:
+                    error_message += (
+                        "\nЛокальный кэш отключён. При повторном запуске главы будут скачиваться заново."
+                    )
                 sink.emit(
                     MessageEvent(
-                        operation_id=op_id, code="chapters.failed_summary", level=EventLevel.WARNING,
-                        message=f"⚠️ Не удалось загрузить {len(failed)} глав",
+                        operation_id=op_id, code="chapters.failed_summary", level=EventLevel.ERROR,
+                        message=error_message,
                         context={"failed_count": len(failed), "failed_numbers": failed[:10]},
                     )
                 )
-                raise IncompleteDownloadError(
-                    f"Не удалось загрузить {len(failed)} глав: {', '.join(failed[:10])}"
-                    + (f" и ещё {len(failed) - 10}..." if len(failed) > 10 else "")
-                )
+                raise IncompleteDownloadError(error_message) from last_error
             self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
             return prepared
         except OperationCancelledError as exc:

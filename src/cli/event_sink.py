@@ -62,7 +62,8 @@ class CLIEventSink:
                     f"⚠️ {error_type}: {event.error}. Попытка {event.attempt}/{event.max_attempts}{delay_str}"
                 )
             elif isinstance(event, MessageEvent):
-                self._write_line(event.message)
+                if event.code != "chapters.failed_summary":
+                    self._write_line(event.message)
 
     def _handle_chapter_progress(self, event: ChapterProgressEvent) -> None:
         if self._chapter_pbar is None:
