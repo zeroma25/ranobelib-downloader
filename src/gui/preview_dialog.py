@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..api import OperationCancelledError, RanobeLibAPI
+from ..api import OperationCancelledError, RanobeLibAPI, ScopedAPI
 from ..branches import find_branch, format_team_names
 from ..cache import ChapterCache
 from ..img import ImageHandler
@@ -95,60 +95,6 @@ def _allowed_http_url(raw: Any, base_url: str = _DEFAULT_SITE_BASE) -> Optional[
     return absolute
 
 
-class _PreviewAPI:
-    """Приватный адаптер API: изолирует отмену предпросмотра от общего флага Download."""
-
-    def __init__(self, api: RanobeLibAPI, stop_event: threading.Event):
-        self._api = api
-        self._stop = stop_event
-
-    def __getattr__(self, name: str) -> Any:
-        try:
-            api = object.__getattribute__(self, "_api")
-        except AttributeError:
-            raise AttributeError(name) from None
-        return getattr(api, name)
-
-    @property
-    def cancellation_event(self) -> threading.Event:
-        """Локальное событие предпросмотра вместо общего события API."""
-        return self._stop
-
-    def make_request(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
-        """Обычные запросы выполняются с локальным событием отмены."""
-        if kwargs.get("cancel_event") is None:
-            kwargs["cancel_event"] = self._stop
-        return self._api.make_request(*args, **kwargs)
-
-    def _retry_request(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Повторы (включая загрузку изображений) прерываются локальной отменой."""
-        if kwargs.get("cancel_event") is None:
-            kwargs["cancel_event"] = self._stop
-        return self._api._retry_request(func, *args, **kwargs)
-
-    def get_chapter_content(
-        self,
-        slug: str,
-        volume: str,
-        number: str,
-        branch_id: Optional[str] = None,
-        event_sink: Optional[Any] = None,
-        operation_id: Optional[str] = None,
-        raise_on_error: bool = True,
-    ) -> Dict[str, Any]:
-        """Явный вызов базовой реализации вместо делегирования через __getattr__."""
-        return RanobeLibAPI.get_chapter_content(
-            self,
-            slug,
-            volume,
-            number,
-            branch_id,
-            event_sink=event_sink,
-            operation_id=operation_id,
-            raise_on_error=raise_on_error,
-        )
-
-
 class ContentLoader(QThread):
     """Рабочий поток для загрузки содержимого главы"""
 
@@ -200,7 +146,7 @@ class ContentLoader(QThread):
                 image_folder = self.cache.get_image_dir(novel_id, is_cached=True)
                 os.makedirs(image_folder, exist_ok=True)
 
-            scoped_api = _PreviewAPI(self.api, self._stop)
+            scoped_api = ScopedAPI(self.api, self._stop)
             scoped_images = copy(self.image_handler)
             scoped_images.api = scoped_api
             scoped_images.options = options
@@ -912,4 +858,4 @@ class PreviewDialog(QDialog):
                 if os.path.exists(temp_dir) and not os.listdir(temp_dir):
                     os.rmdir(temp_dir)
             except Exception:
-                pass 
+                pass

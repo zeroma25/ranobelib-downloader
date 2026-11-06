@@ -225,7 +225,8 @@ class ChapterTreeContextMenuBuilder:
 
         has_cache_actions = False
         if uncached and can_cache:
-            menu.addAction("Сохранить том в кэш", lambda: self.tree._save_leaves_to_cache(uncached))
+            action = menu.addAction("Сохранить том в кэш", lambda: self.tree._save_leaves_to_cache(uncached))
+            action.setEnabled(not self.tree._cache_save_workers)
             has_cache_actions = True
         if cached and can_delete:
             menu.addAction("Очистить кэш тома", lambda: self.tree._delete_leaves_from_cache(cached, "Очистить кэш тома"))
@@ -248,7 +249,8 @@ class ChapterTreeContextMenuBuilder:
 
         has_cache_actions = False
         if uncached and can_cache:
-            menu.addAction(f"Сохранить в кэш ({len(uncached)})", lambda: self.tree._save_leaves_to_cache(uncached))
+            action = menu.addAction(f"Сохранить в кэш ({len(uncached)})", lambda: self.tree._save_leaves_to_cache(uncached))
+            action.setEnabled(not self.tree._cache_save_workers)
             has_cache_actions = True
         if cached and can_delete:
             menu.addAction(f"Удалить из кэша ({len(cached)})", lambda: self.tree._delete_leaves_from_cache(cached, "Удалить переводы главы"))
@@ -292,7 +294,8 @@ class ChapterTreeContextMenuBuilder:
         has_cache_action = False
         if not is_cached:
             if can_cache:
-                menu.addAction("Сохранить в кэш", lambda: self.tree._save_leaves_to_cache([item]))
+                action = menu.addAction("Сохранить в кэш", lambda: self.tree._save_leaves_to_cache([item]))
+                action.setEnabled(not self.tree._cache_save_workers)
                 has_cache_action = True
         else:
             if can_delete:
@@ -340,7 +343,8 @@ class ChapterTreeContextMenuBuilder:
 
         has_cache_actions = False
         if uncached and can_cache:
-            menu.addAction("Сохранить выделенные в кэш", lambda: self.tree._save_leaves_to_cache(uncached))
+            action = menu.addAction("Сохранить выделенные в кэш", lambda: self.tree._save_leaves_to_cache(uncached))
+            action.setEnabled(not self.tree._cache_save_workers)
             has_cache_actions = True
         if cached and can_delete:
             menu.addAction("Удалить выделенные из кэша", lambda: self.tree._delete_leaves_from_cache(cached, "Удалить выделенные главы"))

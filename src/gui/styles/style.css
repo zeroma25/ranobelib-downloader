@@ -358,6 +358,17 @@ QStatusBar {
     background-color: {{SURFACE_CANVAS}};
     border-top: 1px solid {{BORDER_SUBTLE}};
     color: {{TEXT_SECONDARY}};
+    min-height: 1.8em;
+}
+
+QProgressBar#cacheSaveProgress {
+    border: none;
+    padding: 0px;
+}
+
+QPushButton#cacheSaveCancelButton {
+    border: none;
+    padding: 0px 8px;
 }
 
 /* Разделители сплиттера */

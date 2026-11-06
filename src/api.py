@@ -921,3 +921,59 @@ class RanobeLibAPI:
         except requests.exceptions.JSONDecodeError:
             logger.warning("Ошибка декодирования JSON ответа для URL: %s", url)
             raise 
+
+
+class ScopedAPI:
+    """Адаптер загрузки глав и изображений с локальной отменой."""
+
+    def __init__(self, api: RanobeLibAPI, stop_event: Optional[threading.Event] = None):
+        self._api = api
+        self._stop = stop_event if stop_event is not None else threading.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            api = object.__getattribute__(self, "_api")
+        except AttributeError:
+            raise AttributeError(name) from None
+        return getattr(api, name)
+
+    @property
+    def cancellation_event(self) -> threading.Event:
+        return self._stop
+
+    def cancel_pending_requests(self) -> None:
+        self._stop.set()
+
+    def reset_cancellation(self) -> None:
+        self._stop.clear()
+
+    def make_request(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if kwargs.get("cancel_event") is None:
+            kwargs["cancel_event"] = self._stop
+        return self._api.make_request(*args, **kwargs)
+
+    def _retry_request(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("cancel_event") is None:
+            kwargs["cancel_event"] = self._stop
+        return self._api._retry_request(func, *args, **kwargs)
+
+    def get_chapter_content(
+        self,
+        slug: str,
+        volume: str,
+        number: str,
+        branch_id: Optional[str] = None,
+        event_sink: Optional[Any] = None,
+        operation_id: Optional[str] = None,
+        raise_on_error: bool = True,
+    ) -> Dict[str, Any]:
+        return RanobeLibAPI.get_chapter_content(
+            self,
+            slug,
+            volume,
+            number,
+            branch_id,
+            event_sink=event_sink,
+            operation_id=operation_id,
+            raise_on_error=raise_on_error,
+        )
