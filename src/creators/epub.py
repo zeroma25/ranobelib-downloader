@@ -164,40 +164,63 @@ class EpubCreator(BookCreator):
         *,
         prepared_chapters: List[Dict[str, Any]],
         total_volumes: int,
-    ) -> Tuple[List[Any], List[Any], List[str]]:
+    ) -> Tuple[List[Any], List[Any], Dict[str, None]]:
         """Добавление глав в книгу и формирование оглавления (TOC)."""
         toc: List[Any] = []
         spine: List[Any] = []
         referenced_images: dict[str, None] = {}
-        volume_chapters: Dict[str, List[Any]] = {}
+        chapter_items: Dict[int, epub.EpubHtml] = {}
 
-        for i, prep in enumerate(prepared_chapters):
+        for index, prep in enumerate(prepared_chapters, start=1):
             self._check_cancelled()
-            vol_num = str(prep["volume"])
+            vol_num = self._chapter_volume(prep)
             chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
             chapter_title = html_lib.escape(chapter_title_raw)
 
             chapter = epub.EpubHtml(
-                title=chapter_title_raw, file_name=f"chapter_{i+1}.xhtml", lang="ru"
+                title=chapter_title_raw, file_name=f"chapter_{index}.xhtml", lang="ru"
             )
             chapter.content = f"<h1>{chapter_title}</h1>{prep['html']}"
 
             book.add_item(chapter)
-            volume_chapters.setdefault(vol_num, []).append(chapter)
+            chapter_items[index] = chapter
             spine.append(chapter)
 
             for img_filename in extract_image_filenames_from_html(prep["html"]):
                 referenced_images.setdefault(img_filename, None)
 
-        sorted_volumes = self._group_by_volume(prepared_chapters)
-        if self.options.group_by_volumes and total_volumes > 1 and volume_chapters:
-            for vol_num, _ in sorted_volumes:
-                toc.append((epub.Section(f"Том {vol_num}"), tuple(volume_chapters[vol_num])))
-        elif volume_chapters:
-            all_chapters = []
-            for vol_num, _ in sorted_volumes:
-                all_chapters.extend(volume_chapters[vol_num])
-            toc.extend(all_chapters)
+        for vol_num, chapter_groups in self._group_chapter_translations(prepared_chapters):
+            volume_toc: List[Any] = []
+            for group in chapter_groups:
+                self._check_cancelled()
+                first_index, _ = group[0]
+                if len(group) == 1:
+                    volume_toc.append(chapter_items[first_index])
+                    continue
+
+                chapter_title_raw = self._chapter_group_title(group, vol_num, total_volumes)
+                translations = []
+                for (index, prep), label in zip(group, self._translation_titles(group, vol_num, total_volumes)):
+                    self._check_cancelled()
+                    chapter = chapter_items[index]
+                    chapter.title = label
+                    chapter.content = f"<h2>{html_lib.escape(label)}</h2>{prep['html']}"
+                    if index == first_index:
+                        chapter.content = f"<h1>{html_lib.escape(chapter_title_raw)}</h1>{chapter.content}"
+                    translations.append(chapter)
+                volume_toc.append((
+                    epub.Section(chapter_title_raw, href=chapter_items[first_index].file_name),
+                    tuple(translations),
+                ))
+
+            if self.options.group_by_volumes and total_volumes > 1:
+                first_index, _ = chapter_groups[0][0]
+                toc.append((
+                    epub.Section(f"Том {vol_num}", href=chapter_items[first_index].file_name),
+                    tuple(volume_toc),
+                ))
+            else:
+                toc.extend(volume_toc)
 
         return spine, toc, referenced_images
 

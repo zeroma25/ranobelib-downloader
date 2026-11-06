@@ -3,6 +3,7 @@
 """
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
 from urllib.parse import quote
 
@@ -13,6 +14,9 @@ from ..novel_service import format_novel_title
 
 if TYPE_CHECKING:
     from ..settings import DownloadOptions
+
+
+ChapterGroup = List[Tuple[int, Dict[str, Any]]]
 
 
 class BookCreator(ABC):
@@ -120,11 +124,7 @@ class BookCreator(ABC):
 
         groups_map: Dict[str, List[Dict[str, Any]]] = {}
         for prep in prepared_chapters:
-            canon_key = prep.get("canonical_volume")
-            if canon_key is None:
-                raw_vol = prep.get("volume")
-                canon_key = normalize_volume_key(raw_vol)
-            groups_map.setdefault(str(canon_key), []).append(prep)
+            groups_map.setdefault(self._chapter_volume(prep), []).append(prep)
 
         sorted_groups = sorted(
             groups_map.items(), key=lambda kv: parse_volume_number(kv[0])
@@ -182,14 +182,84 @@ class BookCreator(ABC):
         if cancellation_event is not None and cancellation_event.is_set() is True:
             raise OperationCancelledError("Операция отменена")
 
-    def _group_by_volume(
+    @staticmethod
+    def _chapter_volume(prep: Dict[str, Any]) -> str:
+        """Канонический том для группировки и отображения в книге."""
+        canonical = prep.get("canonical_volume")
+        return str(canonical) if canonical is not None else normalize_volume_key(prep.get("volume"))
+
+    def _group_chapter_translations(
         self, chapters: List[Dict[str, Any]]
-    ) -> List[Tuple[str, List[Dict[str, Any]]]]:
-        """Сгруппировать главы по томам и вернуть отсортированный список пар (vol_num, chapters)."""
-        grouped: Dict[str, List[Dict[str, Any]]] = {}
-        for ch in chapters:
-            grouped.setdefault(str(ch["volume"]), []).append(ch)
-        return sorted(grouped.items(), key=lambda kv: parse_volume_number(kv[0]))
+    ) -> List[Tuple[str, List[ChapterGroup]]]:
+        """Группирует тома и разные ветки главы, сохраняя исходные индексы вариантов."""
+        volumes: Dict[str, ChapterGroup] = {}
+        for index, prep in enumerate(chapters, start=1):
+            self._check_cancelled()
+            volumes.setdefault(self._chapter_volume(prep), []).append((index, prep))
+
+        result: List[Tuple[str, List[ChapterGroup]]] = []
+        for volume, indexed_chapters in sorted(volumes.items(), key=lambda kv: parse_volume_number(kv[0])):
+            candidates: Dict[str, Dict[str, Tuple[int, Dict[str, Any]]]] = {}
+            for index, prep in indexed_chapters:
+                branch_id = prep.get("branch_id")
+                if branch_id is not None:
+                    candidates.setdefault(str(prep["number"]), {}).setdefault(str(branch_id), (index, prep))
+
+            groups_by_index: Dict[int, ChapterGroup] = {}
+            for branches in candidates.values():
+                group = list(branches.values())
+                if len(group) > 1:
+                    for index, _ in group:
+                        groups_by_index[index] = group
+
+            chapter_groups: List[ChapterGroup] = []
+            for index, prep in indexed_chapters:
+                group = groups_by_index.get(index)
+                if group is None:
+                    chapter_groups.append([(index, prep)])
+                elif index == group[0][0]:
+                    chapter_groups.append(group)
+            result.append((volume, chapter_groups))
+        return result
+
+    def _chapter_group_title(self, group: ChapterGroup, volume: str, total_volumes: int) -> str:
+        """Заголовок главы с числом выбранных веток; одиночный перевод без счетчика."""
+        count = len(group)
+        title = self._chapter_title(group[0][1], volume, total_volumes, include_name=count == 1)
+        if count == 1:
+            return title
+        if 11 <= count % 100 <= 14:
+            word = "переводов"
+        elif count % 10 == 1:
+            word = "перевод"
+        elif count % 10 in (2, 3, 4):
+            word = "перевода"
+        else:
+            word = "переводов"
+        return f"{title} ({count} {word})"
+
+    def _translation_labels(self, group: ChapterGroup) -> List[str]:
+        """Подписи переводов; одинаковые и неизвестные команды различаются по ветке."""
+        teams = [
+            ", ".join(self.parser.decode_html_entities(name) for name in prep.get("team_names", ()))
+            for _, prep in group
+        ]
+        counts = Counter(team.casefold() for team in teams)
+        return [
+            (team or "Неизвестный")
+            + (f", ветка {prep['branch_id']}" if not team or counts[team.casefold()] > 1 else "")
+            for (_, prep), team in zip(group, teams)
+        ]
+
+    def _translation_titles(self, group: ChapterGroup, volume: str, total_volumes: int) -> List[str]:
+        """Один заголовок варианта: его название и команда, без отдельных подзаголовков."""
+        titles = []
+        for (_, prep), label in zip(group, self._translation_labels(group)):
+            name = self._decode_chapter_name(prep).strip()
+            if not name:
+                name = self._chapter_title(prep, volume, total_volumes, include_name=False)
+            titles.append(f"{name} ({label})")
+        return titles
 
     def _decode_chapter_name(self, prep: Dict[str, Any]) -> str:
         """Декодировать имя главы из HTML-entities и обрезать пробелы."""
@@ -203,9 +273,11 @@ class BookCreator(ABC):
             return total_volumes
         return self.processor.metadata_extractor.get_total_volume_count(novel_info)
 
-    def _chapter_title(self, prep: Dict[str, Any], volume: str, total_volumes: int) -> str:
+    def _chapter_title(
+        self, prep: Dict[str, Any], volume: str, total_volumes: int, *, include_name: bool = True
+    ) -> str:
         """Сформировать заголовок главы (возвращает raw-строку без HTML-экранирования)."""
-        name = self._decode_chapter_name(prep)
+        name = self._decode_chapter_name(prep) if include_name else ""
         return self.processor.chapter_formatter.format_chapter_title(
             name, prep["number"], volume, total_volumes
         )

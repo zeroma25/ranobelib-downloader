@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup, Tag
 from .api import OperationCancelledError, RanobeLibAPI
 from .branches import (
     extract_branch_id,
+    extract_team_names,
     find_branch,
     format_team_names,
     normalize_volume_key,
@@ -1081,6 +1082,8 @@ class ChapterLoader:
             "canonical_volume": canonical_volume,
             "number": number,
             "name": chapter_name,
+            "branch_id": branch_id,
+            "team_names": extract_team_names(branch, default=None),
             "html": processed_html,
             "is_cached": is_cached,
         }

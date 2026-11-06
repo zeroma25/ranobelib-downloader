@@ -67,11 +67,6 @@ class HtmlCreator(BookCreator):
         """Потоковая сборка полного HTML-содержимого книги."""
         title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
-        prepared_chapters = [
-            {**chapter, "render_id": f"chapter-{index}"}
-            for index, chapter in enumerate(prepared_chapters, start=1)
-        ]
-
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
         toc_html = self._create_toc_html(prepared_chapters, total_volumes)
         js_body, script_hash = self._get_javascript()
@@ -131,26 +126,40 @@ class HtmlCreator(BookCreator):
         if summary:
             f.write(f'<div class="summary">{summary}</div>\n')
 
-        sorted_volumes = self._group_by_volume(prepared_chapters)
-        for volume_index, (vol_num, chapters_in_vol) in enumerate(sorted_volumes, start=1):
+        sorted_volumes = self._group_chapter_translations(prepared_chapters)
+        for volume_index, (vol_num, chapter_groups) in enumerate(sorted_volumes, start=1):
             self._check_cancelled()
             if self.options.group_by_volumes and total_volumes > 1:
                 f.write(
                     f'<h2 id="volume-{volume_index}">Том {html_lib.escape(vol_num)}</h2>\n'
                 )
 
-            for prep in chapters_in_vol:
+            for group in chapter_groups:
                 self._check_cancelled()
-                chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
-                chapter_title = html_lib.escape(chapter_title_raw)
+                first_index, _ = group[0]
+                group_title = self._chapter_group_title(group, vol_num, total_volumes)
+                is_grouped = len(group) > 1
+                if is_grouped:
+                    f.write(f'<div class="chapter chapter-group" id="group-chapter-{first_index}">\n')
+                    f.write(f'<h3 class="chapter-title">{html_lib.escape(group_title)}</h3>\n')
 
-                chapter_id = prep["render_id"]
-                f.write(f'<div class="chapter" id="{chapter_id}">\n')
-                f.write(f'<h3 class="chapter-title">{chapter_title}</h3>\n')
-                
-                embedded_html = self._embed_images_in_html(prep["html"], image_folder)
-                self._check_cancelled()
-                f.write(f'{embedded_html}\n</div>\n')
+                labels = self._translation_titles(group, vol_num, total_volumes) if is_grouped else [""]
+                for (index, prep), label in zip(group, labels):
+                    self._check_cancelled()
+                    chapter_id = f"chapter-{index}"
+                    if is_grouped:
+                        f.write(f'<div class="translation" id="{chapter_id}">\n')
+                        f.write(f'<h4 class="translation-title">{html_lib.escape(label)}</h4>\n')
+                    else:
+                        f.write(f'<div class="chapter" id="{chapter_id}">\n')
+                        f.write(f'<h3 class="chapter-title">{html_lib.escape(group_title)}</h3>\n')
+
+                    embedded_html = self._embed_images_in_html(prep["html"], image_folder)
+                    self._check_cancelled()
+                    f.write(f'{embedded_html}\n</div>\n')
+
+                if is_grouped:
+                    f.write("</div>\n")
 
         f.write("</main>\n</body>\n</html>\n")
 
@@ -188,7 +197,7 @@ class HtmlCreator(BookCreator):
     body.toc-is-open {
         overflow: hidden;
     }
-    h1, h2, h3 { text-align: center; color: var(--header-color); }
+    h1, h2, h3, h4.translation-title { text-align: center; color: var(--header-color); }
     h1 { font-size: 2.2em; }
     h2 { font-size: 1.8em; border-bottom: 2px solid var(--border-color); padding-bottom: 10px; margin-top: 1.5em;}
     h3 { font-size: 1.5em; }
@@ -196,6 +205,8 @@ class HtmlCreator(BookCreator):
     .summary { background-color: var(--summary-bg); border-left: 4px solid var(--summary-border); padding: 1em; margin: 2em 0; white-space: pre-wrap; }
     .chapter { margin-top: 2em; padding-top: 1em; border-top: 1px solid var(--border-color); }
     .chapter-title { font-size: 1.5em; font-weight: bold; }
+    .translation { margin-top: 1.5em; padding-top: 1em; border-top: 1px dashed var(--border-color); }
+    .translation-title { font-size: 1.15em; overflow-wrap: anywhere; }
     p { margin: 1em 0; }
     img { max-width: 100%; height: auto; display: block; margin: 1em auto; border-radius: 4px; }
     
@@ -219,27 +230,33 @@ class HtmlCreator(BookCreator):
         list-style-type: none; padding: 1em; margin: 0;
         overflow-y: auto; flex-grow: 1; padding-bottom: 4vh;
     }
-    #toc-sidebar li a { text-decoration: none; color: var(--text-color); display: block; padding: 8px 10px; border-radius: 4px; }
+    #toc-sidebar li a { text-decoration: none; color: var(--text-color); display: block; padding: 8px 10px; border-radius: 4px; overflow-wrap: anywhere; }
     #toc-sidebar li a:hover { background-color: var(--summary-bg); }
 
-    .toc-volume-header {
+    .toc-volume-header, .toc-chapter-header {
         cursor: pointer; padding: 8px 10px; border-radius: 4px;
         position: relative; user-select: none;
         padding-left: 25px;
     }
+    .toc-chapter-header {
+        display: block; width: 100%; box-sizing: border-box;
+        border: none; background: none; color: var(--text-color);
+        font: inherit; text-align: left; overflow-wrap: anywhere;
+    }
+    .toc-chapter-header:focus-visible { outline: 2px solid var(--header-color); outline-offset: 2px; }
     .toc-volume-header strong { font-weight: bold; }
-    .toc-volume-header:hover { background-color: var(--summary-bg); }
-    .toc-volume-header::before {
+    .toc-volume-header:hover, .toc-chapter-header:hover { background-color: var(--summary-bg); }
+    .toc-volume-header::before, .toc-chapter-header::before {
         content: '▶'; position: absolute; left: 10px; top: 50%;
         transform: translateY(-50%) rotate(0deg);
         transition: transform 0.2s ease-in-out;
     }
-    .toc-volume-header.open::before { transform: translateY(-50%) rotate(90deg); }
-    .toc-volume-chapters {
+    .toc-volume-header.open::before, .toc-chapter-header.open::before { transform: translateY(-50%) rotate(90deg); }
+    .toc-volume-chapters, .toc-chapter-translations {
         list-style-type: none; padding-left: 15px;
         display: none;
     }
-    .toc-volume-chapters.open { display: block; }
+    .toc-volume-chapters.open, .toc-chapter-translations.open { display: block; }
     
     #toc-overlay {
         display: none; position: fixed; top: 0; left: 0;
@@ -302,25 +319,37 @@ class HtmlCreator(BookCreator):
     <h2>Оглавление</h2>
 </div>"""
 
-        sorted_volumes = self._group_by_volume(prepared_chapters)
+        sorted_volumes = self._group_chapter_translations(prepared_chapters)
 
         has_volumes = self.options.group_by_volumes and total_volumes > 1
 
         toc_list_parts = ['<ul class="toc-main-list">']
-        for vol_num, chapters_in_vol in sorted_volumes:
+        for vol_num, chapter_groups in sorted_volumes:
             self._check_cancelled()
             if has_volumes:
                 toc_list_parts.append(
                     f'<li><div class="toc-volume-header open"><strong>Том {html_lib.escape(vol_num)}</strong></div><ul class="toc-volume-chapters open">'
                 )
 
-            for prep in chapters_in_vol:
+            for group in chapter_groups:
                 self._check_cancelled()
-                chapter_title_raw = self._chapter_title(prep, vol_num, total_volumes)
+                first_index, _ = group[0]
+                chapter_title_raw = self._chapter_group_title(group, vol_num, total_volumes)
                 chapter_title = html_lib.escape(chapter_title_raw)
 
-                chapter_id = prep["render_id"]
-                toc_list_parts.append(f'<li><a href="#{chapter_id}">{chapter_title}</a></li>')
+                if len(group) == 1:
+                    toc_list_parts.append(f'<li><a href="#chapter-{first_index}">{chapter_title}</a></li>')
+                    continue
+
+                list_id = f"toc-translations-{first_index}"
+                toc_list_parts.append(
+                    f'<li><button type="button" class="toc-chapter-header open" aria-expanded="true" '
+                    f'aria-controls="{list_id}">{chapter_title}</button>'
+                    f'<ul id="{list_id}" class="toc-chapter-translations open">'
+                )
+                for (index, _), label in zip(group, self._translation_titles(group, vol_num, total_volumes)):
+                    toc_list_parts.append(f'<li><a href="#chapter-{index}">{html_lib.escape(label)}</a></li>')
+                toc_list_parts.append("</ul></li>")
 
             if has_volumes:
                 toc_list_parts.append("</ul></li>")
@@ -365,12 +394,13 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
     
-    tocSidebar.querySelectorAll('.toc-volume-header').forEach(header => {
+    tocSidebar.querySelectorAll('.toc-volume-header, .toc-chapter-header').forEach(header => {
         header.addEventListener('click', () => {
-            header.classList.toggle('open');
-            const chapterList = header.nextElementSibling;
-            if (chapterList && chapterList.classList.contains('toc-volume-chapters')) {
-                chapterList.classList.toggle('open');
+            const isOpen = header.classList.toggle('open');
+            header.setAttribute('aria-expanded', String(isOpen));
+            const nestedList = header.nextElementSibling;
+            if (nestedList && nestedList.matches('.toc-volume-chapters, .toc-chapter-translations')) {
+                nestedList.classList.toggle('open', isOpen);
             }
         });
     });

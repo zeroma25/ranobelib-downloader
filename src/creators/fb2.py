@@ -377,42 +377,54 @@ class Fb2Creator(BookCreator):
         total_volumes: Optional[int] = None,
     ) -> Set[str]:
         """Потоковая запись XML-блока <body> и возвращение множества всех использованных изображений."""
-        volume_chapters: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
         all_referenced_images: Set[str] = set()
 
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
-        
-        for i, prep in enumerate(prepared_chapters, 1):
-            self._check_cancelled()
-            vol_num = str(prep["volume"])
-            volume_chapters.setdefault(vol_num, []).append((i, prep))
 
         f.write("<body>\n")
-        
-        def process_and_write_chapter(index: int, prep: Dict[str, Any], v_num: str):
+
+        def process_and_write_chapter(
+            index: int,
+            prep: Dict[str, Any],
+            v_num: str,
+            translation_title: Optional[str] = None,
+        ):
             self._check_cancelled()
-            chapter_title = self._chapter_title(prep, v_num, total_volumes)
+            title = translation_title or self._chapter_title(prep, v_num, total_volumes)
             fb2_fragment, images = self._html_to_fb2(prep["html"])
             self._check_cancelled()
             all_referenced_images.update(images)
             
-            f.write(f'<section id="ch{index}"><title><p>{saxutils.escape(chapter_title)}</p></title>\n')
+            f.write(f'<section id="ch{index}"><title><p>{saxutils.escape(title)}</p></title>\n')
             f.write(f"{fb2_fragment}\n")
             f.write("</section>\n")
 
-        sorted_volumes = self._group_by_volume(prepared_chapters)
-        if self.options.group_by_volumes and total_volumes > 1 and volume_chapters:
-            for volume_index, (vol_num, _) in enumerate(sorted_volumes, start=1):
+        has_volumes = self.options.group_by_volumes and total_volumes > 1
+        sorted_volumes = self._group_chapter_translations(prepared_chapters)
+        for volume_index, (vol_num, chapter_groups) in enumerate(sorted_volumes, start=1):
+            self._check_cancelled()
+            if has_volumes:
                 f.write(
                     f'<section id="volume-{volume_index}"><title><p>Том {saxutils.escape(vol_num)}</p></title>\n'
                 )
-                for idx, prep in volume_chapters[vol_num]:
-                    process_and_write_chapter(idx, prep, vol_num)
+
+            for group in chapter_groups:
+                self._check_cancelled()
+                first_index, first_prep = group[0]
+                if len(group) == 1:
+                    process_and_write_chapter(first_index, first_prep, vol_num)
+                    continue
+
+                group_title = self._chapter_group_title(group, vol_num, total_volumes)
+                f.write(
+                    f'<section id="group-ch{first_index}"><title><p>{saxutils.escape(group_title)}</p></title>\n'
+                )
+                for (index, prep), label in zip(group, self._translation_titles(group, vol_num, total_volumes)):
+                    process_and_write_chapter(index, prep, vol_num, label)
                 f.write("</section>\n")
-        elif volume_chapters:
-            for vol_num, _ in sorted_volumes:
-                for idx, prep in volume_chapters[vol_num]:
-                    process_and_write_chapter(idx, prep, vol_num)
+
+            if has_volumes:
+                f.write("</section>\n")
         f.write("</body>\n")
 
         return all_referenced_images
