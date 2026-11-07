@@ -106,6 +106,7 @@ class MainWindow(QMainWindow):
         self._initial_layout_done = False
         self._close_requested = False
         self.novel_info_worker = None
+        self._active_download_dialogs: set[DownloadDialog] = set()
 
         self._novel_loader = NovelLoaderController(self)
         self._settings_persistence = SettingsPersistence()
@@ -702,6 +703,10 @@ class MainWindow(QMainWindow):
             _safe_get(self, "cache"),
             all_chapters=chapters_data,
             parent=self,
+        )
+        self._active_download_dialogs.add(download_dialog)
+        download_dialog.destroyed.connect(
+            lambda *_: self._active_download_dialogs.discard(download_dialog)
         )
         download_dialog.exec()
         if not _safe_get(self, "_close_requested", False) and hasattr(chapters_widget, "refresh_cached_chapters"):

@@ -56,6 +56,7 @@ class DownloadDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("downloadDialog")
+        self.finished.connect(self.deleteLater)
         self.cache = cache
         self.novel_info = novel_info
         self.selected_chapters = selected_chapters
