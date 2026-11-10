@@ -207,6 +207,8 @@ class NovelLoaderController:
             if statusbar:
                 statusbar.showMessage("Загрузка уже выполняется...", 3000)
             return
+        if not self.window.auth_manager.ensure_api_ready():
+            return
 
         url_input = _safe_get(self.window, "url_input")
         url = url_input.text().strip() if url_input else ""
@@ -583,6 +585,8 @@ class NovelLoaderController:
             return
         url_input = _safe_get(self.window, "url_input")
         if url_input is None or getattr(url_input, "state", "idle") != "idle":
+            return
+        if not self.window.auth_manager.ensure_api_ready():
             return
         if not self._failed_url_snapshot:
             return

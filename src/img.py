@@ -498,7 +498,7 @@ class ImageHandler:
 
             req_id = None
             limiter = None
-            if is_trusted_host:
+            if is_trusted_host or is_api_host:
                 limiter = self.api.rate_limiter if is_api_host else self.api.image_limiter
                 req_id = limiter.acquire(event)
 

@@ -25,9 +25,6 @@ from .settings import USER_DATA_DIR
 
 logger = logging.getLogger(__name__)
 
-OAUTH_TOKEN_URL = "https://api.cdnlibs.org/api/auth/oauth/token"
-
-
 class NoAuthorization(AuthBase):
     """Сбрасывает заголовок Authorization для запроса."""
 
@@ -385,8 +382,9 @@ class RanobeLibAuth:
 
     def _post_oauth_token(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
         """Безопасный POST-запрос к эндпоинту OAuth токенов."""
+        url = self.api.oauth_token_url
         response = self.api.session.post(
-            OAUTH_TOKEN_URL,
+            url,
             json=payload,
             auth=NoAuthorization(),
             timeout=(5, 10),

@@ -117,7 +117,11 @@ class MainWindow(QMainWindow):
 
         self.statusbar = QStatusBar()
         self.setStatusBar(self.statusbar)
-        self.statusbar.showMessage("Готов к работе")
+        self.statusbar.showMessage(
+            "Инициализация API..." if not self.auth_manager.is_api_ready()
+            else "Проверка сохранённой сессии..." if self.auth_manager.is_restoring_session()
+            else "Готов к работе"
+        )
 
         ensure_theme_initialized()
         get_theme_manager().theme_changed.connect(self._on_theme_changed)
@@ -142,6 +146,7 @@ class MainWindow(QMainWindow):
         if self.auth_button:
             self.auth_manager.auth_changed.connect(self._on_auth_changed)
             self.auth_manager.status_message.connect(self.statusbar.showMessage)
+            self.auth_manager.configure_auth_button(self.auth_button, self.url_input.height())
 
     @property
     def novel_loader(self) -> NovelLoaderController:
@@ -512,6 +517,8 @@ class MainWindow(QMainWindow):
     def _open_recent_novel(self, slug_url: str) -> None:
         if _safe_get(self, "_close_requested", False):
             return
+        if not self.auth_manager.ensure_api_ready():
+            return
         url_input = _safe_get(self, "url_input")
         if (
             url_input is None
@@ -653,6 +660,8 @@ class MainWindow(QMainWindow):
         if _safe_get(self, "_close_requested", False):
             return
         if _safe_get(self, "novel_info_worker") is not None:
+            return
+        if not self.auth_manager.ensure_api_ready():
             return
         novel_info = _safe_get(self, "novel_info")
         chapters_data = _safe_get(self, "chapters_data")

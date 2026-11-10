@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 class TokenValidateWorker(QThread):
     """Рабочий поток для проверки сохраненного токена"""
 
+    api_initialized = pyqtSignal()
+    api_initialization_failed = pyqtSignal(str)
     token_validated = pyqtSignal(bool, dict, str)
 
     def __init__(self, auth: RanobeLibAuth, parent=None):
@@ -52,7 +54,13 @@ class TokenValidateWorker(QThread):
         self.attempt_id: int = 0
 
     def run(self):
+        initialized = False
         try:
+            self.auth.api.initialize_api()
+            initialized = True
+            self.api_initialized.emit()
+            if self.auth.api.cancellation_event.is_set():
+                raise OperationCancelledError("Операция отменена")
             result = self.auth.restore_saved_session()
             if result.authenticated and result.user_info:
                 msg = (
@@ -77,7 +85,12 @@ class TokenValidateWorker(QThread):
         except OperationCancelledError:
             pass
         except Exception as e:
-            self.token_validated.emit(False, {}, f"Ошибка при проверке токена: {str(e)}")
+            if initialized:
+                self.token_validated.emit(False, {}, f"Ошибка при проверке токена: {str(e)}")
+            else:
+                self.api_initialization_failed.emit(str(e))
+        finally:
+            self.auth.api.close_thread_session()
 
 
 class AuthWorker(QThread):
@@ -403,6 +416,9 @@ class AuthManager(QObject):
         self.auth_worker: Optional[AuthWorker] = None
         self.token_validate_worker: Optional[TokenValidateWorker] = None
         self._auth_attempt = 0
+        self._api_ready = False
+        self._api_initialization_error: Optional[str] = None
+        self._restoring_session = False
         self._shutting_down = False
         self._avatar_workers: Set[AvatarLoader] = set()
         self.parent_widget = parent
@@ -414,6 +430,7 @@ class AuthManager(QObject):
     def logout(self):
         """Выход из системы."""
         self._auth_attempt += 1
+        self._restoring_session = False
         self.auth.logout()
         self.user_data = {}
         self.raw_avatar_pixmap = None
@@ -447,12 +464,44 @@ class AuthManager(QObject):
         return tasks
 
     def _load_saved_token(self):
-        """Загрузка сохраненного токена авторизации."""
+        """Инициализация API и восстановление сохранённой сессии."""
+        if self._is_shutting_down() or self.token_validate_worker is not None:
+            return
+        self._api_initialization_error = None
+        self._restoring_session = True
         self.token_validate_worker = TokenValidateWorker(self.auth)
         self.token_validate_worker.attempt_id = self._auth_attempt
+        self.token_validate_worker.api_initialized.connect(self._on_api_initialized)
+        self.token_validate_worker.api_initialization_failed.connect(self._on_api_initialization_failed)
         self.token_validate_worker.token_validated.connect(self._on_token_validated)
         self.token_validate_worker.finished.connect(self._on_token_worker_finished)
+        self.status_message.emit("Инициализация API...", 0)
+        self.auth_changed.emit()
         self.token_validate_worker.start()
+
+    def _on_api_initialization_failed(self, message: str) -> None:
+        """Ошибка API не означает недействительность сохранённого токена."""
+        worker = self.sender()
+        if worker is None or worker is not self.token_validate_worker or self._is_shutting_down():
+            return
+        self._restoring_session = False
+        self._api_initialization_error = f"Ошибка инициализации API: {message}"
+        self.status_message.emit(
+            f"{self._api_initialization_error}. Нажмите кнопку профиля или загрузки для повтора.", 0
+        )
+        self.auth_changed.emit()
+
+    def _on_api_initialized(self) -> None:
+        """Готовность API не зависит от номера попытки авторизации."""
+        worker = self.sender()
+        if worker is None or worker is not self.token_validate_worker or self._is_shutting_down():
+            return
+        self._api_ready = True
+        self._api_initialization_error = None
+        self.status_message.emit(
+            "Проверка сохранённой сессии..." if self._restoring_session else "Готов к работе", 0
+        )
+        self.auth_changed.emit()
 
     def _on_token_worker_finished(self):
         """Очистка ссылки на завершённый worker."""
@@ -460,6 +509,10 @@ class AuthManager(QObject):
         if worker is None or worker is not self.token_validate_worker:
             return
         self.token_validate_worker = None
+        if self._restoring_session or self._api_initialization_error is not None:
+            self._restoring_session = False
+            if not self._is_shutting_down():
+                self.auth_changed.emit()
 
     def _on_token_validated(self, success: bool, user_data: dict, message: str):
         """Обработка результатов проверки токена."""
@@ -476,18 +529,21 @@ class AuthManager(QObject):
             return
 
         closing = self._is_shutting_down()
+        self._restoring_session = False
         if success:
             self.user_data = user_data
             if not closing:
                 if message:
                     self.status_message.emit(message, 3000)
                 self.auth_changed.emit()
-        else:
-            if message and not closing:
-                self.status_message.emit(message, 5000)
+        elif not closing:
+            self.status_message.emit(message or "Готов к работе", 5000 if message else 3000)
+            self.auth_changed.emit()
 
     def show_auth_menu(self, button: QPushButton):
         """Показывает всплывающее окно в зависимости от состояния авторизации."""
+        if not self.ensure_api_ready():
+            return
         if self._auth_popup is not None and self._auth_popup.isVisible():
             self._auth_popup.hide()
             return
@@ -589,7 +645,7 @@ class AuthManager(QObject):
 
     def start_auth_process(self):
         """Запуск процесса авторизации."""
-        if self._is_shutting_down():
+        if not self.ensure_api_ready():
             return
         if self.auth_worker and self.auth_worker.isRunning():
             self.status_message.emit("Процесс авторизации уже запущен", 3000)
@@ -643,7 +699,7 @@ class AuthManager(QObject):
 
     def start_token_input_process(self):
         """Запуск процесса авторизации через прямой ввод токена."""
-        if self._is_shutting_down():
+        if not self.ensure_api_ready():
             return
         if self.auth_worker and self.auth_worker.isRunning():
             self.status_message.emit("Процесс авторизации уже запущен", 3000)
@@ -679,7 +735,9 @@ class AuthManager(QObject):
         closing = self._is_shutting_down()
         if success:
             self.user_data = dict(worker.user_data)
+            self.raw_avatar_pixmap = None
             self._auth_attempt += 1
+            self._restoring_session = False
             if not closing:
                 self.status_message.emit("Авторизация прошла успешно!", 3000)
                 self.auth_changed.emit()
@@ -695,6 +753,24 @@ class AuthManager(QObject):
             return
         self.auth_worker = None
         self.auth_worker_finished.emit()
+
+    def is_api_ready(self) -> bool:
+        return self._api_ready
+
+    def ensure_api_ready(self) -> bool:
+        """После ошибки запускает повтор; текущее действие не продолжается автоматически."""
+        if self._is_shutting_down():
+            return False
+        if self.is_api_ready():
+            return True
+        if self._api_initialization_error is not None:
+            self._load_saved_token()
+        else:
+            self.status_message.emit("Инициализация API, подождите...", 3000)
+        return False
+
+    def is_restoring_session(self) -> bool:
+        return self._restoring_session
 
     def is_authenticated(self) -> bool:
         """Проверка состояния авторизации."""
@@ -799,12 +875,10 @@ class AuthManager(QObject):
         if not avatar_url:
             return
 
-        if isinstance(target_widget, QPushButton):
-            target_widget.setText("…")
-            if height:
-                target_widget.setFixedSize(height, height)
-            target_widget.setEnabled(False)
+        if isinstance(target_widget, QPushButton) and height:
+            target_widget.setFixedSize(height, height)
 
+        attempt_id = self._auth_attempt
         worker = AvatarLoader(avatar_url, self.api)
         self.avatar_worker = worker
         if not hasattr(self, "_avatar_workers"):
@@ -813,7 +887,8 @@ class AuthManager(QObject):
 
         def on_avatar_loaded(content: bytes):
             """Обработка успешной загрузки аватара."""
-            if self._is_shutting_down():
+            if (self._is_shutting_down() or attempt_id != self._auth_attempt
+                    or avatar_url != self.get_avatar_url()):
                 return
             image = QImage.fromData(content)
             if image.isNull():
@@ -827,9 +902,10 @@ class AuthManager(QObject):
 
         def on_avatar_error(error_message: str):
             """Обработка ошибки загрузки аватара."""
-            logger.error("Ошибка загрузки аватара: %s", error_message)
-            if self._is_shutting_down():
+            if (self._is_shutting_down() or attempt_id != self._auth_attempt
+                    or avatar_url != self.get_avatar_url()):
                 return
+            logger.error("Ошибка загрузки аватара: %s", error_message)
             if not _is_widget_alive(target_widget):
                 return
             if isinstance(target_widget, QPushButton):
@@ -874,18 +950,32 @@ class AuthManager(QObject):
     def configure_auth_button(self, button: QPushButton, input_height: int) -> None:
         """Настройка кнопки авторизации в зависимости от состояния входа."""
         button.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._is_shutting_down():
+            button.setEnabled(False)
+            return
+        button_size = input_height if input_height > 0 else 30
+        button.setFixedSize(button_size, button_size)
+        button.setText("")
+        button.setIcon(get_svg_icon(SVG_AUTH_USER))
+        button.setIconSize(QSize(button_size - 10, button_size - 10))
+        if not self.is_api_ready():
+            button.setEnabled(self._api_initialization_error is not None and self.token_validate_worker is None)
+            button.setToolTip(
+                f"{self._api_initialization_error}\nНажмите, чтобы повторить инициализацию API"
+                if self._api_initialization_error is not None else "Инициализация API..."
+            )
+            return
+        button.setEnabled(True)
         if self.is_authenticated():
-            self.load_avatar(button, height=input_height)
+            username = self.get_username()
+            button.setText(username[0].upper())
+            button.setIcon(QIcon())
+            font = button.font()
+            font.setBold(True)
+            button.setFont(font)
+            button.setToolTip(username)
+            self.load_avatar(button, height=button_size)
+        elif self.is_restoring_session():
+            button.setToolTip("Проверка сохранённой сессии...")
         else:
-            button.setEnabled(True)
-            button.setText("")
-            button.setIcon(get_svg_icon(SVG_AUTH_USER))
-
-            button_size = input_height
-            if button_size <= 0:
-                button_size = 30
-
-            button.setFixedSize(button_size, button_size)
-            button.setIconSize(QSize(button_size - 10, button_size - 10))
-
-            button.setToolTip("Вы не авторизованы")
+            button.setToolTip("Вход")

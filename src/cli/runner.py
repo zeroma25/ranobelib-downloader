@@ -5,6 +5,8 @@
 import signal
 from typing import Any
 
+from requests import RequestException
+
 from .. import __version__
 from ..api import OperationCancelledError, RanobeLibAPI
 from ..auth import RanobeLibAuth
@@ -111,6 +113,11 @@ def run_cli() -> None:
 
         ui.print_header(__version__)
         _notify_cache_migration(cache)
+        try:
+            api.initialize_api(on_discovery_start=lambda: ui.print_status("Определение адреса API..."))
+        except RequestException as exc:
+            ui.print_error(str(exc))
+            return
         handle_authentication(auth)
         ui.print_divider()
 

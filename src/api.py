@@ -5,7 +5,6 @@
 import inspect
 import logging
 import random
-import re
 import threading
 import time
 from collections import deque
@@ -13,11 +12,19 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Deque, Dict, Iterator, List, Optional
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 import requests
 from requests.auth import AuthBase
 
+from .api_discovery import (
+    APIEndpoint,
+    DEFAULT_API_BASE_URL,
+    DiscoveryCancelledError,
+    SITE_URL,
+    https_origin,
+    resolve_api_endpoint,
+)
 from .events import ContextEventSink, NetworkRetryEvent, ensure_operation_id
 
 logger = logging.getLogger(__name__)
@@ -27,45 +34,24 @@ REQUESTS_PERIOD = 60
 REQUEST_TIMEOUT = 10
 IMAGE_REQUESTS_LIMIT = 400
 
-_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def may_send_bearer(url: str) -> bool:
-    """Проверяет, разрешено ли отправлять заголовок Bearer на указанный URL."""
-    if not url or not isinstance(url, str):
+def may_send_bearer(url: str, api_origin: Optional[str] = None) -> bool:
+    """Разрешает Bearer только для HTTPS-origin сайта и выбранного API."""
+    origin = https_origin(url)
+    if origin is None:
         return False
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-        if not host or len(host) > 253:
-            return False
-        labels = host.split(".")
-        if any(not _HOSTNAME_LABEL_RE.match(label) for label in labels):
-            return False
-        trusted = any(
-            host == domain or host.endswith("." + domain)
-            for domain in ("ranobelib.me", "cdnlibs.org")
-        )
-        secure = (
-            parts.scheme == "https"
-            and parts.port in (None, 443)
-            and parts.username is None
-            and parts.password is None
-        )
-        return bool(trusted and secure)
-    except ValueError:
-        return False
+    return origin in (https_origin(SITE_URL), api_origin or https_origin(DEFAULT_API_BASE_URL))
 
 
 class DomainRestrictedAuth(AuthBase):
     """Авторизация, отправляющая токен только на доверенные защищённые эндпоинты."""
 
-    def __init__(self, token: str):
+    def __init__(self, token: str, allowed_url: Callable[[str], bool] = may_send_bearer):
         self.token = token
+        self._allowed_url = allowed_url
 
     def __call__(self, r):
         r.headers.pop("Authorization", None)
-        if may_send_bearer(r.url):
+        if self._allowed_url(r.url):
             r.headers["Authorization"] = f"Bearer {self.token}"
         return r
 
@@ -73,8 +59,12 @@ class DomainRestrictedAuth(AuthBase):
 class TokenSafeSession(requests.Session):
     """Сессия с защитой от непреднамеренной передачи Bearer токена при редиректах и на небезопасные URL."""
 
+    def __init__(self, allowed_url: Callable[[str], bool] = may_send_bearer):
+        super().__init__()
+        self._allowed_url = allowed_url
+
     def send(self, request, **kwargs):
-        if not may_send_bearer(request.url):
+        if not self._allowed_url(request.url):
             request.headers.pop("Authorization", None)
         return super().send(request, **kwargs)
 
@@ -273,8 +263,13 @@ class RanobeLibAPI:
     """Класс для работы с API RanobeLIB"""
 
     def __init__(self):
-        self.api_url = "https://api.cdnlibs.org/api/manga/"
-        self.site_url = "https://ranobelib.me"
+        self._endpoint = APIEndpoint(DEFAULT_API_BASE_URL, "default")
+        self._endpoint_init_lock = threading.Lock()
+        self._endpoint_initialized = False
+        self._endpoint_cache_path: Optional[str] = None
+        self._endpoint_recovery_attempted = False
+        self._previous_api_base_url: Optional[str] = None
+        self.site_url = SITE_URL
         
         self._local = threading.local()
         self._token: Optional[str] = None
@@ -295,8 +290,125 @@ class RanobeLibAPI:
         )
         self.token_refresh_callback: Optional[Callable[[int], bool]] = None
 
+    @property
+    def api_base_url(self) -> str:
+        return self._endpoint.base_url
+
+    @property
+    def api_url(self) -> str:
+        return self.api_base_url + "/manga/"
+
+    @property
+    def oauth_token_url(self) -> str:
+        return self.api_base_url + "/auth/oauth/token"
+
+    def initialize_api(
+        self, cache_path: Optional[str] = None, *,
+        on_discovery_start: Optional[Callable[[], None]] = None,
+    ) -> APIEndpoint:
+        """Однократное обнаружение API до авторизации и запуска загрузок."""
+        while not self._endpoint_init_lock.acquire(timeout=0.1):
+            if self.cancellation_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+        try:
+            if self.cancellation_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            if self._endpoint_initialized:
+                return self._endpoint
+            try:
+                endpoint = resolve_api_endpoint(
+                    self.cancellation_event, cache_path, on_discovery_start=on_discovery_start
+                )
+            except DiscoveryCancelledError as exc:
+                raise OperationCancelledError("Операция отменена") from exc
+            if self.cancellation_event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            self._endpoint = endpoint
+            self._endpoint_cache_path = cache_path
+            self._endpoint_initialized = True
+            if endpoint.source != "cache":
+                logger.info(
+                    "Адрес API: %s (источник: %s)",
+                    endpoint.base_url,
+                    {"site": "сайт", "default": "адрес по умолчанию"}.get(endpoint.source, endpoint.source),
+                )
+            return endpoint
+        finally:
+            self._endpoint_init_lock.release()
+
+    def _current_api_url(self, url: str) -> str:
+        previous = self._previous_api_base_url
+        if previous and (url == previous or url.startswith((previous + "/", previous + "?"))):
+            return self.api_base_url + url[len(previous):]
+        return url
+
+    def _recover_api_url(self, url: str, failed_endpoint: APIEndpoint, event: threading.Event) -> Optional[str]:
+        """Одна попытка восстановления за запуск; остальные потоки используют её результат."""
+        base = failed_endpoint.base_url
+        if not self._endpoint_initialized or not (url == base or url.startswith((base + "/", base + "?"))):
+            return None
+        while not self._endpoint_init_lock.acquire(timeout=0.1):
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+        try:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            if self._endpoint is not failed_endpoint:
+                return self._current_api_url(url) if self._previous_api_base_url == base else None
+            if self._endpoint_recovery_attempted:
+                return None
+            self._endpoint_recovery_attempted = True
+            logger.warning("API недоступен. Выполняется досрочное обнаружение адреса...")
+            try:
+                endpoint = resolve_api_endpoint(event, self._endpoint_cache_path, force_discovery=True)
+            except DiscoveryCancelledError as exc:
+                raise OperationCancelledError("Операция отменена") from exc
+            except requests.RequestException as exc:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена") from exc
+                logger.warning("Не удалось восстановить API: %s", exc)
+                return None
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            self._previous_api_base_url = base
+            self._endpoint = endpoint
+            logger.info("Адрес API после восстановления: %s", endpoint.base_url)
+            return self.api_base_url + url[len(base):]
+        finally:
+            self._endpoint_init_lock.release()
+
+    def _request_with_recovery(
+        self, url: str, *args, retry: bool, event_sink=None, operation_id=None, **kwargs,
+    ):
+        """Восстановление после обычных повторов применяется только к транспортным ошибкам GET."""
+        event = kwargs.get("cancel_event") or self.cancellation_event
+        failed_endpoint = self._endpoint
+        url = self._current_api_url(url)
+        try:
+            if retry:
+                return self._retry_request(
+                    self._perform_request, url, *args,
+                    event_sink=event_sink, operation_id=operation_id, **kwargs,
+                )
+            return self._perform_request(url, *args, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена") from exc
+            failed_url = getattr(getattr(exc, "request", None), "url", None) or getattr(exc, "_api_get_failure", None)
+            if (not getattr(exc, "_api_get_failure", None)
+                    or isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError))
+                    or https_origin(failed_url) != failed_endpoint.origin):
+                raise
+            recovered = self._recover_api_url(url, failed_endpoint, event)
+            if recovered is None:
+                raise
+            return self._perform_request(recovered, *args, **kwargs)
+
+    def _allows_bearer(self, url: str) -> bool:
+        return may_send_bearer(url, self._endpoint.origin)
+
     def _build_session(self) -> requests.Session:
-        s = TokenSafeSession()
+        s = TokenSafeSession(self._allows_bearer)
         s.headers.update(
             {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
@@ -325,7 +437,7 @@ class RanobeLibAPI:
             local_generation = getattr(self._local, "token_generation", -1)
             
             if local_generation != generation:
-                s.auth = DomainRestrictedAuth(self._token) if self._token else None
+                s.auth = DomainRestrictedAuth(self._token, self._allows_bearer) if self._token else None
                 self._local.token_generation = generation
                 
             return s, generation
@@ -485,34 +597,17 @@ class RanobeLibAPI:
             kwargs["cancel_event"] = cancel_event
 
         if raise_on_error:
-            if not retry:
-                return self._perform_request(url, params, raise_on_404=True, **kwargs)
-            res = self._retry_request(
-                self._perform_request,
-                url,
-                params,
-                event_sink=event_sink,
-                operation_id=operation_id,
-                raise_on_404=True,
-                **kwargs,
+            kwargs["raise_on_404"] = True
+        try:
+            res = self._request_with_recovery(
+                url, params, retry=retry, event_sink=event_sink,
+                operation_id=operation_id, **kwargs,
             )
-            return res if res is not None else {}
-
-        if not retry:
-            try:
-                return self._perform_request(url, params, **kwargs)
-            except requests.exceptions.RequestException:
-                return {}
-
-        res = self._retry_request(
-            self._perform_request,
-            url,
-            params,
-            event_sink=event_sink,
-            operation_id=operation_id,
-            **kwargs,
-        )
-        return res if res is not None else {}
+        except requests.RequestException:
+            if retry or raise_on_error:
+                raise
+            return {}
+        return res if not retry or res is not None else {}
 
     def extract_slug_from_url(self, url: str) -> Optional[str]:
         """Извлечение slug из URL новеллы."""
@@ -673,19 +768,16 @@ class RanobeLibAPI:
         token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Получение информации о текущем пользователе (или проверка токена-кандидата token)."""
-        url = "https://api.cdnlibs.org/api/auth/me"
+        url = self.api_base_url + "/auth/me"
         effective_auto_refresh = auto_refresh if token is None else False
-        if raise_on_error:
-            data = self._perform_request(
-                url, auto_refresh=effective_auto_refresh, auth_token=token
-            )
-            return data.get("data", {})
         try:
-            data = self._perform_request(
-                url, auto_refresh=effective_auto_refresh, auth_token=token
+            data = self._request_with_recovery(
+                url, retry=False, auto_refresh=effective_auto_refresh, auth_token=token
             )
             return data.get("data", {})
         except requests.exceptions.RequestException:
+            if raise_on_error:
+                raise
             return {}
 
     def _interruptible_sleep(self, duration: float, cancel_event: Optional[threading.Event] = None):
@@ -816,6 +908,7 @@ class RanobeLibAPI:
         try:
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
+            url = self._current_api_url(url)
             response = session.get(url, stream=True, **get_kwargs)
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
@@ -839,9 +932,10 @@ class RanobeLibAPI:
             response._content = bytes(content)
             response._content_consumed = True
             return response
-        except requests.exceptions.RequestException:
+        except requests.exceptions.RequestException as exc:
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
+            setattr(exc, "_api_get_failure", url)
             raise
         finally:
             if response is not None:
@@ -861,6 +955,7 @@ class RanobeLibAPI:
         if event.is_set():
             raise OperationCancelledError("Операция отменена")
 
+        url = self._current_api_url(url)
         req_id = self.rate_limiter.acquire(event)
         try:
             if event.is_set():
@@ -870,7 +965,7 @@ class RanobeLibAPI:
 
             get_kwargs: Dict[str, Any] = {"params": params, "timeout": REQUEST_TIMEOUT}
             if auth_token is not None:
-                get_kwargs["auth"] = DomainRestrictedAuth(auth_token)
+                get_kwargs["auth"] = DomainRestrictedAuth(auth_token, self._allows_bearer)
 
             response = self._get_buffered_response(session, url, req_id, event, **get_kwargs)
             if event.is_set():
