@@ -4,7 +4,5 @@ ebooklib
 keyring
 lxml
 Pillow
-PyQt6
-PyQt6-WebEngine
 requests
-tqdm 
+tqdm

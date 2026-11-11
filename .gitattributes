@@ -1,0 +1,2 @@
+run*.sh text eol=lf
+run*.bat text eol=crlf
