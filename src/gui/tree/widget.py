@@ -453,7 +453,11 @@ class ChapterTree(QTreeWidget):
                 top_level_items = []
 
                 for vol_num in sorted(volumes_data.keys(), key=parse_volume_number):
-                    vol_name = f"Том {vol_num}" if vol_num != "0" else "Том не указан"
+                    has_volume = any(
+                        chapter.get("volume") is not None and str(chapter["volume"]).strip()
+                        for chapter, _ in volumes_data[vol_num]
+                    )
+                    vol_name = f"Том {vol_num}" if has_volume else "Том не указан"
                     vol_item = QTreeWidgetItem([vol_name])
 
                     font = vol_item.font(0)
