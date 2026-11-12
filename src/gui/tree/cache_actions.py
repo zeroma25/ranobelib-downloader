@@ -10,6 +10,7 @@ from PyQt6.QtCore import QObject, QSignalBlocker, QThread, Qt, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QProgressBar, QPushButton, QSizePolicy, QTreeWidgetItem, QWidget
 
 from ...api import OperationCancelledError, ScopedAPI
+from ...branches import format_chapter_count
 from ...creators import CREATORS
 from ...download_service import DownloadResult, DownloadService
 from ...parser import RanobeLibParser
@@ -20,20 +21,6 @@ from ..thread_state import is_thread_started
 from ..utils import ask_confirmation
 
 logger = logging.getLogger(__name__)
-
-
-def _pluralize_chapters_deletion(count: int) -> str:
-    """Возвращает строку с числом и склонением слова 'глава' в винительном падеже (например, '2 главы', '5 глав')."""
-    c = abs(count) % 100
-    rem = c % 10
-    if 11 <= c <= 19:
-        return f"{count} глав"
-    if rem == 1:
-        return f"{count} главу"
-    if 2 <= rem <= 4:
-        return f"{count} главы"
-    return f"{count} глав"
-
 
 
 class CacheSaveWorker(QThread):
@@ -382,7 +369,7 @@ class ChapterCacheController:
             ch_title = self.tree._get_chapter_title(ch_data) if ch_data else leaves[0].text(0)
             message = f"Удалить из кэша «{ch_title}»?"
         else:
-            chapters_word = _pluralize_chapters_deletion(count)
+            chapters_word = format_chapter_count(count, accusative=True)
             message = f"Удалить из кэша {chapters_word}?"
 
         if not ask_confirmation(self.tree.window(), action_title, message, default_no=True):

@@ -13,13 +13,13 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from ..branches import format_chapter_count
 from ..cache import ChapterCache
 from ..creators import CREATORS
 from ..settings import settings, prepare_save_directory, SaveDirectoryResult
@@ -30,21 +30,6 @@ from .widgets import create_horizontal_separator, create_icon_button, GlyphCheck
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
-
-
-def format_chapter_count(count: int) -> str:
-    """Форматирует число глав с правильным склонением на русском языке."""
-    rem100 = count % 100
-    rem10 = count % 10
-    if 11 <= rem100 <= 19:
-        word = "глав"
-    elif rem10 == 1:
-        word = "глава"
-    elif 2 <= rem10 <= 4:
-        word = "главы"
-    else:
-        word = "глав"
-    return f"{count} {word}"
 
 
 class SettingsWidget(QWidget):

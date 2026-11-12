@@ -169,6 +169,21 @@ def get_formatted_branches_with_teams(
     return formatted_branches
 
 
+def format_chapter_count(count: int, *, accusative: bool = False) -> str:
+    """Форматирует число глав в именительном или винительном падеже."""
+    rem100 = count % 100
+    rem10 = count % 10
+    if 11 <= rem100 <= 19:
+        word = "глав"
+    elif rem10 == 1:
+        word = "главу" if accusative else "глава"
+    elif 2 <= rem10 <= 4:
+        word = "главы"
+    else:
+        word = "глав"
+    return f"{count} {word}"
+
+
 def get_branch_info_for_display(branch_info: Dict[str, Any]) -> str:
     """Формирование строки для отображения информации о ветке перевода."""
     branch_name = branch_info["name"]
@@ -182,7 +197,7 @@ def get_branch_info_for_display(branch_info: Dict[str, Any]) -> str:
         if set(team_names) - name_parts:
             result += f" [{', '.join(team_names)}]"
 
-    result += f" ({chapter_count} глав)"
+    result += f" ({format_chapter_count(chapter_count)})"
     return result
 
 

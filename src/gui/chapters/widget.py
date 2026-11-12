@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...branches import branch_sort_key
+from ...branches import branch_sort_key, format_chapter_count
 from ...cache import ChapterCache
 from ...novel_service import get_novel_display_name
 from ..branch_visual import BRANCH_SHAPES, BranchVisualSpec
@@ -464,7 +464,7 @@ class ChaptersWidget(QWidget):
             tooltip = f"Диапазон активен:\n{from_text} — {to_text}"
         else:
             total = len(self._range_ordered_pairs)
-            tooltip = f"Диапазон:\nВесь список ({total} глав)"
+            tooltip = f"Диапазон:\nВесь список ({format_chapter_count(total)})"
 
         self.search_input.set_range_tooltip(tooltip)
 

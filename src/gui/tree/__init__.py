@@ -5,7 +5,6 @@
 from .cache_actions import (
     CacheSaveWorker,
     ChapterCacheController,
-    _pluralize_chapters_deletion,
 )
 from .context_menu import ChapterTreeContextMenuBuilder
 from .selection import (
@@ -25,7 +24,6 @@ __all__ = [
     "ChapterCacheController",
     "CacheSaveWorker",
     "ChapterTreeContextMenuBuilder",
-    "_pluralize_chapters_deletion",
     "cycle_chapter_checkbox",
     "cycle_volume_checkbox",
     "sync_volume_check_state",

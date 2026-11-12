@@ -5,6 +5,7 @@
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from ..branches import (
+    format_chapter_count,
     get_branch_info_for_display,
     get_unique_chapters_count,
 )
@@ -182,7 +183,7 @@ def prompt_select_branch(
 
     default_option = (
         "default",
-        f"По умолчанию [Автовыбор] ({get_unique_chapters_count(chapters_data)} глав)",
+        f"По умолчанию [Автовыбор] ({format_chapter_count(get_unique_chapters_count(chapters_data))})",
     )
     display_options.append(default_option)
 

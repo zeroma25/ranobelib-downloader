@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...api import RanobeLibAPI
-from ...branches import normalize_chapter_selections
+from ...branches import format_chapter_count, normalize_chapter_selections
 from ...cache import ChapterCache
 from ...download_service import should_compress_images
 from ...events import ChapterSkippedEvent, EventLevel, FormatFailedEvent, MessageEvent, StageEvent, StatusEvent
@@ -138,7 +138,7 @@ class DownloadDialog(QDialog):
         ch_count = len(norm_chapters)
         fmt_str = ", ".join(self.selected_formats) if self.selected_formats else "Только кэш"
         self.subtitle_label = ElidedLabel(
-            f"{ch_count} глав · {fmt_str}", elide_mode=Qt.TextElideMode.ElideRight
+            f"{format_chapter_count(ch_count)} · {fmt_str}", elide_mode=Qt.TextElideMode.ElideRight
         )
         self.subtitle_label.setObjectName("dialogSubtitle")
         info_layout.addWidget(self.subtitle_label)

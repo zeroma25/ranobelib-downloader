@@ -22,6 +22,7 @@ from .branches import (
     extract_branch_id,
     extract_team_names,
     find_branch,
+    format_chapter_count,
     format_team_names,
     normalize_volume_key,
     parse_chapter_number,
@@ -882,7 +883,8 @@ class ChapterLoader:
                     )
                 else:
                     error_message = (
-                        f"Загрузка глав завершена не полностью. Не удалось загрузить {len(failed)} глав:\n"
+                        "Загрузка глав завершена не полностью. Не удалось загрузить "
+                        f"{format_chapter_count(len(failed), accusative=True)}:\n"
                         + "\n".join(failed_details[:10])
                         + (f"\nИ ещё {len(failed) - 10}..." if len(failed) > 10 else "")
                     )
