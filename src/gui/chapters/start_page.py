@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -45,7 +46,6 @@ class RecentNovelItemButton(QToolButton):
         self.entry = entry
         self.slug_url = entry.get("slug_url", "")
         title = entry.get("title", "")
-        novel_id = entry.get("id", "")
 
         self.setObjectName("recentNovelItemBtn")
         self.setCheckable(False)
@@ -54,7 +54,7 @@ class RecentNovelItemButton(QToolButton):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(28)
         self.setAccessibleName(f"Открыть новеллу: {title}")
-        self.setToolTip(to_qt_tooltip(f"{title}\nID: {novel_id}"))
+        self.setToolTip(title)
 
         btn_layout = QHBoxLayout(self)
         btn_layout.setContentsMargins(6, 0, 6, 0)
@@ -79,6 +79,16 @@ class RecentNovelItemButton(QToolButton):
         btn_layout.addWidget(self.chevron_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.update_theme()
+
+    def event(self, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.ToolTip
+            and self.title_label.elided_text() == self.title_label.text()
+        ):
+            QToolTip.hideText()
+            event.ignore()
+            return True
+        return super().event(event)
 
     def update_theme(self) -> None:
         """Обновляет иконки часов и шеврона под активную тему оформления и состояние доступности."""

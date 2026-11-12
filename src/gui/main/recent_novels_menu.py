@@ -2,14 +2,13 @@
 История успешно открытых новелл и её меню в шапке приложения.
 """
 
-import html
 import logging
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, unquote
 
-from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QCursor, QHideEvent, QMouseEvent
-from PyQt6.QtWidgets import QPushButton, QStyle, QStyleOptionMenuItem, QWidget
+from PyQt6.QtWidgets import QPushButton, QStyle, QStyleOptionMenuItem, QToolTip, QWidget
 
 from ...novel_service import get_novel_display_name
 from ...settings import Settings
@@ -156,9 +155,9 @@ class RecentNovelsMenu(FloatingMenu):
             label = metrics.elidedText(entry["title"], Qt.TextElideMode.ElideRight, text_width)
             action = self.addAction(label.replace("&", "&&"))
             action.setData(entry["slug_url"])
-            action.setToolTip(
-                f"<qt>{html.escape(entry['title'])}<br>ID: {html.escape(entry['id'])}</qt>"
-            )
+            if label != entry["title"]:
+                action.setToolTip(entry["title"])
+                action.setProperty("titleElided", True)
             action.setEnabled(not self._loading)
             self._novel_actions.append(action)
         if not self._entries:
@@ -166,6 +165,15 @@ class RecentNovelsMenu(FloatingMenu):
         self.addSeparator()
         self.clear_action = self.addAction("Очистить историю")
         self.clear_action.setEnabled(bool(self._entries))
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            action = self.actionAt(event.pos())
+            if action is None or not action.property("titleElided"):
+                QToolTip.hideText()
+                event.ignore()
+                return True
+        return super().event(event)
 
     def _on_action_triggered(self, action: QAction) -> None:
         if not action.isEnabled():
