@@ -498,9 +498,10 @@ class ImageHandler:
 
             req_id = None
             limiter = None
+            wait_kwargs = {"event_sink": event_sink, "operation_id": operation_id} if event_sink is not None else {}
             if is_trusted_host and not is_api_host:
                 limiter = self.api.image_limiter
-                req_id = limiter.acquire(event)
+                req_id = limiter.acquire(event, **wait_kwargs)
 
             if event.is_set():
                 if limiter is not None and req_id is not None:
@@ -511,7 +512,7 @@ class ImageHandler:
             try:
                 if is_api_host:
                     while True:
-                        reservation = self.api._acquire_request_budget(event, None, False, full_url)
+                        reservation = self.api._acquire_request_budget(event, None, False, full_url, **wait_kwargs)
                         limiter, req_id = reservation.limiter, reservation.req_id
                         try:
                             with self.api._request_session(reservation, event) as session:

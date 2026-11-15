@@ -2,6 +2,7 @@
 Диалог для отображения процесса загрузки глав и создания книг в формате Stepper View.
 """
 
+import math
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -22,13 +23,13 @@ from ...api import RanobeLibAPI
 from ...branches import format_chapter_count, normalize_chapter_selections
 from ...cache import ChapterCache
 from ...download_service import should_compress_images
-from ...events import ChapterSkippedEvent, EventLevel, FormatFailedEvent, MessageEvent, StageEvent, StatusEvent
+from ...events import ChapterSkippedEvent, EventLevel, FormatFailedEvent, MessageEvent, NetworkWaitEvent, StageEvent, StatusEvent
 from ...img import ImageHandler
 from ...novel_service import get_novel_display_name
 from ...parser import RanobeLibParser
 from ..thread_state import is_thread_started
 from ..utils import open_path, reveal_in_file_manager
-from ..widgets import ElidedLabel
+from ..widgets import ElidedLabel, HourglassWidget
 from .formatters import format_duration, format_log_line, format_log_record, format_log_summary
 from .log_pipeline import DownloadLogSummary, LogRecord
 from .log_view import LogViewer
@@ -81,6 +82,7 @@ class DownloadDialog(QDialog):
         self._log_summary: Optional[DownloadLogSummary] = None
         self._logged_files: set[str] = set()
         self._logged_format_errors: set[str] = set()
+        self._network_waits: Dict[tuple[str, str], NetworkWaitEvent] = {}
 
         self._steps: Dict[str, PipelineStep] = {}
         self._step_widgets: Dict[str, StepWidget] = {}
@@ -190,6 +192,19 @@ class DownloadDialog(QDialog):
         footer_layout = QHBoxLayout()
         footer_layout.setContentsMargins(0, 2, 0, 0)
 
+        self.network_wait_widget = QWidget(self)
+        self.network_wait_widget.setObjectName("downloadWaitWidget")
+        self.network_wait_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        wait_layout = QHBoxLayout(self.network_wait_widget)
+        wait_layout.setContentsMargins(0, 0, 0, 0)
+        wait_layout.setSpacing(6)
+        self.wait_hourglass = HourglassWidget(self.network_wait_widget)
+        self.network_wait_label = ElidedLabel(parent=self.network_wait_widget)
+        self.network_wait_label.setObjectName("downloadWaitLabel")
+        wait_layout.addWidget(self.wait_hourglass)
+        wait_layout.addWidget(self.network_wait_label, 1)
+        self.network_wait_widget.hide()
+        footer_layout.addWidget(self.network_wait_widget, 1)
         footer_layout.addStretch()
 
         self.close_btn = QPushButton("Отмена")
@@ -337,6 +352,70 @@ class DownloadDialog(QDialog):
         """Обновление таймера прошедшего времени."""
         elapsed = time.monotonic() - self._start_time
         self.elapsed_time_label.setText(format_duration(elapsed))
+        self._refresh_network_wait()
+
+    def _on_network_wait(self, event: NetworkWaitEvent) -> None:
+        if self._cancel_requested or self._is_terminal or self._close_requested or self._worker_finished:
+            return
+        key = (event.operation_id, event.wait_id)
+        if event.state == "waiting":
+            self._network_waits[key] = event
+        else:
+            self._network_waits.pop(key, None)
+        self._refresh_network_wait()
+
+    def _refresh_network_wait(self) -> None:
+        now = time.monotonic()
+        waits = list(self._network_waits.values())
+        if not waits or not any(now - event.started_at >= 1.0 for event in waits):
+            self.wait_hourglass.set_running(False)
+            self.network_wait_widget.hide()
+            return
+
+        first = min(waits, key=lambda event: event.resume_at)
+        remaining = math.ceil(max(0.0, first.resume_at - now))
+        label = {
+            "budget": "Лимит изображений" if first.budget == "images" else "Лимит API",
+            "cooldown": "Пауза бюджета API",
+            "backpressure": "Пауза сервера",
+            "retry": "Повтор запроса",
+        }[first.reason]
+        estimate = f"около {format_duration(remaining)}" if remaining else "проверка доступности"
+        self.network_wait_label.setText(f"{label}: {estimate}")
+
+        budgets = {
+            "api_authenticated": "API",
+            "api_anonymous": "API",
+            "images": "Изображения",
+        }
+        reasons = {
+            "budget": "Исчерпан бюджет запросов",
+            "cooldown": "Сервер временно ограничил бюджет запросов",
+            "backpressure": "Сервер запросил общую паузу",
+            "retry": "Ожидание перед повторной попыткой",
+        }
+        lines = [f"Запросов в ожидании: {len(waits)}"]
+        lines.extend(sorted({
+            f"{budgets.get(event.budget, 'Сеть')}: {reasons[event.reason]}."
+            for event in waits
+        }))
+        lines.append("Продолжение автоматическое.")
+        tooltip = "\n".join(lines)
+        self.network_wait_widget.setToolTip(tooltip)
+        self.network_wait_label.setToolTip(tooltip)
+        self.network_wait_label.setAccessibleDescription(tooltip)
+        self.wait_hourglass.setToolTip(tooltip)
+        self.network_wait_widget.show()
+        self.wait_hourglass.set_running(True)
+
+    def _clear_network_waits(self) -> None:
+        self._network_waits.clear()
+        self.wait_hourglass.set_running(False)
+        self.network_wait_widget.hide()
+        self.network_wait_label.setText("")
+        self.network_wait_widget.setToolTip("")
+        self.wait_hourglass.setToolTip("")
+        self.network_wait_label.setAccessibleDescription("")
 
     def _on_log_toggled(self, checked: bool) -> None:
         """Сворачивание/разворачивание журнала операций."""
@@ -408,6 +487,7 @@ class DownloadDialog(QDialog):
         self.download_worker.format_progress.connect(self._on_format_progress)
         self.download_worker.warning_event.connect(self._on_warning_event)
         self.download_worker.status_event.connect(self._on_status_event)
+        self.download_worker.network_wait_event.connect(self._on_network_wait)
         self.download_worker.format_failed.connect(self._on_format_failed)
         self.download_worker.download_finished.connect(self._on_download_finished)
         self.download_worker.error.connect(self._on_error)
@@ -512,6 +592,7 @@ class DownloadDialog(QDialog):
         self._log_summary = summary
         self._is_terminal = True
         self._cancel_requested = summary.outcome == "cancelled"
+        self._clear_network_waits()
         self.created_files = list(summary.created_files)
         self._timer.stop()
         self.elapsed_time_label.setText(format_duration(summary.elapsed))
@@ -554,6 +635,7 @@ class DownloadDialog(QDialog):
             return
         self._is_terminal = True
         self.created_files = created_files
+        self._clear_network_waits()
         self._timer.stop()
 
         elapsed = time.monotonic() - self._start_time
@@ -585,6 +667,7 @@ class DownloadDialog(QDialog):
             return
         self._is_terminal = True
         self._timer.stop()
+        self._clear_network_waits()
         self.step_controller.handle_error(error_message)
 
         self.expand_log()
@@ -595,6 +678,7 @@ class DownloadDialog(QDialog):
         """Безопасное закрытие окна после фактической остановки QThread."""
         self._sync_log_summary()
         self._worker_finished = True
+        self._clear_network_waits()
         if self.download_worker is not None:
             self.download_worker.deleteLater()
         if self._close_requested:
@@ -606,6 +690,7 @@ class DownloadDialog(QDialog):
             return
         if not self._cancel_requested and self.download_worker and self.download_worker.isRunning():
             self._cancel_requested = True
+            self._clear_network_waits()
             self.close_btn.setText("Отмена...")
             self.close_btn.setEnabled(False)
             self.download_worker.cancel()
@@ -651,6 +736,7 @@ class DownloadDialog(QDialog):
                     datetime.now().astimezone(), "ИНФО", "Ожидание завершения фонового потока...",
                 ))
         self._close_requested = True
+        self._clear_network_waits()
         if pending:
             self._cancel_download()
             return False

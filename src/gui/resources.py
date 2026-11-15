@@ -58,6 +58,14 @@ SVG_STEP_PENDING = (
     '</svg>'
 )
 
+SVG_HOURGLASS = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path id="upper" fill="#888888" d="M7 3h10v4.2L12 12 7 7.2z"/>'
+    '<path id="lower" fill="#888888" d="M17 21H7v-4.2l5-4.8 5 4.8z"/>'
+    '<path id="frame" fill="#888888" d="M6 2v6h.01L6 8.01 10 12l-4 4 .01.01H6V22h12v-5.99h-.01L18 16l-4-4 4-3.99-.01-.01H18V2zm10 14.5V20H8v-3.5l4-4zm-4-5-4-4V4h8v3.5z"/>'
+    '</svg>'
+)
+
 SVG_STEP_COMPLETED = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<path fill="#66bb6a" d="M20.293 5.293 9 16.586l-4.293-4.293-1.414 1.414L9 19.414 21.707 6.707z"/>'
@@ -334,6 +342,7 @@ THEME_DEPENDENT_SVGS = {
     SVG_STEP_IMAGES,
     SVG_STEP_FORMAT,
     SVG_STEP_PENDING,
+    SVG_HOURGLASS,
     SVG_STEP_COMPLETED,
     SVG_STEP_FAILED,
     SVG_STEP_CANCELLED,
@@ -396,6 +405,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
     elif svg_str in (
         SVG_SEARCH,
         SVG_URL_GLOBE,
+        SVG_HOURGLASS,
         SVG_RANGE_FILTER,
         SVG_CHEVRON_DOWN,
         SVG_CHEVRON_LEFT,

@@ -11,8 +11,9 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
+from functools import partial
 from typing import Any, Callable, Deque, Dict, Iterator, List, Optional
 from urllib.parse import urlparse
 
@@ -27,7 +28,7 @@ from .api_discovery import (
     https_origin,
     resolve_api_endpoint,
 )
-from .events import ContextEventSink, NetworkRetryEvent, ensure_operation_id
+from .events import ContextEventSink, NetworkRetryEvent, NetworkWaitEvent, SafeEventSink, ensure_operation_id
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,45 @@ class SharedBackpressure:
                 self._blocked_until = now + pause
 
 
+class _NetworkWaitReporter:
+    """События одного ожидания без общего изменяемого приёмника у лимитера."""
+
+    def __init__(self, event_sink=None, operation_id: Optional[str] = None) -> None:
+        self._sink = SafeEventSink(event_sink) if event_sink is not None else None
+        self._operation_id = ensure_operation_id(operation_id) if self._sink is not None else ""
+        self._last: Optional[NetworkWaitEvent] = None
+
+    def __enter__(self):
+        return self
+
+    def update(self, delay: float, reason: str, budget: str = "") -> None:
+        if self._sink is None or delay <= 0:
+            return
+        now = time.monotonic()
+        resume_at = now + delay
+        previous = self._last
+        if (previous is not None and previous.reason == reason and previous.budget == budget
+                and abs(previous.resume_at - resume_at) < 0.25):
+            return
+        self._last = NetworkWaitEvent(
+            operation_id=self._operation_id,
+            wait_id=previous.wait_id if previous is not None else ensure_operation_id(),
+            state="waiting", reason=reason, budget=budget,
+            started_at=previous.started_at if previous is not None else now,
+            resume_at=resume_at,
+        )
+        self._sink.emit(self._last)
+
+    def finish(self, state: str) -> None:
+        if self._last is not None:
+            event = self._last
+            self._last = None
+            self._sink.emit(replace(event, state=state))
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.finish("resumed" if exc_type is None else "cancelled")
+
+
 class RateLimiter:
     """Локальный Token Bucket для контроля частоты запросов."""
 
@@ -216,16 +256,22 @@ class RateLimiter:
         self._last_reset_req_id = -1
         self._pending_reservations: Dict[int, _QuotaTimestamp] = {}
 
-    def acquire(self, cancel: threading.Event, *, validate: Optional[Callable[[], None]] = None) -> int:
+    def acquire(
+        self, cancel: threading.Event, *, validate: Optional[Callable[[], None]] = None,
+        event_sink=None, operation_id: Optional[str] = None,
+    ) -> int:
         """Ожидает доступности токена и возвращает уникальный ID запроса (req_id)."""
-        while True:
-            if validate is not None:
-                validate()
-            req_id = self.try_acquire(cancel)
-            if req_id is not None:
-                return req_id
-            if cancel.wait(timeout=min(self.blocked_for(), 0.5)):
-                raise OperationCancelledError("Операция отменена")
+        with _NetworkWaitReporter(event_sink, operation_id) as reporter:
+            while True:
+                if validate is not None:
+                    validate()
+                req_id = self.try_acquire(cancel)
+                if req_id is not None:
+                    return req_id
+                delay, reason = self.wait_details()
+                reporter.update(delay, reason, self.name)
+                if cancel.wait(timeout=min(delay, 0.5)):
+                    raise OperationCancelledError("Операция отменена")
 
     def try_acquire(self, cancel: threading.Event) -> Optional[int]:
         """Атомарно берёт токен без ожидания, если бюджет доступен."""
@@ -258,15 +304,27 @@ class RateLimiter:
                         break
 
     def _blocked_for_locked(self, now: float) -> float:
+        return self._wait_details_locked(now)[0]
+
+    def _wait_details_locked(self, now: float) -> tuple[float, str]:
         while self._timestamps and now - self._timestamps[0] >= self._period:
             expired = self._timestamps.popleft()
             if isinstance(expired, _QuotaTimestamp):
                 self._pending_reservations.pop(expired.req_id, None)
-        local = max(0.0, self._retry_after_until - now)
+        cooldown = max(0.0, self._retry_after_until - now)
+        budget = 0.0
         if len(self._timestamps) >= self._limit:
-            local = max(local, self._period - (now - self._timestamps[0]))
+            budget = self._period - (now - self._timestamps[0])
         shared = self._guard.blocked_for() if self._guard else 0.0
-        return max(local, shared)
+        return max(
+            ((shared, "backpressure"), (cooldown, "cooldown"), (budget, "budget")),
+            key=lambda detail: detail[0],
+        )
+
+    def wait_details(self) -> tuple[float, str]:
+        """Оценка задержки и её причины; уведомления отправляются уже вне lock."""
+        with self._lock:
+            return self._wait_details_locked(time.monotonic())
 
     def blocked_for(self) -> float:
         """Возвращает оставшуюся паузу этого бакета с учетом общего guard."""
@@ -491,13 +549,16 @@ class RanobeLibAPI:
         event = kwargs.get("cancel_event") or self.cancellation_event
         failed_endpoint = self._endpoint
         url = self._current_api_url(url)
+        perform_request = self._perform_request
+        if event_sink is not None:
+            perform_request = partial(perform_request, event_sink=event_sink, operation_id=operation_id)
         try:
             if retry:
                 return self._retry_request(
-                    self._perform_request, url, *args,
+                    perform_request, url, *args,
                     event_sink=event_sink, operation_id=operation_id, **kwargs,
                 )
-            return self._perform_request(url, *args, **kwargs)
+            return perform_request(url, *args, **kwargs)
         except (requests.ConnectionError, requests.Timeout) as exc:
             if event.is_set():
                 raise OperationCancelledError("Операция отменена") from exc
@@ -509,7 +570,7 @@ class RanobeLibAPI:
             recovered = self._recover_api_url(url, failed_endpoint, event)
             if recovered is None:
                 raise
-            return self._perform_request(recovered, *args, **kwargs)
+            return perform_request(recovered, *args, **kwargs)
 
     def _allows_bearer(self, url: str) -> bool:
         return may_send_bearer(url, self._endpoint.origin)
@@ -976,6 +1037,24 @@ class RanobeLibAPI:
         BASE_DELAY = 2.0
         BASE_DELAY_429 = 4.0
 
+        def sleep_before_retry(delay: float, error: requests.RequestException) -> None:
+            if event_sink is None:
+                self._interruptible_sleep(delay, cancel_event=cancel_event)
+                return
+            reason, budget = "retry", ""
+            limiters = getattr(error, "_api_rate_limiters", (self.rate_limiter,))
+            limiter = min(limiters, key=lambda item: item.blocked_for())
+            blocked = limiter.blocked_for()
+            if blocked > 0 and blocked >= delay - 0.1:
+                if isinstance(limiter, RateLimiter):
+                    _, reason = limiter.wait_details()
+                    budget = limiter.name
+                elif isinstance(limiter, SharedBackpressure):
+                    reason = "backpressure"
+            with _NetworkWaitReporter(event_sink, operation_id) as reporter:
+                reporter.update(delay, reason, budget)
+                self._interruptible_sleep(delay, cancel_event=cancel_event)
+
         call_kwargs = kwargs
         if cancel_event is not None and "cancel_event" not in kwargs:
             try:
@@ -1028,7 +1107,7 @@ class RanobeLibAPI:
                         MAX_ATTEMPTS,
                         delay,
                     )
-                self._interruptible_sleep(delay, cancel_event=cancel_event)
+                sleep_before_retry(delay, e)
             except requests.exceptions.RequestException as e:
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
@@ -1060,7 +1139,7 @@ class RanobeLibAPI:
                         MAX_ATTEMPTS,
                         delay,
                     )
-                self._interruptible_sleep(delay, cancel_event=cancel_event)
+                sleep_before_retry(delay, e)
 
         return None
 
@@ -1158,35 +1237,44 @@ class RanobeLibAPI:
 
     def _acquire_request_budget(
         self, event: threading.Event, auth_token: Optional[str], allow_anonymous: bool,
-        url: str, *, wait: bool = True,
+        url: str, *, wait: bool = True, event_sink=None, operation_id: Optional[str] = None,
     ) -> Optional[_RequestReservation]:
-        while True:
-            current_url = self._current_api_url(url)
-            with self._token_lock:
-                token = auth_token if auth_token is not None else self._token
-                generation, epoch = self._token_generation, self._auth_epoch
-            authenticated = token is not None
-            anonymous_limiter = self.anonymous_rate_limiter
-            primary = self.authenticated_rate_limiter if authenticated else anonymous_limiter
-            if wait and (not allow_anonymous or not authenticated):
-                try:
-                    req_id = primary.acquire(event, validate=lambda: self._validate_request_auth(generation, epoch))
-                except _RequestAuthChanged:
-                    continue
-                return _RequestReservation(primary, req_id, False, current_url, token, generation, epoch)
-            routes = [(primary, False, current_url)]
-            if allow_anonymous and authenticated:
-                routes.append((anonymous_limiter, True, current_url))
-            delays = []
-            for limiter, anonymous, target_url in routes:
-                req_id = limiter.try_acquire(event)
-                if req_id is not None:
-                    return _RequestReservation(limiter, req_id, anonymous, target_url, None if anonymous else token, generation, epoch)
-                delays.append(limiter.blocked_for())
-            if not wait:
-                return None
-            if event.wait(timeout=min(*delays, 0.5)):
-                raise OperationCancelledError("Операция отменена")
+        wait_kwargs = {"event_sink": event_sink, "operation_id": operation_id} if event_sink is not None else {}
+        with _NetworkWaitReporter(event_sink, operation_id) as reporter:
+            while True:
+                current_url = self._current_api_url(url)
+                with self._token_lock:
+                    token = auth_token if auth_token is not None else self._token
+                    generation, epoch = self._token_generation, self._auth_epoch
+                authenticated = token is not None
+                anonymous_limiter = self.anonymous_rate_limiter
+                primary = self.authenticated_rate_limiter if authenticated else anonymous_limiter
+                if wait and (not allow_anonymous or not authenticated):
+                    reporter.finish("cancelled")
+                    try:
+                        req_id = primary.acquire(
+                            event, validate=lambda: self._validate_request_auth(generation, epoch), **wait_kwargs,
+                        )
+                    except _RequestAuthChanged:
+                        continue
+                    return _RequestReservation(primary, req_id, False, current_url, token, generation, epoch)
+                routes = [(primary, False, current_url)]
+                if allow_anonymous and authenticated:
+                    routes.append((anonymous_limiter, True, current_url))
+                delays = []
+                for limiter, anonymous, target_url in routes:
+                    req_id = limiter.try_acquire(event)
+                    if req_id is not None:
+                        return _RequestReservation(limiter, req_id, anonymous, target_url, None if anonymous else token, generation, epoch)
+                    delays.append(limiter.blocked_for())
+                if not wait:
+                    return None
+                if event_sink is not None:
+                    limiter = routes[delays.index(min(delays))][0]
+                    delay, reason = limiter.wait_details()
+                    reporter.update(delay, reason, limiter.name)
+                if event.wait(timeout=min(*delays, 0.5)):
+                    raise OperationCancelledError("Операция отменена")
 
     def _perform_request(
         self,
@@ -1198,6 +1286,8 @@ class RanobeLibAPI:
         auth_token: Optional[str] = None,
         allow_anonymous_fallback: bool = False,
         anonymous_validator: Optional[Callable[[Any], bool]] = None,
+        event_sink=None,
+        operation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
         event = cancel_event if cancel_event is not None else self.cancellation_event
@@ -1221,6 +1311,7 @@ class RanobeLibAPI:
         reserved_route = None
         tried_anonymous = False
         refresh_attempted = False
+        wait_kwargs = {"event_sink": event_sink, "operation_id": operation_id} if event_sink is not None else {}
 
         def reject_anonymous() -> None:
             with self._anonymous_lock:
@@ -1228,7 +1319,7 @@ class RanobeLibAPI:
 
         try:
             while True:
-                route = reserved_route or self._acquire_request_budget(event, auth_token, allow_anonymous, url)
+                route = reserved_route or self._acquire_request_budget(event, auth_token, allow_anonymous, url, **wait_kwargs)
                 assert route is not None
                 limiter, req_id, anonymous, target_url = route.limiter, route.req_id, route.anonymous, route.url
                 reserved_route = None
@@ -1262,7 +1353,7 @@ class RanobeLibAPI:
                             raise OperationCancelledError("Операция отменена")
                     if refreshed:
                         logger.info("Токен обновлен. Повторяем запрос...")
-                        reserved_route = self._acquire_request_budget(event, auth_token, allow_anonymous, url)
+                        reserved_route = self._acquire_request_budget(event, auth_token, allow_anonymous, url, **wait_kwargs)
                         if event.is_set():
                             raise OperationCancelledError("Операция отменена")
                         continue
@@ -1273,7 +1364,7 @@ class RanobeLibAPI:
                         and response.headers.get("X-RateLimit-Remaining") == "0" and self.get_token()
                         and self.backpressure.blocked_for() <= 0):
                     reserved_route = self._acquire_request_budget(
-                        event, auth_token, allow_anonymous, url, wait=False,
+                        event, auth_token, allow_anonymous, url, wait=False, **wait_kwargs,
                     )
                     if reserved_route is not None:
                         continue

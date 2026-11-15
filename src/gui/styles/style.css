@@ -1519,12 +1519,15 @@ QDialog#downloadDialog {
 }
 
 QDialog#downloadDialog QWidget#dialogHeader,
+QDialog#downloadDialog QWidget#downloadWaitWidget,
+QDialog#downloadDialog QWidget#hourglassIndicator,
 QDialog#downloadDialog QWidget#stepsContainer,
 QDialog#downloadDialog QWidget#dynamicContainer,
 QDialog#downloadDialog QWidget#fileRowWidget,
 QDialog#downloadDialog QWidget#errorWidget,
 QDialog#downloadDialog QLabel#novelTitleLabel,
 QDialog#downloadDialog QLabel#dialogSubtitle,
+QDialog#downloadDialog QLabel#downloadWaitLabel,
 QDialog#downloadDialog QLabel#elapsedTimeLabel,
 QDialog#downloadDialog QLabel#stepMarker,
 QDialog#downloadDialog QLabel#stepTitle,
@@ -1544,6 +1547,11 @@ QDialog#downloadDialog QLabel#novelTitleLabel {
 }
 
 QDialog#downloadDialog QLabel#dialogSubtitle {
+    color: {{TEXT_SECONDARY}};
+    font-size: 12px;
+}
+
+QDialog#downloadDialog QLabel#downloadWaitLabel {
     color: {{TEXT_SECONDARY}};
     font-size: 12px;
 }

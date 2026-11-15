@@ -292,6 +292,38 @@ class FormatFailedEvent:
 
 
 @dataclass(frozen=True)
+class NetworkWaitEvent:
+    """Ожидание одного запроса; времена заданы по time.monotonic()."""
+
+    operation_id: str
+    wait_id: str
+    state: str
+    reason: str
+    budget: str
+    started_at: float
+    resume_at: float
+    code: str = "network.wait"
+    context: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.operation_id, str) or not self.operation_id.strip():
+            raise ValueError("operation_id должен быть непустой строкой")
+        if not isinstance(self.wait_id, str) or not self.wait_id.strip():
+            raise ValueError("wait_id должен быть непустой строкой")
+        if self.state not in {"waiting", "resumed", "cancelled"}:
+            raise ValueError(f"Недопустимое состояние ожидания: {self.state}")
+        if self.reason not in {"budget", "cooldown", "backpressure", "retry"}:
+            raise ValueError(f"Недопустимая причина ожидания: {self.reason}")
+        if not isinstance(self.budget, str):
+            raise ValueError("budget должен быть строкой")
+        if not self.code or not isinstance(self.code, str):
+            raise ValueError("code должен быть непустой строкой")
+        if not all(math.isfinite(value) and value >= 0 for value in (self.started_at, self.resume_at)):
+            raise ValueError("Времена ожидания должны быть конечными неотрицательными числами")
+        object.__setattr__(self, "context", _freeze_context(self.context))
+
+
+@dataclass(frozen=True)
 class NetworkRetryEvent:
     """Событие повторной попытки сетевого запроса."""
 
@@ -330,6 +362,7 @@ PipelineEvent = Union[
     ChapterSkippedEvent,
     ImageWarningEvent,
     FormatFailedEvent,
+    NetworkWaitEvent,
     NetworkRetryEvent,
 ]
 

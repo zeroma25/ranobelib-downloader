@@ -14,6 +14,7 @@ from ..events import (
     ImageWarningEvent,
     MessageEvent,
     NetworkRetryEvent,
+    NetworkWaitEvent,
     OverallProgressEvent,
     PipelineEvent,
     StatusEvent,
@@ -82,6 +83,9 @@ class QtEventSink:
 
         elif isinstance(event, OverallProgressEvent):
             pass
+
+        elif isinstance(event, NetworkWaitEvent):
+            self.worker.network_wait_event.emit(event)
 
         elif isinstance(event, NetworkRetryEvent):
             error_type = f"Ошибка HTTP {event.status_code}" if event.status_code else "Ошибка соединения"

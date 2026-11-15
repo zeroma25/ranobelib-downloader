@@ -33,6 +33,7 @@ class DownloadWorker(QThread):
     format_progress = pyqtSignal(str, int, int)
     warning_event = pyqtSignal(str, bool)
     status_event = pyqtSignal(str, str, object)
+    network_wait_event = pyqtSignal(object)
     format_failed = pyqtSignal(str, str)
     download_finished = pyqtSignal(list)
     error = pyqtSignal(str)

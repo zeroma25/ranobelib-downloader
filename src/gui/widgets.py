@@ -2,6 +2,7 @@
 Общие переиспользуемые виджеты и UI-фабрики приложения.
 """
 
+import time
 from typing import List, Optional
 
 from PyQt6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
@@ -37,6 +38,7 @@ from .resources import (
     SVG_CHECKBOX_CHECKED,
     SVG_CHECKBOX_INDETERMINATE,
     SVG_CHEVRON_DOWN,
+    SVG_HOURGLASS,
     SVG_URL_CANCEL,
     SVG_URL_GLOBE,
     SVG_URL_LOAD,
@@ -151,6 +153,65 @@ class ElidedLabel(QLabel):
         )
         painter.setPen(self.palette().color(color_group, self.foregroundRole()))
         painter.drawText(rect, int(self.alignment()), self.elided_text())
+
+
+class HourglassWidget(QWidget):
+    """Тематические SVG-часы с анимацией Qt."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("hourglassIndicator")
+        self.setFixedSize(18, 18)
+        self._running = False
+        self._started_at = 0.0
+        self._svg = ""
+        self._renderer = QSvgRenderer(self)
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self.update)
+
+    def set_running(self, running: bool) -> None:
+        if self._running == running:
+            return
+        self._running = running
+        self._started_at = time.monotonic()
+        if running and self.isVisible():
+            self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
+
+    def hideEvent(self, event) -> None:
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._running:
+            self._timer.start()
+
+    def paintEvent(self, event) -> None:
+        themed_svg = resolve_themed_svg(SVG_HOURGLASS)
+        if self._svg != themed_svg:
+            self._svg = themed_svg
+            self._renderer.load(QByteArray(themed_svg.encode("utf-8")))
+        if not self._renderer.isValid():
+            return
+
+        phase = (time.monotonic() - self._started_at) % 2.0 if self._running else 0.0
+        sand = min(phase / 1.5, 1.0)
+        turn = max(0.0, (phase - 1.5) / 0.5)
+        angle = 180.0 * turn * turn * (3.0 - 2.0 * turn)
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.scale(self.width() / 24.0, self.height() / 24.0)
+        painter.translate(12.0, 12.0)
+        painter.rotate(angle)
+        painter.translate(-12.0, -12.0)
+        for element, opacity in (("upper", 1.0 - sand), ("lower", sand), ("frame", 1.0)):
+            painter.setOpacity(opacity)
+            self._renderer.render(painter, element, self._renderer.boundsOnElement(element))
 
 
 class _UrlIndicatorWidget(QWidget):

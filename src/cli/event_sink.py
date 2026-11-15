@@ -2,7 +2,9 @@
 CLI EventSink для вывода событий pipeline в консоль и управления tqdm.
 """
 
+import math
 import threading
+import time
 from typing import Mapping, Optional
 
 from tqdm import tqdm
@@ -15,6 +17,7 @@ from ..events import (
     ImageWarningEvent,
     MessageEvent,
     NetworkRetryEvent,
+    NetworkWaitEvent,
     PipelineEvent,
     StageEvent,
     StatusEvent,
@@ -28,6 +31,7 @@ class CLIEventSink:
         self._chapter_pbar: Optional[tqdm] = None
         self._image_pbar: Optional[tqdm] = None
         self._lock = threading.RLock()
+        self._network_waits: dict[tuple[str, str], NetworkWaitEvent] = {}
 
     def emit(self, event: PipelineEvent) -> None:
         """Обработка события pipeline."""
@@ -61,9 +65,33 @@ class CLIEventSink:
                 self._write_line(
                     f"⚠️ {error_type}: {event.error}. Попытка {event.attempt}/{event.max_attempts}{delay_str}"
                 )
+            elif isinstance(event, NetworkWaitEvent):
+                self._handle_network_wait(event)
             elif isinstance(event, MessageEvent):
                 if event.code != "chapters.failed_summary":
                     self._write_line(event.message)
+
+    def _handle_network_wait(self, event: NetworkWaitEvent) -> None:
+        key = (event.operation_id, event.wait_id)
+        if event.state == "waiting":
+            already_waiting = any(
+                previous.reason == event.reason and previous.budget == event.budget
+                for previous in self._network_waits.values()
+            )
+            self._network_waits[key] = event
+            if not already_waiting:
+                label = {
+                    "budget": "Лимит изображений" if event.budget == "images" else "Лимит API",
+                    "cooldown": "Пауза бюджета API",
+                    "backpressure": "Пауза сервера",
+                    "retry": "Повтор запроса",
+                }[event.reason]
+                seconds = math.ceil(max(0.0, event.resume_at - time.monotonic()))
+                self._write_line(f"{label}: ожидание около {seconds} с. Продолжение автоматическое.")
+        else:
+            previous = self._network_waits.pop(key, None)
+            if previous is not None and not self._network_waits and event.state == "resumed":
+                self._write_line("Ожидание завершено. Запросы продолжаются.")
 
     def _handle_chapter_progress(self, event: ChapterProgressEvent) -> None:
         if self._chapter_pbar is None:
@@ -119,6 +147,7 @@ class CLIEventSink:
         with self._lock:
             self._close_chapter_pbar()
             self._close_image_pbar()
+            self._network_waits.clear()
 
     def __enter__(self) -> "CLIEventSink":
         return self
