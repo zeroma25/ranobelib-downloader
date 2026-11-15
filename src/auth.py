@@ -18,20 +18,11 @@ import keyring
 import keyring.errors
 import requests
 from cryptography.fernet import Fernet
-from requests.auth import AuthBase
 
-from .api import OperationCancelledError, RanobeLibAPI
+from .api import NoAuthorization, OperationCancelledError, RanobeLibAPI
 from .settings import USER_DATA_DIR
 
 logger = logging.getLogger(__name__)
-
-class NoAuthorization(AuthBase):
-    """Сбрасывает заголовок Authorization для запроса."""
-
-    def __call__(self, request):
-        request.headers.pop("Authorization", None)
-        return request
-
 
 class OAuthRedirectRejected(requests.exceptions.RequestException):
     """Исключение при попытке редиректа на эндпоинте OAuth."""

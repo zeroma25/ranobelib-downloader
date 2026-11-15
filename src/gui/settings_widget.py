@@ -22,11 +22,11 @@ from PyQt6.QtWidgets import (
 from ..branches import format_chapter_count
 from ..cache import ChapterCache
 from ..creators import CREATORS
-from ..settings import settings, prepare_save_directory, SaveDirectoryResult
+from ..settings import MAX_CHAPTER_DOWNLOAD_THREADS, settings, prepare_save_directory, SaveDirectoryResult
 from .floating import FloatingMenu
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
-from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox, PathLineEdit
+from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox, PathLineEdit, ThemedComboBox
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
@@ -81,9 +81,30 @@ class SettingsWidget(QWidget):
         card_layout.setContentsMargins(10, 8, 10, 8)
         card_layout.setSpacing(4)
 
-        cache_header = QLabel("КЭШ")
-        cache_header.setObjectName("settingsSectionHeader")
-        card_layout.addWidget(cache_header)
+        download_header = QLabel("ЗАГРУЗКА")
+        download_header.setObjectName("settingsSectionHeader")
+        card_layout.addWidget(download_header)
+
+        threads_layout = QHBoxLayout()
+        threads_layout.setContentsMargins(0, 0, 0, 0)
+        threads_label = QLabel("Потоки загрузки")
+        threads_label.setWordWrap(True)
+        threads_layout.addWidget(threads_label, 1)
+        self.chapter_download_threads_combo = ThemedComboBox()
+        self.chapter_download_threads_combo.setObjectName("chapterDownloadThreadsCombo")
+        self.chapter_download_threads_combo.setAccessibleName("Количество потоков загрузки глав")
+        self.chapter_download_threads_combo.setToolTip(
+            "Одновременная загрузка от 1 до 4 глав. 1 поток - последовательная загрузка."
+        )
+        threads_label.setToolTip(self.chapter_download_threads_combo.toolTip())
+        self.chapter_download_threads_combo.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.chapter_download_threads_combo.setSizeAdjustPolicy(ThemedComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.chapter_download_threads_combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        for count in range(1, MAX_CHAPTER_DOWNLOAD_THREADS + 1):
+            self.chapter_download_threads_combo.addItem(str(count), count)
+        threads_label.setBuddy(self.chapter_download_threads_combo)
+        threads_layout.addWidget(self.chapter_download_threads_combo)
+        card_layout.addLayout(threads_layout)
 
         cache_layout = QHBoxLayout()
         cache_layout.setContentsMargins(0, 0, 0, 0)
@@ -98,7 +119,7 @@ class SettingsWidget(QWidget):
         self.clear_cache_button = create_icon_button(
             get_svg_icon(SVG_CLEAR_CACHE),
             "Очистка кэша",
-            size=20,
+            size=18,
             icon_size=18,
             object_name="clearCacheButton",
             flat=True,
@@ -301,6 +322,9 @@ class SettingsWidget(QWidget):
             for key, checkbox in self.option_checkboxes.items():
                 checkbox.setChecked(settings.get(key))
 
+            self.chapter_download_threads_combo.setCurrentIndex(max(
+                0, self.chapter_download_threads_combo.findData(settings.get("chapter_download_threads"))
+            ))
             self.path_edit.setText(settings.get("save_directory"))
 
             selected_formats = settings.get("selected_formats")
@@ -314,6 +338,12 @@ class SettingsWidget(QWidget):
         """Подключение сигналов к слотам"""
         for key, checkbox in self.option_checkboxes.items():
             checkbox.stateChanged.connect(lambda state, k=key: self._save_option(k, bool(state)))
+
+        self.chapter_download_threads_combo.currentIndexChanged.connect(
+            lambda: self._save_option(
+                "chapter_download_threads", self.chapter_download_threads_combo.currentData()
+            )
+        )
 
         if "download_cover" in self.option_checkboxes:
             self.option_checkboxes["download_cover"].stateChanged.connect(lambda: self._update_compress_enabled())
@@ -490,13 +520,17 @@ class SettingsWidget(QWidget):
         """Устанавливает каталог для сохранения и планирует сохранение настройки."""
         return self._apply_save_directory(directory).ok
 
-    def get_options(self) -> Dict[str, bool]:
+    def get_options(self) -> Dict[str, Any]:
         """Возвращает словарь с настройками опций"""
-        return {key: checkbox.isChecked() for key, checkbox in self.option_checkboxes.items()}
+        return {
+            **{key: checkbox.isChecked() for key, checkbox in self.option_checkboxes.items()},
+            "chapter_download_threads": self.chapter_download_threads_combo.currentData(),
+        }
 
     def get_focus_chain(self) -> List[QWidget]:
         """Возвращает виджеты настроек в порядке табуляции."""
         chain: List[QWidget] = []
+        chain.append(self.chapter_download_threads_combo)
 
         checkbox = self.option_checkboxes.get("cache_chapters")
         if checkbox is not None:

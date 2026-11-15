@@ -77,6 +77,15 @@ def prepare_save_directory(path: str) -> "SaveDirectoryResult":
 
 VALID_THEME_MODES = {"system", "light", "dark"}
 DEFAULT_THEME_MODE = "system"
+DEFAULT_CHAPTER_DOWNLOAD_THREADS = 1
+MAX_CHAPTER_DOWNLOAD_THREADS = 4
+
+
+def normalize_chapter_download_threads(value: Any) -> int:
+    """Ограничивает число потоков загрузки глав диапазоном 1-4."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return DEFAULT_CHAPTER_DOWNLOAD_THREADS
+    return max(1, min(MAX_CHAPTER_DOWNLOAD_THREADS, value))
 
 
 class Settings:
@@ -90,6 +99,7 @@ class Settings:
 
         self._settings: Dict[str, Any] = {}
         self._defaults: Dict[str, Any] = {
+            "chapter_download_threads": DEFAULT_CHAPTER_DOWNLOAD_THREADS,
             "cache_chapters": True,
             "download_cover": True,
             "download_images": True,
@@ -123,6 +133,10 @@ class Settings:
                     if "show_branch_checkboxes" in loaded:
                         self._settings["show_branch_checkboxes"] = self._normalize_branch_checkboxes(
                             loaded["show_branch_checkboxes"]
+                        )
+                    if "chapter_download_threads" in loaded:
+                        self._settings["chapter_download_threads"] = normalize_chapter_download_threads(
+                            loaded["chapter_download_threads"]
                         )
         except Exception as e:
             print(f"⚠️ Ошибка при загрузке настроек: {e}")
@@ -166,6 +180,9 @@ class Settings:
         if key == "show_branch_checkboxes":
             return self._normalize_branch_checkboxes(value)
 
+        if key == "chapter_download_threads":
+            return normalize_chapter_download_threads(value)
+
         if key == "save_directory":
             if not value:
                 value = self._defaults["save_directory"]
@@ -187,6 +204,9 @@ class Settings:
 
         if key == "show_branch_checkboxes":
             value = self._normalize_branch_checkboxes(value)
+
+        if key == "chapter_download_threads":
+            value = normalize_chapter_download_threads(value)
 
         if key == "save_directory" and value:
             norm_value = os.path.normpath(value)
@@ -238,6 +258,13 @@ class DownloadOptions:
     group_by_volumes: bool
     split_by_volumes: bool
     save_in_novel_folder: bool
+    chapter_download_threads: int = DEFAULT_CHAPTER_DOWNLOAD_THREADS
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "chapter_download_threads",
+            normalize_chapter_download_threads(self.chapter_download_threads),
+        )
 
     @classmethod
     def from_settings(cls, s: "Settings", **overrides: Any) -> "DownloadOptions":

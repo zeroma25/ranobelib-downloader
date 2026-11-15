@@ -366,6 +366,7 @@ class SafeEventSink:
             self._target: EventSink = NULL_EVENT_SINK
         elif isinstance(target, SafeEventSink):
             self._target = target._target
+            self._lock = target._lock
         elif hasattr(target, "emit") and callable(target.emit):
             self._target = target
         elif callable(target):

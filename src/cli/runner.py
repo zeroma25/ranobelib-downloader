@@ -42,6 +42,8 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
             ui.print_error(f"Не удалось очистить кэш: {e}")
 
     values = dict(changes.bool_settings)
+    if changes.chapter_download_threads is not None:
+        values["chapter_download_threads"] = changes.chapter_download_threads
 
     if changes.save_directory is not None:
         dir_result = prepare_save_directory(changes.save_directory)

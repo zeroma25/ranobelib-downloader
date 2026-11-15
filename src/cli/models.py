@@ -35,3 +35,4 @@ class SettingsChanges:
     bool_settings: Dict[str, bool] = field(default_factory=dict)
     clear_cache: bool = False
     save_directory: Optional[str] = None
+    chapter_download_threads: Optional[int] = None

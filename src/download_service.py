@@ -149,9 +149,7 @@ def should_compress_images(
     if isinstance(options, DownloadOptions):
         opts = options
     elif isinstance(options, Mapping):
-        opts = settings.snapshot(
-            **{k: bool(v) for k, v in options.items()},
-        )
+        opts = settings.snapshot(**dict(options))
     else:
         opts = settings.snapshot()
 

@@ -48,7 +48,7 @@ class DownloadWorker(QThread):
         parser: RanobeLibParser,
         image_handler: ImageHandler,
         save_dir: str,
-        options: Dict[str, bool],
+        options: Dict[str, Any],
         cache: ChapterCache,
         all_chapters: Optional[List[Dict[str, Any]]] = None,
     ) -> None:

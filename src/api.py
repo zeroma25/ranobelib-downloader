@@ -4,12 +4,14 @@
 
 import inspect
 import logging
+import math
 import random
 import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Deque, Dict, Iterator, List, Optional
 from urllib.parse import urlparse
@@ -34,6 +36,21 @@ REQUESTS_PERIOD = 60
 REQUEST_TIMEOUT = 10
 IMAGE_REQUESTS_LIMIT = 400
 
+
+def _retry_after_seconds(response: requests.Response) -> float:
+    raw = response.headers.get("Retry-After", "")
+    if not raw:
+        return 0.0
+    try:
+        pause = float(raw)
+        return max(0.0, pause) if math.isfinite(pause) else 0.0
+    except (TypeError, ValueError):
+        try:
+            return max(0.0, parsedate_to_datetime(raw).timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
+
 def may_send_bearer(url: str, api_origin: Optional[str] = None) -> bool:
     """Разрешает Bearer только для HTTPS-origin сайта и выбранного API."""
     origin = https_origin(url)
@@ -56,21 +73,55 @@ class DomainRestrictedAuth(AuthBase):
         return r
 
 
+class NoAuthorization(AuthBase):
+    """Сбрасывает заголовок Authorization для запроса."""
+
+    def __call__(self, request):
+        request.headers.pop("Authorization", None)
+        return request
+
+
 class TokenSafeSession(requests.Session):
     """Сессия с защитой от непреднамеренной передачи Bearer токена при редиректах и на небезопасные URL."""
 
     def __init__(self, allowed_url: Callable[[str], bool] = may_send_bearer):
         super().__init__()
         self._allowed_url = allowed_url
+        self._anonymous = False
+        self._request_auth: Optional[AuthBase] = None
+        self._request_validate: Optional[Callable[[], None]] = None
+        self._request_commit: Optional[Callable[[], None]] = None
 
     def send(self, request, **kwargs):
-        if not self._allowed_url(request.url):
+        if self._request_validate is not None:
+            self._request_validate()
+        if self._request_auth is not None:
+            self._request_auth(request)
+        guest = self._anonymous or isinstance(self._request_auth, NoAuthorization)
+        if guest or not self._allowed_url(request.url):
             request.headers.pop("Authorization", None)
+        if guest:
+            request.headers.pop("Cookie", None)
+        if self._request_commit is not None:
+            self._request_commit()
         return super().send(request, **kwargs)
 
 
 class OperationCancelledError(Exception):
     """Исключение, выбрасываемое при отмене операции."""
+
+
+class _RequestAuthChanged(Exception):
+    """Авторизация изменилась до отправки зарезервированного запроса."""
+
+
+class _QuotaTimestamp(float):
+    """Различает резервы с одинаковым временем, чтобы возврат не затронул соседние."""
+
+    def __new__(cls, value: float, req_id: int):
+        timestamp = super().__new__(cls, value)
+        timestamp.req_id = req_id
+        return timestamp
 
 
 
@@ -129,16 +180,7 @@ class SharedBackpressure:
         raw = response.headers.get("Retry-After", "")
         if response.status_code != 429 and not (response.status_code == 503 and raw):
             return
-        if not raw:
-            return
-        try:
-            pause = max(0.0, float(raw))
-        except (TypeError, ValueError):
-            try:
-                retry_at = parsedate_to_datetime(raw).timestamp()
-                pause = max(0.0, retry_at - time.time())
-            except (TypeError, ValueError, OverflowError):
-                return
+        pause = _retry_after_seconds(response)
         if pause <= 0:
             return
         with self._lock:
@@ -157,6 +199,7 @@ class RateLimiter:
         *,
         name: str = "rate",
         guard: Optional[SharedBackpressure] = None,
+        identity_budget: bool = False,
     ):
         self.name = name
         self._limit = limit
@@ -165,66 +208,98 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._retry_after_until = 0.0
         self._guard = guard
+        self._identity_budget = identity_budget
         
         self._last_remaining = limit
         self._req_counter = 0
         self._last_response_req_id = -1
         self._last_reset_req_id = -1
+        self._pending_reservations: Dict[int, _QuotaTimestamp] = {}
 
-    def acquire(self, cancel: threading.Event) -> int:
+    def acquire(self, cancel: threading.Event, *, validate: Optional[Callable[[], None]] = None) -> int:
         """Ожидает доступности токена и возвращает уникальный ID запроса (req_id)."""
         while True:
-            with self._lock:
-                now = time.monotonic()
-                shared_wait = self._guard.blocked_for() if self._guard else 0.0
-                if shared_wait > 0:
-                    wait = shared_wait
-                elif now < self._retry_after_until:
-                    wait = self._retry_after_until - now
-                else:
-                    while self._timestamps and now - self._timestamps[0] >= self._period:
-                        self._timestamps.popleft()
-                    if len(self._timestamps) < self._limit:
-                        self._timestamps.append(now)
-                        req_id = self._req_counter
-                        self._req_counter += 1
-                        return req_id
-                    wait = self._period - (now - self._timestamps[0])
-            if cancel.wait(timeout=min(wait, 0.5)):
+            if validate is not None:
+                validate()
+            req_id = self.try_acquire(cancel)
+            if req_id is not None:
+                return req_id
+            if cancel.wait(timeout=min(self.blocked_for(), 0.5)):
                 raise OperationCancelledError("Операция отменена")
+
+    def try_acquire(self, cancel: threading.Event) -> Optional[int]:
+        """Атомарно берёт токен без ожидания, если бюджет доступен."""
+        if cancel.is_set():
+            raise OperationCancelledError("Операция отменена")
+        with self._lock:
+            now = time.monotonic()
+            if self._blocked_for_locked(now) > 0:
+                return None
+            req_id = self._req_counter
+            timestamp = _QuotaTimestamp(now, req_id)
+            self._timestamps.append(timestamp)
+            self._pending_reservations[req_id] = timestamp
+            self._req_counter += 1
+            return req_id
+
+    def commit(self, req_id: int) -> None:
+        """Отмечает резерв как отправляемый, без возврата токена."""
+        with self._lock:
+            self._pending_reservations.pop(req_id, None)
+
+    def release(self, req_id: int) -> None:
+        """Возвращает неотправленный резерв, пока его не заменили серверные оценки."""
+        with self._lock:
+            timestamp = self._pending_reservations.pop(req_id, None)
+            if timestamp is not None:
+                for index, value in enumerate(self._timestamps):
+                    if value is timestamp:
+                        del self._timestamps[index]
+                        break
+
+    def _blocked_for_locked(self, now: float) -> float:
+        while self._timestamps and now - self._timestamps[0] >= self._period:
+            expired = self._timestamps.popleft()
+            if isinstance(expired, _QuotaTimestamp):
+                self._pending_reservations.pop(expired.req_id, None)
+        local = max(0.0, self._retry_after_until - now)
+        if len(self._timestamps) >= self._limit:
+            local = max(local, self._period - (now - self._timestamps[0]))
+        shared = self._guard.blocked_for() if self._guard else 0.0
+        return max(local, shared)
 
     def blocked_for(self) -> float:
         """Возвращает оставшуюся паузу этого бакета с учетом общего guard."""
         with self._lock:
-            local = max(0.0, self._retry_after_until - time.monotonic())
-        shared = self._guard.blocked_for() if self._guard else 0.0
-        return max(local, shared)
+            return self._blocked_for_locked(time.monotonic())
 
     def observe(self, response: requests.Response, req_id: int) -> None:
         """Синхронизация состояния Token Bucket с заголовками ответа сервера."""
-        if self._guard:
+        with self._lock:
+            self._pending_reservations.pop(req_id, None)
+            remaining = response.headers.get("X-RateLimit-Remaining", "")
+            if remaining.isdigit():
+                self._pending_reservations.clear()
+        quota_429 = (
+            self._identity_budget and response.status_code == 429
+            and response.headers.get("X-RateLimit-Remaining") == "0"
+        )
+        if self._guard and not quota_429:
             self._guard.observe(response)
-        else:
-            with self._lock:
-                if response.status_code == 429:
-                    retry_after = response.headers.get("Retry-After", "")
-                    if retry_after:
-                        pause = 0.0
-                        if retry_after.replace(".", "", 1).isdigit():
-                            pause = max(0.0, float(retry_after))
-                        else:
-                            try:
-                                retry_at = parsedate_to_datetime(retry_after).timestamp()
-                                pause = max(0.0, retry_at - time.time())
-                            except (TypeError, ValueError, OverflowError):
-                                pause = 0.0
-                        if pause > 0:
-                            now = time.monotonic()
-                            if self._retry_after_until <= now:
-                                self._retry_after_until = now + pause
-                    return
 
         if response.status_code == 429:
+            if self._guard is None or quota_429:
+                pause = _retry_after_seconds(response)
+                if quota_429 and pause <= 0:
+                    pause = self._period
+                with self._lock:
+                    if quota_429:
+                        limit = response.headers.get("X-RateLimit-Limit", "")
+                        if limit.isdigit():
+                            self._limit = max(1, int(limit))
+                    now = time.monotonic()
+                    if pause > 0 and self._retry_after_until <= now:
+                        self._retry_after_until = now + pause
             return
 
         with self._lock:
@@ -259,6 +334,17 @@ class RateLimiter:
                         self._timestamps.append(now)
 
 
+@dataclass(frozen=True)
+class _RequestReservation:
+    limiter: RateLimiter
+    req_id: int
+    anonymous: bool
+    url: str
+    token: Optional[str] = field(repr=False)
+    generation: int
+    epoch: int
+
+
 class RanobeLibAPI:
     """Класс для работы с API RanobeLIB"""
 
@@ -282,13 +368,34 @@ class RanobeLibAPI:
 
         self.cancellation_event = threading.Event()
         self.backpressure = SharedBackpressure(REQUESTS_PERIOD)
-        self.rate_limiter = RateLimiter(
-            DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD, name="api", guard=self.backpressure
+        self._anonymous_lock = threading.Lock()
+        self.authenticated_rate_limiter = RateLimiter(
+            DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD, name="api_authenticated",
+            guard=self.backpressure, identity_budget=True,
+        )
+        self.anonymous_rate_limiter = RateLimiter(
+            DEFAULT_REQUESTS_LIMIT, REQUESTS_PERIOD, name="api_anonymous",
+            guard=self.backpressure, identity_budget=True,
         )
         self.image_limiter = RateLimiter(
             IMAGE_REQUESTS_LIMIT, REQUESTS_PERIOD, name="images", guard=self.backpressure
         )
         self.token_refresh_callback: Optional[Callable[[int], bool]] = None
+        self._anonymous_denied: set[tuple[str, str, str, str]] = set()
+
+    @property
+    def rate_limiter(self) -> RateLimiter:
+        """Бюджет обычных запросов с текущим состоянием авторизации."""
+        with self._token_lock:
+            return self.authenticated_rate_limiter if self._token else self.anonymous_rate_limiter
+
+    @rate_limiter.setter
+    def rate_limiter(self, limiter: RateLimiter) -> None:
+        with self._token_lock:
+            if self._token:
+                self.authenticated_rate_limiter = limiter
+            else:
+                self.anonymous_rate_limiter = limiter
 
     @property
     def api_base_url(self) -> str:
@@ -438,6 +545,10 @@ class RanobeLibAPI:
             
             if local_generation != generation:
                 s.auth = DomainRestrictedAuth(self._token, self._allows_bearer) if self._token else None
+                if self._token is None:
+                    s.cookies.clear()
+                    s.headers.pop("Authorization", None)
+                    s.headers.pop("Cookie", None)
                 self._local.token_generation = generation
                 
             return s, generation
@@ -447,14 +558,36 @@ class RanobeLibAPI:
         """Отдельная Session на каждый поток."""
         return self._get_session_and_generation()[0]
 
+    def _get_anonymous_session(self) -> requests.Session:
+        session = getattr(self._local, "anonymous_session", None)
+        if session is None:
+            session = self._local.anonymous_session = self._build_session()
+            session._anonymous = True
+            session.auth = NoAuthorization()
+            session.headers.pop("Authorization", None)
+            session.headers.pop("Cookie", None)
+            session.cookies.clear()
+            scope = getattr(self._local, "session_scope", None)
+            if scope is not None:
+                scope.register(session)
+        return session
+
     def close_thread_session(self) -> None:
         """Закрывает сессию текущего потока и освобождает ресурсы (сокеты)."""
-        session = getattr(self._local, "session", None)
-        if session is not None:
-            session.close()
-            del self._local.session
-            if hasattr(self._local, "token_generation"):
-                del self._local.token_generation
+        error = None
+        for name in ("session", "anonymous_session"):
+            session = getattr(self._local, name, None)
+            if session is not None:
+                delattr(self._local, name)
+                try:
+                    session.close()
+                except Exception as exc:
+                    if error is None:
+                        error = exc
+        if hasattr(self._local, "token_generation"):
+            del self._local.token_generation
+        if error is not None:
+            raise error
 
     @contextmanager
     def worker_pool(
@@ -583,6 +716,8 @@ class RanobeLibAPI:
         operation_id: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         auto_refresh: bool = True,
+        allow_anonymous_fallback: bool = False,
+        anonymous_validator: Optional[Callable[[Any], bool]] = None,
     ) -> Dict[str, Any]:
         """Выполнение запроса к API с контролем частоты, обработкой ошибок и повторными попытками."""
         event = cancel_event if cancel_event is not None else self.cancellation_event
@@ -593,6 +728,9 @@ class RanobeLibAPI:
             operation_id = ensure_operation_id(operation_id)
 
         kwargs: Dict[str, Any] = {"auto_refresh": auto_refresh}
+        if allow_anonymous_fallback:
+            kwargs["allow_anonymous_fallback"] = True
+            kwargs["anonymous_validator"] = anonymous_validator
         if cancel_event is not None:
             kwargs["cancel_event"] = cancel_event
 
@@ -738,6 +876,7 @@ class RanobeLibAPI:
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
         raise_on_error: bool = True,
+        content_validator: Optional[Callable[[Any], Any]] = None,
     ) -> Dict[str, Any]:
         """Получение содержимого главы."""
         if event_sink is not None:
@@ -752,12 +891,40 @@ class RanobeLibAPI:
         if branch_id:
             params["branch_id"] = branch_id
 
+        def validate_anonymous(data: Any) -> bool:
+            payload = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(payload, dict):
+                return False
+            restricted = payload.get("restricted_view")
+            if isinstance(restricted, dict) and restricted.get("is_open") is False:
+                return False
+            content = payload.get("content")
+            if isinstance(content, str):
+                if not content.strip():
+                    return False
+            elif isinstance(content, dict):
+                if content.get("type") != "doc" or not isinstance(content.get("content"), list) or not content["content"]:
+                    return False
+            else:
+                return False
+            if content_validator is not None:
+                try:
+                    if content_validator(payload) is False:
+                        return False
+                except OperationCancelledError:
+                    raise
+                except Exception:
+                    return False
+            return True
+
         data = self.make_request(
             url,
             params=params,
             raise_on_error=raise_on_error,
             event_sink=event_sink,
             operation_id=operation_id,
+            allow_anonymous_fallback=True,
+            anonymous_validator=validate_anonymous,
         )
         return data.get("data", {})
 
@@ -837,7 +1004,8 @@ class RanobeLibAPI:
                 base = BASE_DELAY_429 if status == 429 else BASE_DELAY
                 delay = base * (2 ** attempt) + random.uniform(0, 1)
                 if hasattr(self, "rate_limiter") and self.rate_limiter:
-                    blocked = self.rate_limiter.blocked_for()
+                    limiters = getattr(e, "_api_rate_limiters", (self.rate_limiter,))
+                    blocked = min(limiter.blocked_for() for limiter in limiters)
                     if blocked > delay:
                         delay = blocked
                 if event_sink:
@@ -869,7 +1037,8 @@ class RanobeLibAPI:
                     raise
                 delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
                 if hasattr(self, "rate_limiter") and self.rate_limiter:
-                    blocked = self.rate_limiter.blocked_for()
+                    limiters = getattr(e, "_api_rate_limiters", (self.rate_limiter,))
+                    blocked = min(limiter.blocked_for() for limiter in limiters)
                     if blocked > delay:
                         delay = blocked
                 if event_sink:
@@ -897,10 +1066,12 @@ class RanobeLibAPI:
 
     def _get_buffered_response(
         self,
-        session: requests.Session,
+        session: Optional[requests.Session],
         url: str,
         req_id: int,
         cancel_event: threading.Event,
+        limiter: Optional[RateLimiter] = None,
+        reservation: Optional[_RequestReservation] = None,
         **get_kwargs: Any,
     ) -> requests.Response:
         """Полное чтение ответа с кооперативной отменой и сохранением семантики JSON в Requests."""
@@ -909,10 +1080,12 @@ class RanobeLibAPI:
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
             url = self._current_api_url(url)
-            response = session.get(url, stream=True, **get_kwargs)
+            context = self._request_session(reservation, cancel_event) if reservation is not None else nullcontext(session)
+            with context as request_session:
+                response = request_session.get(url, stream=True, **get_kwargs)
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
-            self.rate_limiter.observe(response, req_id)
+            (limiter if limiter is not None else self.rate_limiter).observe(response, req_id)
 
             content = bytearray()
             chunks = response.iter_content(8 * 1024)
@@ -941,6 +1114,80 @@ class RanobeLibAPI:
             if response is not None:
                 response.close()
 
+    def _validate_request_auth(self, generation: int, epoch: int) -> None:
+        with self._token_lock:
+            if self._token_generation != generation or self._auth_epoch != epoch:
+                raise _RequestAuthChanged()
+
+    @contextmanager
+    def _request_session(self, reservation: _RequestReservation, event: threading.Event) -> Iterator[requests.Session]:
+        def validate() -> None:
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            self._validate_request_auth(reservation.generation, reservation.epoch)
+
+        try:
+            with self._token_lock:
+                self._validate_request_auth(reservation.generation, reservation.epoch)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                session = self._get_anonymous_session() if reservation.anonymous else self._get_session_and_generation()[0]
+                self._validate_request_auth(reservation.generation, reservation.epoch)
+                auth = DomainRestrictedAuth(reservation.token, self._allows_bearer) if reservation.token is not None else NoAuthorization()
+                previous_auth = getattr(session, "_request_auth", None)
+                previous_validate = getattr(session, "_request_validate", None)
+                previous_commit = getattr(session, "_request_commit", None)
+                session._request_auth = auth
+                if isinstance(session, TokenSafeSession):
+                    session._request_validate = validate
+                    session._request_commit = lambda: reservation.limiter.commit(reservation.req_id)
+                else:
+                    reservation.limiter.commit(reservation.req_id)
+        except (_RequestAuthChanged, OperationCancelledError):
+            reservation.limiter.release(reservation.req_id)
+            raise
+        try:
+            yield session
+        except (_RequestAuthChanged, OperationCancelledError):
+            reservation.limiter.release(reservation.req_id)
+            raise
+        finally:
+            session._request_auth = previous_auth
+            session._request_validate = previous_validate
+            session._request_commit = previous_commit
+
+    def _acquire_request_budget(
+        self, event: threading.Event, auth_token: Optional[str], allow_anonymous: bool,
+        url: str, *, wait: bool = True,
+    ) -> Optional[_RequestReservation]:
+        while True:
+            current_url = self._current_api_url(url)
+            with self._token_lock:
+                token = auth_token if auth_token is not None else self._token
+                generation, epoch = self._token_generation, self._auth_epoch
+            authenticated = token is not None
+            anonymous_limiter = self.anonymous_rate_limiter
+            primary = self.authenticated_rate_limiter if authenticated else anonymous_limiter
+            if wait and (not allow_anonymous or not authenticated):
+                try:
+                    req_id = primary.acquire(event, validate=lambda: self._validate_request_auth(generation, epoch))
+                except _RequestAuthChanged:
+                    continue
+                return _RequestReservation(primary, req_id, False, current_url, token, generation, epoch)
+            routes = [(primary, False, current_url)]
+            if allow_anonymous and authenticated:
+                routes.append((anonymous_limiter, True, current_url))
+            delays = []
+            for limiter, anonymous, target_url in routes:
+                req_id = limiter.try_acquire(event)
+                if req_id is not None:
+                    return _RequestReservation(limiter, req_id, anonymous, target_url, None if anonymous else token, generation, epoch)
+                delays.append(limiter.blocked_for())
+            if not wait:
+                return None
+            if event.wait(timeout=min(*delays, 0.5)):
+                raise OperationCancelledError("Операция отменена")
+
     def _perform_request(
         self,
         url: str,
@@ -949,6 +1196,8 @@ class RanobeLibAPI:
         raise_on_404: bool = False,
         cancel_event: Optional[threading.Event] = None,
         auth_token: Optional[str] = None,
+        allow_anonymous_fallback: bool = False,
+        anonymous_validator: Optional[Callable[[Any], bool]] = None,
     ) -> Dict[str, Any]:
         """Непосредственное выполнение запроса и обработка ответа."""
         event = cancel_event if cancel_event is not None else self.cancellation_event
@@ -956,66 +1205,127 @@ class RanobeLibAPI:
             raise OperationCancelledError("Операция отменена")
 
         url = self._current_api_url(url)
-        req_id = self.rate_limiter.acquire(event)
+        path = urlparse(url).path
+        key = (
+            url, str((params or {}).get("volume")), str((params or {}).get("number")),
+            str((params or {}).get("branch_id")),
+        )
+        with self._anonymous_lock:
+            allow_anonymous = (
+                allow_anonymous_fallback and anonymous_validator is not None and auth_token is None
+                and https_origin(url) == self._endpoint.origin
+                and path.startswith(urlparse(self.api_url).path) and path.endswith("/chapter")
+                and key not in self._anonymous_denied
+            )
+        limiter = self.rate_limiter
+        reserved_route = None
+        tried_anonymous = False
+        refresh_attempted = False
+
+        def reject_anonymous() -> None:
+            with self._anonymous_lock:
+                self._anonymous_denied.add(key)
+
         try:
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
+            while True:
+                route = reserved_route or self._acquire_request_budget(event, auth_token, allow_anonymous, url)
+                assert route is not None
+                limiter, req_id, anonymous, target_url = route.limiter, route.req_id, route.anonymous, route.url
+                reserved_route = None
+                if event.is_set():
+                    limiter.release(req_id)
+                    raise OperationCancelledError("Операция отменена")
 
-            session, request_generation = self._get_session_and_generation()
-
-            get_kwargs: Dict[str, Any] = {"params": params, "timeout": REQUEST_TIMEOUT}
-            if auth_token is not None:
-                get_kwargs["auth"] = DomainRestrictedAuth(auth_token, self._allows_bearer)
-
-            response = self._get_buffered_response(session, url, req_id, event, **get_kwargs)
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-
-            effective_auto_refresh = auto_refresh if auth_token is None else False
-            if response.status_code == 401 and self.token_refresh_callback and effective_auto_refresh:
+                if anonymous:
+                    tried_anonymous = True
+                request_generation = route.generation
+                get_kwargs: Dict[str, Any] = {"params": params, "timeout": REQUEST_TIMEOUT}
+                if auth_token is not None:
+                    get_kwargs["auth"] = DomainRestrictedAuth(auth_token, self._allows_bearer)
+                try:
+                    response = self._get_buffered_response(
+                        None, target_url, req_id, event, limiter=limiter, reservation=route, **get_kwargs,
+                    )
+                except _RequestAuthChanged:
+                    continue
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
-                logger.info("Токен недействителен. Попытка обновления...")
-                try:
-                    refreshed = self._refresh_token_once(request_generation)
-                finally:
-                    if event.is_set():
-                        raise OperationCancelledError("Операция отменена")
-                if refreshed:
-                    logger.info("Токен обновлен. Повторяем запрос...")
-                    if event.is_set():
-                        raise OperationCancelledError("Операция отменена")
-                    req_id = self.rate_limiter.acquire(event)
-                    if event.is_set():
-                        raise OperationCancelledError("Операция отменена")
-                    session, _ = self._get_session_and_generation()
-                    response = self._get_buffered_response(session, url, req_id, event, **get_kwargs)
-                    if event.is_set():
-                        raise OperationCancelledError("Операция отменена")
-                else:
-                    logger.warning("Не удалось обновить токен.")
 
-            if response.status_code == 404:
-                if raise_on_404:
-                    response.raise_for_status()
+                effective_auto_refresh = auto_refresh and auth_token is None and not anonymous and not refresh_attempted
+                if response.status_code == 401 and self.token_refresh_callback and effective_auto_refresh:
+                    refresh_attempted = True
+                    logger.info("Токен недействителен. Попытка обновления...")
+                    try:
+                        refreshed = self._refresh_token_once(request_generation)
+                    finally:
+                        if event.is_set():
+                            raise OperationCancelledError("Операция отменена")
+                    if refreshed:
+                        logger.info("Токен обновлен. Повторяем запрос...")
+                        reserved_route = self._acquire_request_budget(event, auth_token, allow_anonymous, url)
+                        if event.is_set():
+                            raise OperationCancelledError("Операция отменена")
+                        continue
+                    else:
+                        logger.warning("Не удалось обновить токен.")
+
+                if (response.status_code == 429 and not anonymous and allow_anonymous and not tried_anonymous
+                        and response.headers.get("X-RateLimit-Remaining") == "0" and self.get_token()
+                        and self.backpressure.blocked_for() <= 0):
+                    reserved_route = self._acquire_request_budget(
+                        event, auth_token, allow_anonymous, url, wait=False,
+                    )
+                    if reserved_route is not None:
+                        continue
+
+                if anonymous and 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                    reject_anonymous()
+                    allow_anonymous = False
+                    if self.get_token():
+                        continue
+
+                if response.status_code == 404:
+                    if raise_on_404:
+                        response.raise_for_status()
+                    try:
+                        data = response.json()
+                    except requests.exceptions.JSONDecodeError:
+                        data = {}
+                    if event.is_set():
+                        raise OperationCancelledError("Операция отменена")
+                    return data
+
+                response.raise_for_status()
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
                 try:
                     data = response.json()
                 except requests.exceptions.JSONDecodeError:
-                    data = {}
+                    if not anonymous or not self.get_token():
+                        raise
+                    reject_anonymous()
+                    allow_anonymous = False
+                    continue
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                if anonymous and not anonymous_validator(data):
+                    reject_anonymous()
+                    allow_anonymous = False
+                    if self.get_token():
+                        continue
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
                 return data
-
-            response.raise_for_status()
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            data = response.json()
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            return data
-        except requests.exceptions.JSONDecodeError:
-            logger.warning("Ошибка декодирования JSON ответа для URL: %s", url)
-            raise 
+        except requests.exceptions.RequestException as exc:
+            limiters = [limiter]
+            if allow_anonymous:
+                limiters = [self.anonymous_rate_limiter]
+                if self.get_token():
+                    limiters.insert(0, self.authenticated_rate_limiter)
+            exc._api_rate_limiters = tuple(limiters)
+            if isinstance(exc, requests.exceptions.JSONDecodeError):
+                logger.warning("Ошибка декодирования JSON ответа для URL: %s", url)
+            raise
 
 
 class ScopedAPI:
@@ -1061,6 +1371,7 @@ class ScopedAPI:
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
         raise_on_error: bool = True,
+        content_validator: Optional[Callable[[Any], Any]] = None,
     ) -> Dict[str, Any]:
         return RanobeLibAPI.get_chapter_content(
             self,
@@ -1071,4 +1382,5 @@ class ScopedAPI:
             event_sink=event_sink,
             operation_id=operation_id,
             raise_on_error=raise_on_error,
+            content_validator=content_validator,
         )

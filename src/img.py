@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import requests
 from PIL import Image
 
-from .api import OperationCancelledError, RanobeLibAPI
+from .api import OperationCancelledError, RanobeLibAPI, _RequestAuthChanged
 from .cache import ChapterCache, resolve_safe_image_path
 from .events import ContextEventSink, EventSink, ImageProgressEvent, ImageWarningEvent, ensure_operation_id
 
@@ -498,17 +498,33 @@ class ImageHandler:
 
             req_id = None
             limiter = None
-            if is_trusted_host or is_api_host:
-                limiter = self.api.rate_limiter if is_api_host else self.api.image_limiter
+            if is_trusted_host and not is_api_host:
+                limiter = self.api.image_limiter
                 req_id = limiter.acquire(event)
 
             if event.is_set():
+                if limiter is not None and req_id is not None:
+                    limiter.release(req_id)
                 raise OperationCancelledError
 
-            response = self.api.session.get(
-                full_url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True
-            )
+            response = None
             try:
+                if is_api_host:
+                    while True:
+                        reservation = self.api._acquire_request_budget(event, None, False, full_url)
+                        limiter, req_id = reservation.limiter, reservation.req_id
+                        try:
+                            with self.api._request_session(reservation, event) as session:
+                                response = session.get(reservation.url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True)
+                            break
+                        except _RequestAuthChanged:
+                            continue
+                else:
+                    if limiter is not None:
+                        limiter.commit(req_id)
+                    response = self.api.session.get(
+                        full_url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True
+                    )
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
                 if req_id is not None and limiter is not None:
@@ -574,12 +590,14 @@ class ImageHandler:
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
                 return bytes(buf), content_type, match_result
-            except requests.exceptions.RequestException:
+            except requests.exceptions.RequestException as exc:
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
+                exc._api_rate_limiters = (limiter if limiter is not None else self.api.backpressure,)
                 raise
             finally:
-                response.close()
+                if response is not None:
+                    response.close()
 
         if event_sink is not None or operation_id is not None:
             return self.api._retry_request(fetch, event_sink=event_sink, operation_id=operation_id)

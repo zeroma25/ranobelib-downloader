@@ -120,6 +120,15 @@ QComboBox {
     min-height: 22px;
 }
 
+QComboBox#chapterDownloadThreadsCombo {
+    min-height: 0px;
+    padding: 1px 4px 1px 8px;
+}
+
+QComboBox#chapterDownloadThreadsCombo::drop-down {
+    width: 16px;
+}
+
 QComboBox:hover {
     border-color: {{BORDER_HOVER}};
 }

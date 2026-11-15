@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -606,33 +606,37 @@ class ChapterLoader:
         self.event_sink: EventSink = event_sink if event_sink is not None else NULL_EVENT_SINK
         self.operation_id: str = ensure_operation_id(operation_id)
         self._pending_saves: Optional[List[Tuple[str, str, str, str, Optional[str], str]]] = None
+        self._saves_lock = threading.RLock()
 
     @contextmanager
     def _batch_saves(self):
         """Контекстный менеджер для пакетного сохранения глав."""
-        prev_saves = getattr(self, "_pending_saves", None)
-        self._pending_saves = []
+        with self._saves_lock:
+            prev_saves = self._pending_saves
+            self._pending_saves = []
         try:
             yield
         finally:
             try:
                 self._flush_saves()
             finally:
-                self._pending_saves = prev_saves
+                with self._saves_lock:
+                    self._pending_saves = prev_saves
 
     def _flush_saves(self) -> None:
         """Сброс накопленного буфера глав в БД."""
-        pending = getattr(self, "_pending_saves", None)
-        if pending:
-            rows = list(pending)
-            self._pending_saves = []
-            if self.cache:
-                try:
-                    self.cache.save_chapters(rows)
-                except Exception:
-                    if getattr(self, "_pending_saves", None) is not None:
-                        self._pending_saves = rows + self._pending_saves
-                    raise
+        with self._saves_lock:
+            pending = self._pending_saves
+            if pending:
+                rows = list(pending)
+                self._pending_saves = []
+                if self.cache:
+                    try:
+                        self.cache.save_chapters(rows)
+                    except Exception:
+                        if self._pending_saves is not None:
+                            self._pending_saves = rows + self._pending_saves
+                        raise
 
     def _store_chapter(
         self,
@@ -645,15 +649,16 @@ class ChapterLoader:
     ) -> None:
         """Сохранение главы в буфер батча или напрямую в кэш."""
         row = (str(novel_id), str(branch_id), str(volume), str(number), name, raw_html)
-        pending = getattr(self, "_pending_saves", None)
-        if pending is None:
-            if self.cache:
-                self.cache.save_chapter(*row)
-            return
+        with self._saves_lock:
+            pending = self._pending_saves
+            if pending is None:
+                if self.cache:
+                    self.cache.save_chapter(*row)
+                return
 
-        pending.append(row)
-        if len(pending) >= _SAVE_BATCH_SIZE:
-            self._flush_saves()
+            pending.append(row)
+            if len(pending) >= _SAVE_BATCH_SIZE:
+                self._flush_saves()
 
     @classmethod
     def clear_cache(cls, novel_id: Any) -> None:
@@ -760,7 +765,7 @@ class ChapterLoader:
         sink = SafeEventSink(event_sink if event_sink is not None else self.event_sink)
         op_id = self.operation_id
         filtered = self._filter_chapters(chapters_data, selected_branch_id) if cached_list is None else []
-        prepared: List[Dict[str, Any]] = []
+        prepared_by_index: Dict[int, Dict[str, Any]] = {}
         failed: List[str] = []
         failed_details: List[str] = []
         last_error: Optional[Exception] = None
@@ -768,6 +773,8 @@ class ChapterLoader:
         non_cached_done = 0
         total_dl_time = 0.0
         total_chapters = len(cached_list) if cached_list is not None else len(filtered)
+        workers = min(self.options.chapter_download_threads, total_chapters)
+        chapters_done = 0
         cached_done = 0
         network_done = 0
         stage_state = "completed"
@@ -789,32 +796,76 @@ class ChapterLoader:
                         )
                     return _image_executor
 
-                for i, ch_data in enumerate(filtered):
-                    if self.api.cancellation_event.is_set() is True:
-                        raise OperationCancelledError("Операция отменена")
-
-                    ch_info = ch_data.get("chapter", {})
-                    branch_id = extract_branch_id(ch_data.get("branch"))
-                    chapter_id = ch_info.get("id")
-                    chapter_context = {
-                        "current": i + 1, "total": total_chapters,
-                        "branch_id": branch_id, "chapter_id": chapter_id,
-                    }
+                def _prepare(index: int) -> Tuple[Optional[Dict[str, Any]], Optional[Exception], float]:
                     ch_start = time.monotonic()
-                    succeeded = True
                     try:
                         prep = self.prepare_single_chapter(
-                            ch_data, novel_info, image_folder, executor_factory=_get_image_executor
+                            filtered[index], novel_info, image_folder, executor_factory=_get_image_executor
                         )
                     except OperationCancelledError:
                         raise
                     except Exception as exc:
-                        succeeded = False
-                        last_error = exc
+                        return None, exc, time.monotonic() - ch_start
+                    return prep, None, time.monotonic() - ch_start
+
+                def _chapter_results():
+                    if workers <= 1:
+                        for index in range(total_chapters):
+                            if self.api.cancellation_event.is_set() is True:
+                                raise OperationCancelledError("Операция отменена")
+                            prep, error, duration = _prepare(index)
+                            yield index, prep, error, duration
+                            if error is not None and fail_fast:
+                                return
+                        return
+
+                    if self.options.download_images:
+                        _get_image_executor()
+                    executor = stack.enter_context(
+                        self.api.worker_pool(workers, thread_name_prefix="chapter_dl")
+                    )
+                    pending = {}
+                    next_index = 0
+                    stopped = False
+                    while pending or (not stopped and next_index < total_chapters):
+                        if self.api.cancellation_event.is_set() is True:
+                            raise OperationCancelledError("Операция отменена")
+                        while not stopped and len(pending) < workers and next_index < total_chapters:
+                            if self.api.cancellation_event.is_set() is True:
+                                raise OperationCancelledError("Операция отменена")
+                            pending[executor.submit(_prepare, next_index)] = next_index
+                            next_index += 1
+                        done, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                        for future in sorted(done, key=pending.get):
+                            index = pending.pop(future)
+                            prep, error, duration = future.result()
+                            if error is not None and fail_fast:
+                                stopped = True
+                                for queued in list(pending):
+                                    if queued.cancel():
+                                        del pending[queued]
+                            yield index, prep, error, duration
+
+                for i, prep, error, ch_time in _chapter_results():
+                    if self.api.cancellation_event.is_set() is True:
+                        raise OperationCancelledError("Операция отменена")
+
+                    ch_data = filtered[i]
+                    ch_info = ch_data.get("chapter", {})
+                    branch_id = extract_branch_id(ch_data.get("branch"))
+                    chapter_id = ch_info.get("id")
+                    chapter_context = {
+                        "current": chapters_done + 1, "total": total_chapters,
+                        "branch_id": branch_id, "chapter_id": chapter_id,
+                    }
+                    succeeded = error is None
+                    if error is not None:
+                        if last_error is None or not fail_fast:
+                            last_error = error
                         num = str(ch_info.get("number", "?"))
                         raw_vol = ch_info.get("volume", "0")
                         vol = str(raw_vol)
-                        reason = str(exc) or type(exc).__name__
+                        reason = str(error) or type(error).__name__
                         chapter_description = f"том {vol}, глава {num}"
                         if ch_info.get("name"):
                             chapter_description += f" ({ch_info['name']})"
@@ -832,13 +883,13 @@ class ChapterLoader:
                             "is_cached": False,
                         }
 
+                    assert prep is not None
                     if self.api.cancellation_event.is_set() is True:
                         raise OperationCancelledError("Операция отменена")
 
-                    ch_time = time.monotonic() - ch_start
                     is_cached = bool(prep.get("is_cached", False))
                     if succeeded:
-                        prepared.append(prep)
+                        prepared_by_index[i] = prep
                         if is_cached:
                             cached_done += 1
                         else:
@@ -847,11 +898,11 @@ class ChapterLoader:
                             total_dl_time += ch_time
 
                     elapsed_time = time.monotonic() - start_time
-                    chapters_done = i + 1
+                    chapters_done += 1
                     chapters_remaining = total_chapters - chapters_done
                     rem_time = -1.0
                     if non_cached_done > 0:
-                        rem_time = (total_dl_time / non_cached_done) * chapters_remaining
+                        rem_time = (total_dl_time / non_cached_done) * chapters_remaining / workers
                     elif chapters_done > 0:
                         rem_time = (elapsed_time / chapters_done) * chapters_remaining
 
@@ -869,9 +920,6 @@ class ChapterLoader:
                             on_chapter_progress(chapters_done, total_chapters, prep, elapsed_time, rem_time)
                         except Exception:
                             pass
-
-                    if not succeeded and fail_fast:
-                        break
 
             if self.api.cancellation_event.is_set() is True:
                 raise OperationCancelledError("Операция отменена")
@@ -906,6 +954,7 @@ class ChapterLoader:
                     )
                 )
                 raise IncompleteDownloadError(error_message) from last_error
+            prepared = [prepared_by_index[index] for index in sorted(prepared_by_index)]
             self.update_global_cache(novel_info.get("id"), selected_branch_id, prepared)
             return prepared
         except OperationCancelledError as exc:
@@ -963,7 +1012,7 @@ class ChapterLoader:
         return filtered
 
     def chapter_html_from_payload(
-        self, chapter_data: Any
+        self, chapter_data: Any, *, event_sink: Optional[EventSink] = None,
     ) -> Tuple[str, Optional[str]]:
         """Извлечение и валидация HTML-контента главы из ответа API."""
         if not isinstance(chapter_data, Mapping):
@@ -977,7 +1026,7 @@ class ChapterLoader:
             result = self.parser.json_to_html(
                 nodes,
                 chapter_data.get("attachments") or [],
-                event_sink=self.event_sink,
+                event_sink=event_sink if event_sink is not None else self.event_sink,
                 operation_id=self.operation_id,
             )
         elif isinstance(content, str) and content.strip():
@@ -1000,7 +1049,9 @@ class ChapterLoader:
         branch_id: str,
     ) -> Tuple[str, Optional[str]]:
         """Получение HTML-контента главы (без обработки изображений)."""
-        extra_kwargs = {}
+        extra_kwargs = {
+            "content_validator": lambda payload: self.chapter_html_from_payload(payload, event_sink=NULL_EVENT_SINK),
+        }
         if self.event_sink is not None and self.event_sink != NULL_EVENT_SINK:
             extra_kwargs["event_sink"] = self.event_sink
             extra_kwargs["operation_id"] = self.operation_id

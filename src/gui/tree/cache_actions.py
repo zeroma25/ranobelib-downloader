@@ -165,7 +165,7 @@ class ChapterCacheController:
             return self.tree.settings_widget.get_save_directory()
         return str(settings.get("save_directory") or "downloads")
 
-    def get_download_options(self) -> Dict[str, bool]:
+    def get_download_options(self) -> Dict[str, Any]:
         """Возвращает словарь опций для сохранения глав."""
         if self.tree.settings_widget is not None and hasattr(self.tree.settings_widget, "get_options"):
             opts = dict(self.tree.settings_widget.get_options())
@@ -175,6 +175,7 @@ class ChapterCacheController:
                 "download_cover": bool(settings.get("download_cover")),
                 "download_images": bool(settings.get("download_images")),
                 "compress_images": bool(settings.get("compress_images")),
+                "chapter_download_threads": settings.get("chapter_download_threads"),
                 "add_translator": bool(settings.get("add_translator")),
                 "group_by_volumes": bool(settings.get("group_by_volumes")),
             }

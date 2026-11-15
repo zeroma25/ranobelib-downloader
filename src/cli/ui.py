@@ -9,6 +9,7 @@ from ..branches import (
     get_branch_info_for_display,
     get_unique_chapters_count,
 )
+from ..settings import MAX_CHAPTER_DOWNLOAD_THREADS, normalize_chapter_download_threads
 from .models import OutputMode, OutputSelection, SettingsChanges
 
 BOOL_SETTINGS: List[tuple[str, str, str]] = [
@@ -113,6 +114,8 @@ def prompt_auth_credentials() -> str:
 def show_settings(current_settings: Mapping[str, Any]) -> None:
     """Отображение текущих настроек."""
     print("⚙️ Текущие настройки:")
+    threads = normalize_chapter_download_threads(current_settings.get("chapter_download_threads"))
+    print(f"  • Потоков загрузки глав: {threads}")
     for key, display_name, _ in BOOL_SETTINGS:
         print(f"  • {display_name}: {'✅' if current_settings.get(key) else '❌'}")
     print(f"  • Каталог для сохранения: {current_settings.get('save_directory')}")
@@ -129,6 +132,23 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
     print("⚙️ Изменение настроек:")
     bool_changes: Dict[str, bool] = {}
     clear_cache = False
+
+    current_threads = normalize_chapter_download_threads(current_settings.get("chapter_download_threads"))
+    download_threads = None
+    while True:
+        choice = input(
+            f"  Потоков загрузки глав (1-{MAX_CHAPTER_DOWNLOAD_THREADS}) [{current_threads}]: "
+        ).strip()
+        if not choice:
+            break
+        try:
+            value = int(choice)
+        except ValueError:
+            value = 0
+        if 1 <= value <= MAX_CHAPTER_DOWNLOAD_THREADS:
+            download_threads = value
+            break
+        print_error(f"Введите целое число от 1 до {MAX_CHAPTER_DOWNLOAD_THREADS}.")
 
     for key, _, prompt in BOOL_SETTINGS:
         current_val = bool(current_settings.get(key))
@@ -149,6 +169,7 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
         bool_settings=bool_changes,
         clear_cache=clear_cache,
         save_directory=new_dir,
+        chapter_download_threads=download_threads,
     )
 
 
