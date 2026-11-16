@@ -2,11 +2,11 @@
 Единый модуль управления темами приложения.
 """
 
-from dataclasses import asdict, dataclass
-from enum import Enum
 import logging
 import os
 import re
+from dataclasses import asdict, dataclass
+from enum import Enum
 from typing import Dict, List, Optional, Union
 
 from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
@@ -109,10 +109,6 @@ class ThemeTokens:
     drawer_chip_border: str      # Рамка чипов жанров и тегов
     drawer_age_chip_bg: str      # Фон чипа возрастного ограничения
 
-    # Бейдж кэша маркеров глав
-    badge_outer: str
-    badge_inner: str
-
     # Верхняя панель заголовка (шапка)
     header_bg: str        # Фон панели инструментов
     header_btn_hover: str # Фон подложки кнопок шапки при наведении
@@ -205,9 +201,6 @@ DARK_TOKENS = ThemeTokens(
     drawer_chip_bg="#242425",
     drawer_chip_border="#414143",
     drawer_age_chip_bg="#2b2323",
-    # Бейдж кэша
-    badge_outer="#121214",
-    badge_inner="#ffffff",
     # Шапка
     header_bg="#252527",
     header_btn_hover="#444445",
@@ -291,9 +284,6 @@ LIGHT_TOKENS = ThemeTokens(
     drawer_chip_bg="#f9f9f9",
     drawer_chip_border="#e5e5e5",
     drawer_age_chip_bg="#fef0ef",
-    # Бейдж кэша
-    badge_outer="#ffffff",
-    badge_inner="#1c1e21",
     # Шапка
     header_bg="#e0f2ff",
     header_btn_hover="#bae0fd",

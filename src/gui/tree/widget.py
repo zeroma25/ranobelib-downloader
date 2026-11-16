@@ -55,7 +55,6 @@ from ..delegate import (
     BRANCH_ID_ROLE,
     BRANCH_SHAPE_ROLE,
     TEAM_COLOR_ROLE,
-    TEAM_NAME_ROLE,
     ChapterItemDelegate,
 )
 from ..resources import SVG_CACHE_SAVED, get_svg_icon
@@ -171,7 +170,7 @@ class ChapterTree(QTreeWidget):
         self._last_branch_priority_order = [str(bid) for bid in order]
 
     def set_branch_specs(self, specs: Sequence[BranchVisualSpec]):
-        """Устанавливает визуальные спецификации веток в порядке колонок."""
+        """Устанавливает визуальные спецификации веток в порядке приоритета."""
         self._ordered_branch_specs = list(specs)
         self._branch_specs = {s.branch_id: s for s in specs}
         self._branch_lane_indices = {s.branch_id: i for i, s in enumerate(specs)}
@@ -179,20 +178,6 @@ class ChapterTree(QTreeWidget):
             self._last_branch_priority_order = [s.branch_id for s in specs]
         self.delegate.set_branch_specs(self._ordered_branch_specs)
         self._recalculate_visible_lanes(force=True)
-
-    @property
-    def branch_checkboxes_visible(self) -> bool:
-        """Видимость правых фигурных чекбоксов веток перевода."""
-        return self.delegate.branch_checkboxes_visible
-
-    def set_branch_checkboxes_visible(self, enabled: bool) -> None:
-        """Устанавливает видимость правых фигурных чекбоксов веток."""
-        val = bool(enabled)
-        if self.delegate.branch_checkboxes_visible == val:
-            return
-        self.delegate.branch_checkboxes_visible = val
-        QToolTip.hideText()
-        self.viewport().update()
 
     def _capture_expanded_state(self) -> None:
         """Сохраняет состояние раскрытия томов и глав перед перестройкой."""
@@ -227,6 +212,8 @@ class ChapterTree(QTreeWidget):
         self.setAllColumnsShowFocus(True)
         self.setUniformRowHeights(True)
         self.itemChanged.connect(self._on_item_changed)
+        self.itemExpanded.connect(self._on_item_expansion_changed)
+        self.itemCollapsed.connect(self._on_item_expansion_changed)
 
         self.delegate = ChapterItemDelegate(self)
         self.setItemDelegate(self.delegate)
@@ -246,11 +233,16 @@ class ChapterTree(QTreeWidget):
             vp.setMouseTracking(True)
 
     def _on_scrollbar_changed(self, _min: int, _max: int) -> None:
-        """Обработка изменения диапазона полосы прокрутки для пересчета колонок."""
+        """Обработка изменения диапазона полосы прокрутки для пересчета вместимости маркеров."""
         self._recalculate_visible_lanes()
 
+    def _on_item_expansion_changed(self, item: QTreeWidgetItem) -> None:
+        """Обновляет сводку веток при раскрытии строки, не меняя выбор переводов."""
+        QToolTip.hideText()
+        self.viewport().update(self.visualItemRect(item))
+
     def resizeEvent(self, event: QResizeEvent):
-        """Обработка изменения размера виджета с пересчетом видимых колонок маркеров."""
+        """Обработка изменения размера виджета с пересчетом вместимости ряда маркеров."""
         super().resizeEvent(event)
         self._recalculate_visible_lanes()
 
@@ -533,7 +525,6 @@ class ChapterTree(QTreeWidget):
                             ch_item.setData(0, BRANCH_ID_ROLE, bid)
                             ch_item.setData(0, BRANCH_SHAPE_ROLE, shape)
                             ch_item.setData(0, TEAM_COLOR_ROLE, color_hex)
-                            ch_item.setData(0, TEAM_NAME_ROLE, primary_team)
                             ch_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
                             ch_item.setData(1, Qt.ItemDataRole.UserRole, QVariant(bid))
                             ch_item.setData(0, MARKER_DESCRIPTORS_ROLE, descriptors)
@@ -581,7 +572,6 @@ class ChapterTree(QTreeWidget):
                                 child_item.setData(0, BRANCH_ID_ROLE, bid)
                                 child_item.setData(0, BRANCH_SHAPE_ROLE, shape)
                                 child_item.setData(0, TEAM_COLOR_ROLE, color_hex)
-                                child_item.setData(0, TEAM_NAME_ROLE, primary_team)
                                 child_item.setData(0, Qt.ItemDataRole.UserRole, QVariant(chapter))
                                 child_item.setData(1, Qt.ItemDataRole.UserRole, QVariant(bid))
 
@@ -644,7 +634,7 @@ class ChapterTree(QTreeWidget):
         return cycle_chapter_checkbox(self, item)
 
     def toggle_translation(self, trans_key: Tuple[str, str, str]) -> None:
-        """Точечно инвертирует выбор конкретного перевода по клику на маркер ветки."""
+        """Точечно инвертирует выбор конкретного перевода."""
         toggle_translation(self, trans_key)
 
     def keyPressEvent(self, event: QKeyEvent):

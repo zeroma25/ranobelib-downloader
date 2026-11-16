@@ -284,18 +284,6 @@ SVG_BROWSE_FOLDER = (
     '</svg>'
 )
 
-SVG_BRANCH_SHAPES = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="#fff" d="M24 15H19.09L23.43 22.5H6.97L10.1 17.07A6.75 6.75 0 1 1 10.5 5.64V1.5H24ZM6.75 16.5A5.25 5.25 0 1 0 6.75 6A5.25 5.25 0 1 0 6.75 16.5ZM20.82 21L15.2 11.25L9.57 21ZM22.5 3H12V7.07A6.75 6.75 0 0 1 13.5 11.2L15.2 8.25L18.22 13.5H22.5Z"/>'
-    '</svg>'
-)
-
-SVG_BRANCH_SHAPES_OFF = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-    '<path fill="#fff" d="m0 2.8 1.06-1.06 21.2 21.2L21.2 24l-1.5-1.5H6.97l3.13-5.43A6.75 6.75 0 0 1 0 11.25a6.75 6.75 0 0 1 2.91-5.54zm3.98 3.98a5.25 5.25 0 0 0-2.48 4.47 5.25 5.25 0 0 0 9.71 2.77zm8.74 8.74L9.57 21h8.63zM24 15h-4.91l3.63 6.28-4.1-4.1-3.42-5.93-.91 1.59-2.34-2.34a5.25 5.25 0 0 0-4.44-4.44L5.99 4.55a6.75 6.75 0 0 1 4.51 1.02V1.5H24zM22.5 3H12v4.07q.71.88 1.1 1.93t.4 2.2l1.7-2.95 3.02 5.25h4.28z"/>'
-    '</svg>'
-)
-
 SVG_ABOUT = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2"/>'
@@ -350,8 +338,6 @@ THEME_DEPENDENT_SVGS = {
     SVG_BTN_OPEN_FILE,
     SVG_BTN_OPEN_FOLDER,
     SVG_CLEAR_CACHE,
-    SVG_BRANCH_SHAPES,
-    SVG_BRANCH_SHAPES_OFF,
     SVG_ABOUT,
     SVG_BOOK,
 }
@@ -387,19 +373,12 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_THEME_DARK,
         SVG_NOVEL_INFO,
         SVG_BROWSE_FOLDER,
-        SVG_BRANCH_SHAPES,
         SVG_ABOUT,
     ):
         themed = themed.replace('fill="#fff"', f'fill="{tokens.text_primary}"')
         themed = themed.replace('fill="#ffffff"', f'fill="{tokens.text_primary}"')
         themed = themed.replace('stroke="#fff"', f'stroke="{tokens.text_primary}"')
         themed = themed.replace('stroke="#ffffff"', f'stroke="{tokens.text_primary}"')
-    elif svg_str == SVG_BRANCH_SHAPES_OFF:
-        color = tokens.text_muted or tokens.text_secondary or "#888888"
-        themed = themed.replace('fill="#fff"', f'fill="{color}"')
-        themed = themed.replace('fill="#ffffff"', f'fill="{color}"')
-        themed = themed.replace('stroke="#fff"', f'stroke="{color}"')
-        themed = themed.replace('stroke="#ffffff"', f'stroke="{color}"')
     elif svg_str == SVG_CACHE_SAVED:
         themed = themed.replace('fill="#e0e0e0"', f'fill="{tokens.text_secondary}"')
     elif svg_str in (
@@ -494,7 +473,7 @@ class SvgIconEngine(QIconEngine):
                     themed_svg = themed_svg.replace(f'fill="{tokens.text_muted}"', f'fill="{color}"')
                     themed_svg = themed_svg.replace(f'stroke="{tokens.text_muted}"', f'stroke="{color}"')
         elif state == QIcon.State.On:
-            if tokens is not None and self._svg_str not in (SVG_BRANCH_SHAPES, SVG_BRANCH_SHAPES_OFF):
+            if tokens is not None:
                 color = tokens.accent
                 themed_svg = themed_svg.replace('fill="#fff"', f'fill="{color}"')
                 themed_svg = themed_svg.replace('fill="#ffffff"', f'fill="{color}"')

@@ -2,11 +2,6 @@
 Пакет фильтрации веток и переводчиков: виджет, чипы, меню, скролл и модели данных.
 """
 
-from ..branch_visual import (
-    get_disabled_popup_text_color,
-    get_disabled_team_badge_stylesheet,
-    get_team_badge_stylesheet,
-)
 from .chip import (
     BranchChipWidget,
     ChipMenuButton,
@@ -87,7 +82,4 @@ __all__ = [
     "TOOLTIP_RESET_ORDER",
     "get_focus_outline_color",
     "get_row_hover_bg_color",
-    "get_disabled_popup_text_color",
-    "get_team_badge_stylesheet",
-    "get_disabled_team_badge_stylesheet",
 ]

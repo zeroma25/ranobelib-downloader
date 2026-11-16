@@ -10,18 +10,13 @@ from .geometry import (
     MARKER_STATES_ROLE,
     SCROLLBAR_RESERVE_WIDTH,
     TEAM_COLOR_ROLE,
-    TEAM_NAME_ROLE,
     TRANSLATION_KEY_ROLE,
     RowGeometry,
     TeamFontCache,
-    _get_team_font,
     calculate_row_geometry,
 )
 from .item_delegate import ChapterItemDelegate
-from .painter import (
-    draw_indicator_glyph,
-    paint_delegate_row,
-)
+from .painter import draw_indicator_glyph, paint_delegate_row
 
 __all__ = [
     "BRANCH_ID_ROLE",
@@ -31,12 +26,10 @@ __all__ = [
     "MARKER_STATES_ROLE",
     "SCROLLBAR_RESERVE_WIDTH",
     "TEAM_COLOR_ROLE",
-    "TEAM_NAME_ROLE",
     "TRANSLATION_KEY_ROLE",
     "RowGeometry",
     "TeamFontCache",
     "calculate_row_geometry",
-    "_get_team_font",
     "draw_indicator_glyph",
     "paint_delegate_row",
     "ChapterItemDelegate",

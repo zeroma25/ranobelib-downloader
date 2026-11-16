@@ -9,18 +9,13 @@ from PyQt6.QtGui import QAction, QCursor, QHideEvent, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import QPushButton, QWidget
 
 from ..floating import FloatingMenu
-from ..resources import (
-    SVG_ABOUT,
-    SVG_BRANCH_SHAPES,
-    SVG_BRANCH_SHAPES_OFF,
-    get_svg_icon,
-)
+from ..resources import SVG_ABOUT, get_svg_icon
 from ..utils import repolish, set_widget_property
 from .theme_controller import ThemeController
 
 
 class HeaderMenu(FloatingMenu):
-    """Переиспользуемое меню темы, параметров отображения и информации о приложении."""
+    """Переиспользуемое меню темы и информации о приложении."""
 
     def __init__(self, button: QPushButton, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -34,27 +29,11 @@ class HeaderMenu(FloatingMenu):
         self.theme_action.setIconVisibleInMenu(True)
         self.addAction(self.theme_action)
 
-        self.show_branch_checkboxes_action = QAction("Фигурные чекбоксы веток", self)
-        self.show_branch_checkboxes_action.setCheckable(True)
-        self.show_branch_checkboxes_action.setIconVisibleInMenu(True)
-        self.show_branch_checkboxes_action.setToolTip(
-            "При отключении значки веток отображаются внутри бейджей переводчиков"
-        )
-        self.show_branch_checkboxes_action.toggled.connect(self._update_branch_checkboxes_icon)
-        self.addAction(self.show_branch_checkboxes_action)
-
         self.addSeparator()
         self.about_action = QAction("О программе", self)
         self.about_action.setIconVisibleInMenu(True)
         self.addAction(self.about_action)
         self.refresh_theme()
-
-    def _update_branch_checkboxes_icon(self, checked: Optional[bool] = None) -> None:
-        """Обновляет векторную иконку чекбокса веток (фигуры / зачёркнутые фигуры)."""
-        if checked is None:
-            checked = self.show_branch_checkboxes_action.isChecked()
-        svg = SVG_BRANCH_SHAPES if checked else SVG_BRANCH_SHAPES_OFF
-        self.show_branch_checkboxes_action.setIcon(get_svg_icon(svg))
 
     def refresh_theme(self, mode: Optional[str] = None) -> None:
         """Обновляет существующее действие, не меняя активный пункт меню."""
@@ -62,7 +41,6 @@ class HeaderMenu(FloatingMenu):
         self.theme_action.setIcon(get_svg_icon(svg))
         self.theme_action.setText(f"Тема: {label}")
         self.theme_action.setToolTip(tooltip)
-        self._update_branch_checkboxes_icon()
         self.about_action.setIcon(get_svg_icon(SVG_ABOUT))
 
     def show_menu(self) -> None:
@@ -104,7 +82,7 @@ class HeaderMenu(FloatingMenu):
             return
 
         action = self.actionAt(pos)
-        if action in (self.theme_action, self.show_branch_checkboxes_action):
+        if action is self.theme_action:
             if action.isEnabled():
                 self._press_button = event.button()
                 self._pressed_action = action
@@ -120,10 +98,7 @@ class HeaderMenu(FloatingMenu):
         self._pressed_action = None
         pos = event.position().toPoint()
         over_action = self.actionAt(pos)
-        if pressed_button != Qt.MouseButton.NoButton or over_action in (
-            self.theme_action,
-            self.show_branch_checkboxes_action,
-        ):
+        if pressed_button != Qt.MouseButton.NoButton or over_action is self.theme_action:
             if (
                 pressed_button == Qt.MouseButton.LeftButton
                 and event.button() == Qt.MouseButton.LeftButton
@@ -140,7 +115,7 @@ class HeaderMenu(FloatingMenu):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         active = self.activeAction()
         if (
-            active in (self.theme_action, self.show_branch_checkboxes_action)
+            active is self.theme_action
             and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)
         ):
             if (

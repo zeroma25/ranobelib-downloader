@@ -5,7 +5,7 @@
 from typing import Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, QPointF, QSize, Qt
-from PyQt6.QtGui import QFont, QFontMetrics, QPainter
+from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtWidgets import (
     QApplication,
     QStyle,
@@ -15,14 +15,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..branch_visual import (
-    BADGE_PAD_H,
-    BADGE_SHAPE_PREFIX,
-    BADGE_SLACK,
-    BranchVisualSpec,
-)
+from ..branch_visual import BranchVisualSpec, MarkerDescriptor, MarkerState
 from .geometry import (
-    BRANCH_SHAPE_ROLE,
+    BRANCH_ID_ROLE,
     MARKER_DESCRIPTORS_ROLE,
     MARKER_STATES_ROLE,
     TRANSLATION_KEY_ROLE,
@@ -30,7 +25,7 @@ from .geometry import (
     TeamFontCache,
     calculate_row_geometry,
 )
-from .painter import draw_indicator_glyph, paint_delegate_row
+from .painter import paint_delegate_row
 
 
 class ChapterItemDelegate(QStyledItemDelegate):
@@ -41,7 +36,6 @@ class ChapterItemDelegate(QStyledItemDelegate):
         self.team_colors: Dict[str, str] = {}
         self.branch_specs: List[BranchVisualSpec] = []
         self.visible_lane_count: int = 0
-        self.branch_checkboxes_visible: bool = True
         self._team_font_cache = TeamFontCache()
 
     def _get_cached_team_font_and_metrics(
@@ -55,12 +49,21 @@ class ChapterItemDelegate(QStyledItemDelegate):
         self.team_colors = colors
 
     def set_branch_specs(self, specs: List[BranchVisualSpec]):
-        """Установка упорядоченных спецификаций активных колонок веток."""
+        """Установка спецификаций активных веток в порядке приоритета."""
         self.branch_specs = list(specs)
 
     def set_visible_lane_count(self, count: int):
-        """Установка рассчитанного виджетом ChapterTree числа видимых колонок."""
+        """Установка рассчитанной виджетом ChapterTree вместимости ряда маркеров."""
         self.visible_lane_count = max(0, count)
+
+    def _view_widget(self, widget=None):
+        """Использует дерево как контекст даже для событий, пришедших с viewport."""
+        widget = widget if widget is not None else self.parent()
+        if widget is not None and not hasattr(widget, "isExpanded") and hasattr(widget, "parentWidget"):
+            owner = widget.parentWidget()
+            if owner is not None and hasattr(owner, "isExpanded"):
+                return owner
+        return widget
 
     def _calculate_geometry(
         self,
@@ -72,12 +75,11 @@ class ChapterItemDelegate(QStyledItemDelegate):
         return calculate_row_geometry(
             option=option,
             index=index,
-            widget=widget,
+            widget=self._view_widget(widget),
             branch_specs=self.branch_specs,
             visible_lane_count=self.visible_lane_count,
             team_font_cache=self._team_font_cache,
             delegate=self,
-            branch_checkboxes_visible=self.branch_checkboxes_visible,
         )
 
     def _try_show_cache_icon_tooltip(
@@ -113,6 +115,29 @@ class ChapterItemDelegate(QStyledItemDelegate):
             return True
         return False
 
+    def _translation_tooltip(
+        self,
+        index,
+        descriptor: Optional[MarkerDescriptor] = None,
+        state: Optional[MarkerState] = None,
+    ) -> str:
+        """Одинаковая информация о переводе для сводки и бейджа раскрытой главы."""
+        branch_id = descriptor.branch_id if descriptor else str(index.data(BRANCH_ID_ROLE) or "")
+        branch_name = descriptor.branch_name if descriptor else ""
+        if not branch_name:
+            spec = next((spec for spec in self.branch_specs if spec.branch_id == branch_id), None)
+            branch_name = spec.branch_name if spec and spec.branch_name else f"Ветка {branch_id}"
+        team_name = descriptor.team_display_name if descriptor else index.data(Qt.ItemDataRole.DisplayRole) or ""
+        raw_state = index.data(Qt.ItemDataRole.CheckStateRole)
+        checked = state.checked if state else raw_state in (Qt.CheckState.Checked, Qt.CheckState.Checked.value)
+        cached = state.cached if state else bool(index.data(Qt.ItemDataRole.ToolTipRole))
+        return (
+            f"Ветка: {branch_name}\n"
+            f"Переводчики: {team_name}\n"
+            f"Статус: {'Отмечено' if checked else 'Не отмечено'}\n"
+            f"Кэш: {'Сохранено в кэш' if cached else 'Не кэшировано'}"
+        )
+
     def helpEvent(self, event, view, option, index) -> bool:
         """Информативные всплывающие подсказки при наведении на маркеры или ячейку +N."""
         if not event or not view or not index.isValid():
@@ -139,18 +164,9 @@ class ChapterItemDelegate(QStyledItemDelegate):
                     and geom.overflow_rect.contains(QPointF(pos))
                     and geom.hidden_count > 0
                 ):
-                    tree = self.parent()
-                    item = tree.itemFromIndex(index) if hasattr(tree, "itemFromIndex") else None
-                    if item and item.childCount() == 0:
-                        action_hint = "Нажмите, чтобы отметить/снять перевод"
-                    elif item and item.isExpanded():
-                        action_hint = "Нажмите, чтобы свернуть переводы"
-                    else:
-                        action_hint = "Нажмите, чтобы раскрыть переводы"
-
                     QToolTip.showText(
                         event.globalPos(),
-                        f"Скрытых переводов: {geom.hidden_count}\n{action_hint}",
+                        f"Скрытых переводов: {geom.hidden_count}\nНажмите, чтобы раскрыть переводы",
                         target_widget,
                         geom.overflow_rect.toRect(),
                     )
@@ -162,17 +178,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
                     if desc.lane_index in geom.lane_rects:
                         lane_r = geom.lane_rects[desc.lane_index]
                         if lane_r.contains(QPointF(pos)):
-                            st = states.get(desc.translation_key)
-                            is_checked = st.checked if st else True
-                            is_cached = st.cached if st else False
-                            status_str = "Отмечено" if is_checked else "Не отмечено"
-                            cache_str = "Сохранено в кэш" if is_cached else "Не кэшировано"
-                            tip = (
-                                f"Ветка: {desc.branch_name}\n"
-                                f"Переводчики: {desc.team_display_name}\n"
-                                f"Статус: {status_str}\n"
-                                f"Кэш: {cache_str}"
-                            )
+                            tip = self._translation_tooltip(index, desc, states.get(desc.translation_key))
                             QToolTip.showText(event.globalPos(), tip, target_widget, lane_r.toRect())
                             return True
 
@@ -189,45 +195,22 @@ class ChapterItemDelegate(QStyledItemDelegate):
                     )
                     return True
 
-                if (
-                    geom.team_rect
-                    and geom.team_rect.contains(QPointF(pos))
-                    and geom.is_team_elided
-                ):
-                    descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
-                    raw_team = (
-                        descriptors[0].team_display_name if descriptors else geom.team_text
-                    )
-                    QToolTip.showText(
-                        event.globalPos(), raw_team, target_widget, geom.team_rect.toRect()
-                    )
-                    return True
-
             elif geom.is_child_leaf:
                 if self._try_show_cache_icon_tooltip(
                     event, view, options, index, target_widget, pos
                 ):
                     return True
 
-                if geom.text_rect.contains(QPointF(pos)):
-                    full_text = index.data(Qt.ItemDataRole.DisplayRole) or options.text
-                    _, fm_team = self._get_cached_team_font_and_metrics(options.font)
-                    has_shape = (
-                        not self.branch_checkboxes_visible
-                        and bool(index.data(BRANCH_SHAPE_ROLE))
-                    )
-                    shape_prefix = float(BADGE_SHAPE_PREFIX) if has_shape else 0.0
-                    inner_w = max(
-                        0.0, geom.text_rect.width() - 2.0 * BADGE_PAD_H - BADGE_SLACK - shape_prefix
-                    )
-                    elided = fm_team.elidedText(
-                        full_text, Qt.TextElideMode.ElideRight, int(inner_w)
-                    )
-                    if elided != full_text:
-                        QToolTip.showText(
-                            event.globalPos(), full_text, target_widget, geom.text_rect.toRect()
-                        )
-                        return True
+            if geom.team_rect and geom.team_rect.contains(QPointF(pos)):
+                descriptor_index = index if index.data(MARKER_DESCRIPTORS_ROLE) is not None else index.parent()
+                descriptors = descriptor_index.data(MARKER_DESCRIPTORS_ROLE) or []
+                states = descriptor_index.data(MARKER_STATES_ROLE) or {}
+                key = index.data(TRANSLATION_KEY_ROLE)
+                descriptor = next((desc for desc in descriptors if desc.translation_key == key), None)
+                state = None if geom.is_child_leaf else states.get(key)
+                tip = self._translation_tooltip(index, descriptor, state)
+                QToolTip.showText(event.globalPos(), tip, target_widget, geom.team_rect.toRect())
+                return True
 
             QToolTip.hideText()
             event.ignore()
@@ -236,7 +219,7 @@ class ChapterItemDelegate(QStyledItemDelegate):
         return super().helpEvent(event, view, option, index)
 
     def editorEvent(self, event, model, option, index):
-        """Обработка мышиных событий: клики по чекбоксу главы, маркерам и ячейке +N."""
+        """Обычные чекбоксы управляют выбором, ячейка +N раскрывает переводы."""
         if not event or not index.isValid():
             return super().editorEvent(event, model, option, index)
 
@@ -292,25 +275,9 @@ class ChapterItemDelegate(QStyledItemDelegate):
                             if hasattr(tree, "itemFromIndex")
                             else None
                         )
-                        if item:
-                            if item.childCount() > 0:
-                                item.setExpanded(not item.isExpanded())
-                                return True
-                            elif hasattr(tree, "toggle_translation"):
-                                descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
-                                for desc in descriptors:
-                                    if desc.lane_index not in geom.lane_rects:
-                                        tree.toggle_translation(desc.translation_key)
-                                        return True
-
-                    descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
-                    for desc in descriptors:
-                        if desc.lane_index in geom.lane_rects:
-                            lane_r = geom.lane_rects[desc.lane_index]
-                            if lane_r.contains(QPointF(pos)):
-                                if tree and hasattr(tree, "toggle_translation"):
-                                    tree.toggle_translation(desc.translation_key)
-                                    return True
+                        if item and item.childCount() > 0:
+                            item.setExpanded(True)
+                            return True
 
         return super().editorEvent(event, model, option, index)
 
@@ -323,21 +290,6 @@ class ChapterItemDelegate(QStyledItemDelegate):
         """Проверяет, находится ли курсор мыши непосредственно над индикатором чекбокса."""
         hovered = getattr(widget, "_hovered_indicator_index", None)
         return bool(hovered and hovered.isValid() and hovered == index)
-
-    def _draw_indicator_glyph(
-        self,
-        painter: Optional[QPainter],
-        option: QStyleOptionViewItem,
-        index,
-    ) -> None:
-        """Отрисовка SVG-глифа (галочки или полоски) поверх квадрата чекбокса."""
-        draw_indicator_glyph(
-            painter=painter,
-            option=option,
-            index=index,
-            widget=option.widget,
-            delegate=self,
-        )
 
     def paint(self, painter, option, index):
         """Отрисовка компактной строки главы или подробной дочерней строки."""

@@ -111,7 +111,6 @@ class Settings:
             "save_directory": "downloads",
             "selected_formats": ["EPUB"],
             "theme_mode": DEFAULT_THEME_MODE,
-            "show_branch_checkboxes": True,
             "recent_novels": [],
         }
         self.load()
@@ -130,21 +129,12 @@ class Settings:
                         or loaded["theme_mode"] not in VALID_THEME_MODES
                     ):
                         self._settings["theme_mode"] = DEFAULT_THEME_MODE
-                    if "show_branch_checkboxes" in loaded:
-                        self._settings["show_branch_checkboxes"] = self._normalize_branch_checkboxes(
-                            loaded["show_branch_checkboxes"]
-                        )
                     if "chapter_download_threads" in loaded:
                         self._settings["chapter_download_threads"] = normalize_chapter_download_threads(
                             loaded["chapter_download_threads"]
                         )
         except Exception as e:
             print(f"⚠️ Ошибка при загрузке настроек: {e}")
-
-    @staticmethod
-    def _normalize_branch_checkboxes(value: Any) -> bool:
-        """Нормализует значение видимости чекбоксов веток (строгий bool, fallback True)."""
-        return value if isinstance(value, bool) else True
 
     def save(self) -> bool:
         """Сохранение настроек в файл (атомарно)"""
@@ -177,9 +167,6 @@ class Settings:
                 value = DEFAULT_THEME_MODE
             return value
 
-        if key == "show_branch_checkboxes":
-            return self._normalize_branch_checkboxes(value)
-
         if key == "chapter_download_threads":
             return normalize_chapter_download_threads(value)
 
@@ -201,9 +188,6 @@ class Settings:
         """Обновление настройки только в памяти (без записи на диск)."""
         if key == "theme_mode" and (not isinstance(value, str) or value not in VALID_THEME_MODES):
             value = DEFAULT_THEME_MODE
-
-        if key == "show_branch_checkboxes":
-            value = self._normalize_branch_checkboxes(value)
 
         if key == "chapter_download_threads":
             value = normalize_chapter_download_threads(value)

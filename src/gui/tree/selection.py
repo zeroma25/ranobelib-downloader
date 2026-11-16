@@ -124,6 +124,7 @@ def cycle_chapter_checkbox(tree: Any, item: QTreeWidgetItem) -> bool:
                 tree.chapters_state[t_key] = new_st
             tree._sync_marker_states_for_row(item)
             if item.parent():
+                tree._sync_marker_states_for_row(item.parent())
                 sync_volume_check_state(item.parent())
         tree._stats_update_timer.start(75)
         if viewport := tree.viewport():
@@ -215,7 +216,7 @@ def get_canonical_translation_key_for_chapter(
 
 
 def toggle_translation(tree: Any, trans_key: Tuple[str, str, str]) -> None:
-    """Точечно инвертирует выбор конкретного перевода по клику на маркер ветки."""
+    """Точечно инвертирует выбор конкретного перевода."""
     leaf = tree._leaf_by_translation_key.get(trans_key)
     if leaf is None:
         return

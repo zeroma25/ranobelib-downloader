@@ -26,10 +26,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..branch_visual import (
-    get_disabled_team_badge_stylesheet,
-    get_team_badge_stylesheet,
-)
 from ..resources import SVG_CHEVRON_DOWN, get_svg_icon
 from ..theme import get_current_tokens, get_theme_manager
 from ..utils import repolish, set_widget_property
@@ -43,7 +39,7 @@ from .models import (
     get_focus_outline_color,
     get_row_hover_bg_color,
 )
-from .popup import BranchTeamsPopup, TeamGridWidget
+from .popup import BranchTeamsPopup, TeamBadgeLabel, TeamGridWidget
 
 
 class TeamRowWidget(QToolButton):
@@ -74,7 +70,6 @@ class TeamRowWidget(QToolButton):
         if team_item.name_label:
             team_item.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             layout.addWidget(team_item.name_label)
-        layout.addStretch()
 
     def _on_toggled(self, checked: bool):
         self.team_item.is_checked = checked
@@ -345,6 +340,7 @@ class BranchChipWidget(QToolButton):
         self._update_shadow_effect()
         if self.menu_button:
             self.menu_button.setIcon(get_svg_icon(SVG_CHEVRON_DOWN))
+        self._update_team_styles()
 
     def mouseMoveEvent(self, event):
         if self.menu_button and self.menu_button.width() > 0:
@@ -546,26 +542,13 @@ class BranchChipWidget(QToolButton):
             separator = create_horizontal_separator()
             self.popup.main_layout.addWidget(separator)
 
-        font_pt = max(6.0, self.font().pointSizeF() - 0.5) if self.font().pointSizeF() > 0 else None
         for group_tuple in self.team_groups:
             display_name = ", ".join(group_tuple)
-            first_team = group_tuple[0] if group_tuple else ""
-            color = self.team_colors.get(first_team, "#e0e0e0")
-
-            is_dark = True
-            try:
-                is_dark = get_current_tokens().is_dark
-            except Exception:
-                pass
-
-            name_lbl = QLabel(display_name)
-            orig_style = get_team_badge_stylesheet(color, is_dark, font_pt=font_pt)
-            name_lbl.setStyleSheet(orig_style)
+            name_lbl = TeamBadgeLabel(display_name, self, tuple(sorted(group_tuple)))
 
             team_item = TeamWidgetItem(
                 container=None,
                 name_label=name_lbl,
-                original_stylesheet=orig_style,
                 team_group=tuple(sorted(group_tuple)),
                 is_checked=True,
                 chip=self,
@@ -743,23 +726,8 @@ class BranchChipWidget(QToolButton):
         is_empty = branch_is_active and not has_active_teams
         self._update_empty_property(is_empty)
 
-        is_dark = get_current_tokens().is_dark
-
-        font_pt = max(6.0, self.font().pointSizeF() - 0.5) if self.font().pointSizeF() > 0 else None
         for team in self.teams:
-            first_team = team.team_group[0] if team.team_group else ""
-            color = self.team_colors.get(first_team, "#e0e0e0")
-            team.original_stylesheet = get_team_badge_stylesheet(color, is_dark, font_pt=font_pt)
-
-            is_active = team.is_checked and branch_is_active
-
-            target_style = (
-                team.original_stylesheet
-                if is_active
-                else get_disabled_team_badge_stylesheet(font_pt=font_pt)
-            )
-            if team.name_label.styleSheet() != target_style:
-                team.name_label.setStyleSheet(target_style)
+            team.name_label.set_active(team.is_checked and branch_is_active)
 
         if hasattr(self, "grid_widget"):
             self.grid_widget.update()

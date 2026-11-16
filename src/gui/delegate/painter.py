@@ -4,7 +4,7 @@
 
 from typing import TYPE_CHECKING, Any, Optional
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
@@ -15,12 +15,9 @@ from PyQt6.QtWidgets import (
 )
 
 from ..branch_visual import (
-    BADGE_PAD_H,
-    BADGE_SHAPE_PREFIX,
-    BADGE_SLACK,
-    draw_cache_badge,
-    draw_shape,
+    draw_badge_shape,
     draw_team_badge,
+    get_team_badge_colors,
 )
 from ..resources import (
     SVG_CHECKBOX_CHECKED,
@@ -31,8 +28,6 @@ from ..theme import get_current_tokens
 from .geometry import (
     BRANCH_SHAPE_ROLE,
     MARKER_DESCRIPTORS_ROLE,
-    MARKER_STATES_ROLE,
-    TEAM_COLOR_ROLE,
     RowGeometry,
 )
 
@@ -178,8 +173,14 @@ def paint_delegate_row(
         return
 
     painter.save()
+    painter.setFont(options.font)
     elide_mode = _get_elide_mode(options)
     draw_alignment = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    is_dark = True
+    try:
+        is_dark = get_current_tokens().is_dark
+    except Exception:
+        pass
 
     if geom.is_compact_row:
         if geom.title_rect and geom.title_rect.width() > 0:
@@ -188,49 +189,38 @@ def paint_delegate_row(
             painter.setPen(options.palette.color(QPalette.ColorRole.Text))
             painter.drawText(geom.title_rect, draw_alignment, elided_title)
 
-        if geom.team_rect and geom.team_text and geom.team_color and geom.team_rect.width() > 0:
-            is_dark = True
-            try:
-                is_dark = get_current_tokens().is_dark
-            except Exception:
-                pass
-            team_font, _ = delegate._get_cached_team_font_and_metrics(painter.font())
-            marker_shape = None
-            if not delegate.branch_checkboxes_visible:
-                descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
-                if len(descriptors) == 1:
-                    marker_shape = descriptors[0].shape
-            draw_team_badge(
-                painter=painter,
-                badge_rect=geom.team_rect,
-                text=geom.team_text,
-                base_color=geom.team_color,
-                is_dark=is_dark,
-                font=team_font,
-                alignment=Qt.AlignmentFlag.AlignCenter,
-                marker_shape=marker_shape,
-            )
+    if geom.team_rect and geom.team_text and geom.team_color and geom.team_rect.width() > 0:
+        team_font, _ = delegate._get_cached_team_font_and_metrics(painter.font())
+        marker_shape = index.data(BRANCH_SHAPE_ROLE)
+        if geom.is_compact_row:
+            descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
+            marker_shape = descriptors[0].shape if len(descriptors) == 1 else None
+        draw_team_badge(
+            painter=painter,
+            badge_rect=geom.team_rect,
+            text=geom.team_text,
+            base_color=geom.team_color,
+            is_dark=is_dark,
+            font=team_font,
+            alignment=Qt.AlignmentFlag.AlignCenter,
+            marker_shape=marker_shape,
+        )
 
+    if geom.is_compact_row:
         descriptors = index.data(MARKER_DESCRIPTORS_ROLE) or []
-        states = index.data(MARKER_STATES_ROLE) or {}
         for desc in descriptors:
             if desc.lane_index in geom.lane_rects:
                 lane_r = geom.lane_rects[desc.lane_index]
-                st = states.get(desc.translation_key)
-                is_checked = st.checked if st else True
-                is_cached = st.cached if st else False
                 color = QColor(desc.color_key)
-                draw_shape(
+                draw_badge_shape(
                     painter,
                     shape=desc.shape,
                     target_rect=lane_r,
                     color=color,
-                    is_filled=is_checked,
+                    outline_color=get_team_badge_colors(color, is_dark)[2],
+                    is_filled=True,
                     is_muted=False,
-                    stroke_width=1.3,
                 )
-                if is_cached:
-                    draw_cache_badge(painter, lane_r)
 
         if geom.overflow_rect and geom.hidden_count > 0:
             f = painter.font()
@@ -245,48 +235,5 @@ def paint_delegate_row(
             painter.drawText(
                 geom.overflow_rect, Qt.AlignmentFlag.AlignCenter, f"+{geom.hidden_count}"
             )
-
-    elif geom.is_child_leaf:
-        color_hex = index.data(TEAM_COLOR_ROLE) or delegate.team_colors.get(
-            options.text, "#e0e0e0"
-        )
-        color = QColor(color_hex)
-        is_dark = True
-        try:
-            is_dark = get_current_tokens().is_dark
-        except Exception:
-            pass
-
-        marker_shape = None
-        if not delegate.branch_checkboxes_visible:
-            marker_shape = index.data(BRANCH_SHAPE_ROLE)
-
-        shape_prefix = float(BADGE_SHAPE_PREFIX) if marker_shape else 0.0
-
-        team_font, fm_team = delegate._get_cached_team_font_and_metrics(painter.font())
-        badge_pad_total = 2.0 * BADGE_PAD_H
-        avail_w = max(0.0, geom.text_rect.width())
-        inner_w = max(0.0, avail_w - badge_pad_total - BADGE_SLACK - shape_prefix)
-        elided = fm_team.elidedText(options.text, elide_mode, max(0, int(inner_w)))
-        badge_w = min(
-            avail_w, fm_team.horizontalAdvance(elided) + badge_pad_total + BADGE_SLACK + shape_prefix
-        )
-
-        badge_rect = QRectF(
-            geom.text_rect.left(),
-            geom.text_rect.top(),
-            badge_w,
-            geom.text_rect.height(),
-        )
-        draw_team_badge(
-            painter=painter,
-            badge_rect=badge_rect,
-            text=elided,
-            base_color=color,
-            is_dark=is_dark,
-            font=team_font,
-            alignment=Qt.AlignmentFlag.AlignCenter,
-            marker_shape=marker_shape,
-        )
 
     painter.restore()

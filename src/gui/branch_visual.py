@@ -1,5 +1,5 @@
 """
-Визуальная модель веток, маркерных фигур и кэш-бейджей.
+Визуальная модель веток, маркерных фигур и бейджей переводчиков.
 """
 
 from dataclasses import dataclass
@@ -7,10 +7,9 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 
-from .theme import DARK_TOKENS, LIGHT_TOKENS, get_current_tokens
+from .theme import DARK_TOKENS, LIGHT_TOKENS
 
 BRANCH_SHAPES: List[str] = [
     "square",
@@ -22,7 +21,7 @@ BRANCH_SHAPES: List[str] = [
 ]
 
 MARKER_SIZE: int = 14
-LANE_WIDTH: int = 22
+LANE_WIDTH: int = 12
 OVERFLOW_WIDTH: int = 28
 
 BADGE_HEIGHT: float = 17.0
@@ -164,45 +163,6 @@ def draw_shape(
     painter.restore()
 
 
-def draw_cache_badge(
-    painter: QPainter,
-    marker_rect: QRectF,
-    outer_color: Optional[Any] = None,
-    inner_color: Optional[Any] = None,
-) -> None:
-    """Отрисовывает двухслойный значок кэша в правом верхнем углу bounding rect маркера."""
-    if outer_color is None or inner_color is None:
-        try:
-            tokens = get_current_tokens()
-            if outer_color is None:
-                outer_color = tokens.badge_outer
-            if inner_color is None:
-                inner_color = tokens.badge_inner
-        except Exception:
-            outer_color = outer_color or "#1e1e1e"
-            inner_color = inner_color or "#ffffff"
-
-    side = min(marker_rect.width(), marker_rect.height(), float(MARKER_SIZE))
-    cx = marker_rect.center().x()
-    cy = marker_rect.center().y()
-    rect = QRectF(cx - side / 2.0, cy - side / 2.0, side, side)
-
-    badge_cx = rect.right() - 2.0
-    badge_cy = rect.top() + 2.0
-
-    painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setPen(Qt.PenStyle.NoPen)
-
-    painter.setBrush(QBrush(QColor(outer_color)))
-    painter.drawEllipse(QPointF(badge_cx, badge_cy), 3.0, 3.0)
-
-    painter.setBrush(QBrush(QColor(inner_color)))
-    painter.drawEllipse(QPointF(badge_cx, badge_cy), 1.75, 1.75)
-
-    painter.restore()
-
-
 def calculate_relative_luminance(color: QColor) -> float:
     """Вычисляет относительную яркость цвета по стандарту WCAG 2.1 (sRGB)."""
     def channel_luminance(val_255: int) -> float:
@@ -312,6 +272,49 @@ def get_team_badge_colors(
     return QColor(cached_bg), QColor(cached_border), QColor(cached_text)
 
 
+def get_team_badge_font(base_font: QFont) -> QFont:
+    """Возвращает компактный шрифт микро-бейджа с весом Medium (500)."""
+    font = QFont(base_font)
+    font.setWeight(QFont.Weight.Medium)
+    pt_size = font.pointSizeF()
+    if pt_size > 6.0:
+        font.setPointSizeF(max(6.0, pt_size - 0.5))
+    elif font.pointSize() > 6:
+        font.setPointSize(font.pointSize() - 1)
+    return font
+
+
+def draw_badge_shape(
+    painter: QPainter,
+    shape: str,
+    target_rect: QRectF,
+    color: QColor,
+    outline_color: QColor,
+    is_filled: bool = True,
+    is_muted: bool = False,
+) -> None:
+    """Рисует компактную фигуру с контрастным контуром."""
+    draw_shape(
+        painter=painter,
+        shape=shape,
+        target_rect=target_rect,
+        color=color if is_filled else outline_color,
+        is_filled=is_filled,
+        is_muted=is_muted,
+        stroke_width=1.1,
+    )
+    if is_filled:
+        draw_shape(
+            painter=painter,
+            shape=shape,
+            target_rect=target_rect,
+            color=outline_color,
+            is_filled=False,
+            is_muted=is_muted,
+            stroke_width=1.0,
+        )
+
+
 def draw_team_badge(
     painter: QPainter,
     badge_rect: QRectF,
@@ -321,14 +324,24 @@ def draw_team_badge(
     font: Optional[QFont] = None,
     alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignCenter,
     marker_shape: Optional[str] = None,
+    is_active: bool = True,
 ) -> None:
     """Отрисовывает микро-бейдж команды с подложкой, контуром и контрастным текстом."""
     if badge_rect.width() <= 0 or badge_rect.height() <= 0 or not text:
         return
 
     bg_color, border_color, text_color = get_team_badge_colors(base_color, is_dark)
+    draw_font = QFont(font if font is not None else painter.font())
+    if not is_active:
+        bg_color = QColor(Qt.GlobalColor.transparent)
+        border_color = QColor(Qt.GlobalColor.transparent)
+        tokens = DARK_TOKENS if is_dark else LIGHT_TOKENS
+        text_color = QColor(tokens.text_disabled)
+        draw_font.setWeight(QFont.Weight.Normal)
+        draw_font.setStrikeOut(True)
 
-    h = min(badge_rect.height(), float(BADGE_HEIGHT))
+    font_height = QFontMetrics(draw_font, painter.device()).height()
+    h = min(badge_rect.height(), max(float(BADGE_HEIGHT), float(font_height)))
     cy = badge_rect.center().y()
     actual_rect = QRectF(badge_rect.left(), cy - h / 2.0, badge_rect.width(), h)
 
@@ -351,26 +364,17 @@ def draw_team_badge(
         shape_y = cy - shape_side / 2.0
         shape_rect = QRectF(shape_x, shape_y, shape_side, shape_side)
         base_c = QColor(base_color) if not isinstance(base_color, QColor) else base_color
-        draw_shape(
+        draw_badge_shape(
             painter=painter,
             shape=marker_shape,
             target_rect=shape_rect,
-            color=base_c,
-            is_filled=True,
+            color=base_c if is_active else text_color,
+            outline_color=text_color,
+            is_filled=is_active,
             is_muted=False,
-        )
-        draw_shape(
-            painter=painter,
-            shape=marker_shape,
-            target_rect=shape_rect,
-            color=text_color,
-            is_filled=False,
-            is_muted=False,
-            stroke_width=1.0,
         )
 
-    if font is not None:
-        painter.setFont(font)
+    painter.setFont(draw_font)
     painter.setPen(text_color)
 
     text_rect = actual_rect.adjusted(
@@ -383,57 +387,3 @@ def draw_team_badge(
         painter.drawText(text_rect, int(alignment) | int(Qt.AlignmentFlag.AlignVCenter), text)
 
     painter.restore()
-
-
-def get_disabled_popup_text_color() -> str:
-    """Возвращает цвет отключенного текста для бейджей."""
-    return get_current_tokens().text_disabled
-
-
-def get_team_badge_stylesheet(
-    base_color: Any,
-    is_dark: bool,
-    font_pt: Optional[float] = None,
-) -> str:
-    """Генерирует QSS стиль для микро-бейджа команды с адаптивным размером шрифта."""
-    bg, border, text = get_team_badge_colors(base_color, is_dark)
-    if font_pt is None:
-        try:
-            base_pt = QApplication.font().pointSizeF()
-            font_pt = max(6.0, base_pt - 0.5) if base_pt > 0 else 8.5
-        except Exception:
-            font_pt = 8.5
-
-    return (
-        f"color: {text.name(QColor.NameFormat.HexRgb)}; "
-        f"background-color: rgba({bg.red()}, {bg.green()}, {bg.blue()}, {bg.alphaF():.2f}); "
-        f"border: 1px solid rgba({border.red()}, {border.green()}, {border.blue()}, {border.alphaF():.2f}); "
-        f"border-radius: {int(BADGE_RADIUS)}px; "
-        f"padding: 1px {int(BADGE_PAD_H)}px; "
-        f"font-weight: 500; "
-        f"font-size: {font_pt:.1f}pt;"
-    )
-
-
-def get_disabled_team_badge_stylesheet(font_pt: Optional[float] = None) -> str:
-    """Генерирует QSS стиль для отключённого микро-бейджа команды с адаптивным размером шрифта."""
-    disabled_color = get_disabled_popup_text_color()
-    if font_pt is None:
-        try:
-            base_pt = QApplication.font().pointSizeF()
-            font_pt = max(6.0, base_pt - 0.5) if base_pt > 0 else 8.5
-        except Exception:
-            font_pt = 8.5
-
-    return (
-        f"color: {disabled_color}; "
-        f"text-decoration: line-through; "
-        f"font-style: normal; "
-        f"background-color: transparent; "
-        f"border: 1px solid transparent; "
-        f"border-radius: {int(BADGE_RADIUS)}px; "
-        f"padding: 1px {int(BADGE_PAD_H)}px; "
-        f"font-weight: normal; "
-        f"font-size: {font_pt:.1f}pt;"
-    )
-

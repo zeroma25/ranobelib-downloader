@@ -399,8 +399,7 @@ class TranslationFilterWidget(QFrame):
         for chip in self.get_chips():
             if chip.branch_id in self._branch_shapes:
                 chip.shape = self._branch_shapes[chip.branch_id]
-                if hasattr(chip, "grid_widget"):
-                    chip.grid_widget.update()
+                chip._update_team_styles()
 
     def get_chips(self) -> List[BranchChipWidget]:
         """Возвращает список чипов в текущем визуальном порядке в layout."""

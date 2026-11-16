@@ -3,14 +3,26 @@
 """
 
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QPainter
-from PyQt6.QtWidgets import QFrame, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtGui import QColor, QFont, QPainter
+from PyQt6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from ..branch_visual import draw_shape, get_team_group_color
+from ..branch_visual import (
+    BADGE_HEIGHT,
+    BADGE_PAD_H,
+    BADGE_SHAPE_PREFIX,
+    BADGE_SHAPE_SIZE,
+    BADGE_SLACK,
+    draw_badge_shape,
+    draw_team_badge,
+    get_team_badge_colors,
+    get_team_badge_font,
+    get_team_group_color,
+)
 from ..floating import FLOATING_SHADOW_PADDING, paint_floating_card
+from ..theme import get_current_tokens
 from .models import (
     CHIP_HEIGHT,
     GRID_GAP,
@@ -168,6 +180,74 @@ class BranchTeamsPopup(QFrame):
         super().hideEvent(event)
 
 
+class TeamBadgeLabel(QLabel):
+    """Мини-бейдж меню с той же отрисовкой, что у переводчиков в дереве глав."""
+
+    def __init__(self, text: str, chip: Any, team_group: Tuple[str, ...], parent=None):
+        super().__init__(text, parent or chip)
+        self.chip = chip
+        self.team_group = team_group
+        self.is_active = True
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.set_active(True)
+
+    def set_active(self, is_active: bool) -> None:
+        self.is_active = is_active
+        font = get_team_badge_font(self.chip.font())
+        font.setStrikeOut(not is_active)
+        if not is_active:
+            font.setWeight(QFont.Weight.Normal)
+        self.setFont(font)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        width = (
+            fm.horizontalAdvance(self.text())
+            + 2 * BADGE_PAD_H + BADGE_SLACK + BADGE_SHAPE_PREFIX
+        )
+        height = max(BADGE_HEIGHT, fm.height())
+        return QSize(int(width) + 1, int(height) + 1)
+
+    def minimumSizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        ellipsis_width = max(fm.horizontalAdvance("..."), fm.horizontalAdvance("\u2026"))
+        width = (
+            ellipsis_width + 2 * BADGE_PAD_H + BADGE_SLACK + BADGE_SHAPE_PREFIX
+        )
+        return QSize(min(self.sizeHint().width(), int(width) + 1), self.sizeHint().height())
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        try:
+            fm = self.fontMetrics()
+            rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            badge_width = (
+                fm.horizontalAdvance(self.text())
+                + 2 * BADGE_PAD_H + BADGE_SLACK + BADGE_SHAPE_PREFIX
+            )
+            rect.setWidth(min(rect.width(), badge_width))
+            prefix = BADGE_SHAPE_PREFIX if rect.width() >= 2 * BADGE_PAD_H + BADGE_SHAPE_SIZE else 0.0
+            inner_width = max(0, int(rect.width() - 2 * BADGE_PAD_H - prefix))
+            text = fm.elidedText(self.text(), Qt.TextElideMode.ElideRight, inner_width)
+            draw_team_badge(
+                painter=painter,
+                badge_rect=rect,
+                text=text,
+                base_color=get_team_group_color(self.team_group, self.chip.team_colors),
+                is_dark=get_current_tokens().is_dark,
+                font=self.font(),
+                marker_shape=self.chip.shape,
+                is_active=self.is_active,
+            )
+        finally:
+            painter.end()
+
+
 class TeamGridWidget(QWidget):
     """Сетка цветных маркеров команд переводчиков на чипе ветки."""
 
@@ -200,6 +280,7 @@ class TeamGridWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         shape = getattr(self.chip, "shape", "square")
         is_branch_checked = self.chip.isChecked()
+        is_dark = get_current_tokens().is_dark
 
         if len(teams) == 1:
             team = teams[0]
@@ -213,14 +294,14 @@ class TeamGridWidget(QWidget):
             )
             color_hex = get_team_group_color(team.team_group, self.chip.team_colors)
             color = QColor(color_hex)
-            draw_shape(
+            draw_badge_shape(
                 painter,
                 shape=shape,
                 target_rect=rect,
                 color=color,
+                outline_color=get_team_badge_colors(color_hex, is_dark)[2],
                 is_filled=team.is_checked,
                 is_muted=not is_branch_checked,
-                stroke_width=1.1,
             )
         else:
             block_h = 2 * GRID_MARKER_SIZE + GRID_GAP
@@ -233,13 +314,13 @@ class TeamGridWidget(QWidget):
                 rect = QRectF(x, y, GRID_MARKER_SIZE, GRID_MARKER_SIZE)
                 color_hex = get_team_group_color(team.team_group, self.chip.team_colors)
                 color = QColor(color_hex)
-                draw_shape(
+                draw_badge_shape(
                     painter,
                     shape=shape,
                     target_rect=rect,
                     color=color,
+                    outline_color=get_team_badge_colors(color_hex, is_dark)[2],
                     is_filled=team.is_checked,
                     is_muted=not is_branch_checked,
-                    stroke_width=1.1,
                 )
         painter.end()

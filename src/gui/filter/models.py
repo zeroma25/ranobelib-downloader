@@ -3,11 +3,14 @@
 """
 
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-from PyQt6.QtWidgets import QLabel, QWidget
+from PyQt6.QtWidgets import QWidget
 
 from ..theme import get_current_tokens
+
+if TYPE_CHECKING:
+    from .popup import TeamBadgeLabel
 
 TOOLTIP_CHIPS_HELP = (
     "Ветки перевода\n"
@@ -70,8 +73,7 @@ def get_row_hover_bg_color() -> str:
 class TeamWidgetItem:
     """Внутреннее UI-состояние одной группы-команды."""
 
-    name_label: QLabel
-    original_stylesheet: str
+    name_label: "TeamBadgeLabel"
     team_group: Tuple[str, ...]
     container: Optional[QWidget] = None
     is_checked: bool = True
