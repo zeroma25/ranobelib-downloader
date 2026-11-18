@@ -860,6 +860,7 @@ class RanobeLibAPI:
         slug_url: str,
         event_sink: Optional[Any] = None,
         operation_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """Получение списка обложек новеллы."""
         if event_sink is not None:
@@ -867,8 +868,17 @@ class RanobeLibAPI:
             event_sink = ContextEventSink(event_sink, {"resource_kind": "cover_metadata"})
 
         url = f"{self.api_url}{slug_url}/covers"
-        data = self.make_request(url, event_sink=event_sink, operation_id=operation_id)
-        return data.get("data", [])
+        kwargs: Dict[str, Any] = {"event_sink": event_sink, "operation_id": operation_id}
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
+        data = self.make_request(url, **kwargs)
+        event = cancel_event if cancel_event is not None else self.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
+        covers = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(covers, list) or any(not isinstance(cover, dict) for cover in covers):
+            raise ValueError("API вернул некорректный список обложек")
+        return covers
 
     def get_novel_chapters(
         self,

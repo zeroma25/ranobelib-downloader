@@ -4,7 +4,7 @@
 
 import logging
 import time
-from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from PyQt6.QtCore import QPoint, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -515,6 +515,10 @@ class ChaptersWidget(QWidget):
             return tree.pending_cache_workers()
         return []
 
+    def pending_cover_workers(self):
+        """Начатые загрузки обложек до их GUI-cleanup."""
+        return self.chapters_tree.pending_cover_workers()
+
     def flush_filter_updates(self):
         """Принудительно выполняет отложенное обновление дерева глав."""
         if hasattr(self, "_filter_timer") and self._filter_timer.isActive():
@@ -618,6 +622,13 @@ class ChaptersWidget(QWidget):
         self.search_input.setEnabled(bool(self.chapters_data))
         self.chapters_tree.clear_chapters_data()
         self.chapters_tree.set_novel_info(novel_info)
+        if hasattr(self.chapters_tree, 'set_api_components') and hasattr(self, '_api_components'):
+            self.chapters_tree.set_api_components(
+                self._api_components['api'],
+                self._api_components['parser'],
+                self._api_components['image_handler'],
+                novel_info,
+            )
 
         novel_id = str(novel_info.get("id", "")) if novel_info else ""
         if hasattr(self, "settings_widget") and self.settings_widget:
@@ -689,14 +700,6 @@ class ChaptersWidget(QWidget):
         self.chapters_tree.set_branch_specs(specs)
 
         yield
-
-        if hasattr(self.chapters_tree, 'set_api_components') and hasattr(self, '_api_components'):
-            self.chapters_tree.set_api_components(
-                self._api_components['api'],
-                self._api_components['parser'],
-                self._api_components['image_handler'],
-                self.novel_info
-            )
 
         self._range_ordered_pairs = prepared.range_pairs
         self._range_pair_index = prepared.range_index
@@ -846,6 +849,10 @@ class ChaptersWidget(QWidget):
         """Возвращает список выбранных для скачивания глав-переводов"""
         self.flush_stats_updates()
         return self.chapters_tree.get_selected_chapters()
+
+    def get_cover_source(self):
+        """Возвращает отдельный источник общей обложки книги."""
+        return self.chapters_tree.get_cover_source()
 
     def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
         """Обновляет цветовую разметку статистики при смене темы оформления."""

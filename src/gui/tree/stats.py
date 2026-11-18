@@ -6,6 +6,7 @@ from typing import Any, Tuple
 from PyQt6.QtCore import Qt
 
 from ..delegate import TRANSLATION_KEY_ROLE
+from .covers import is_cover_item
 
 
 def calculate_tree_stats(tree: Any) -> Tuple[int, int, int]:
@@ -16,7 +17,7 @@ def calculate_tree_stats(tree: Any) -> Tuple[int, int, int]:
 
     for i in range(tree.topLevelItemCount()):
         vol_item = tree.topLevelItem(i)
-        if vol_item is None:
+        if vol_item is None or is_cover_item(vol_item):
             continue
 
         for j in range(vol_item.childCount()):

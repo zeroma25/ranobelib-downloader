@@ -36,7 +36,7 @@ from ...branches import (
     parse_volume_number,
 )
 from ...cache import ChapterCache
-from ...img import ImageHandler
+from ...img import CoverSource, ImageHandler
 from ...parser import RanobeLibParser
 from ..branch_visual import (
     BranchVisualSpec,
@@ -61,6 +61,7 @@ from ..resources import SVG_CACHE_SAVED, get_svg_icon
 from ..scrollbar import apply_custom_scrollbars_floating
 from .cache_actions import CacheSaveWorker, ChapterCacheController
 from .context_menu import ChapterTreeContextMenuBuilder
+from .covers import COVER_KEY_ROLE, COVER_NODE_ROLE, CoverTreeController, is_cover_item
 from .selection import (
     cycle_chapter_checkbox,
     cycle_volume_checkbox,
@@ -104,12 +105,14 @@ class ChapterTree(QTreeWidget):
         self.image_handler: Optional[ImageHandler] = None
         self.novel_info: Optional[Dict[str, Any]] = None
         self.settings_widget: Optional[Any] = None
+        self.empty_state_overlay = None
 
         self._cache_controller = ChapterCacheController(self)
         self._context_menu_builder = ChapterTreeContextMenuBuilder(self)
         self._shutdown_requested = False
 
         self._setup_ui()
+        self.covers = CoverTreeController(self)
 
     @property
     def _cache_save_workers(self) -> Set[CacheSaveWorker]:
@@ -123,6 +126,7 @@ class ChapterTree(QTreeWidget):
         if timer is not None:
             timer.stop()
         self._cache_controller.request_shutdown()
+        self.covers.request_shutdown()
 
     def is_shutting_down(self) -> bool:
         """Признак выполненного решения о закрытии."""
@@ -135,6 +139,14 @@ class ChapterTree(QTreeWidget):
     def pending_cache_workers(self) -> List[CacheSaveWorker]:
         """Начатые воркеры кэша до их GUI-cleanup."""
         return self._cache_controller.pending_cache_workers()
+
+    def pending_cover_workers(self):
+        """Начатые загрузки обложек до обработки finished в GUI."""
+        return self.covers.pending_workers()
+
+    def get_cover_source(self) -> Optional[CoverSource]:
+        """Выбранная обложка книги, отдельно от серверных метаданных."""
+        return self.covers.get_cover_source()
 
     def set_chapters_data(self, chapters_data: Optional[List[Dict[str, Any]]]):
         """Сохраняет полный список данных о главах новеллы."""
@@ -161,6 +173,12 @@ class ChapterTree(QTreeWidget):
         self._recalculate_visible_lanes(force=True)
         self._update_stats()
 
+    def clear(self) -> None:
+        covers = getattr(self, "covers", None)
+        if covers is not None:
+            covers.detach_items()
+        super().clear()
+
     def cancel_cache_workers(self, timeout_ms: int = 2000) -> None:
         """Отменяет все активные фоновые операции кэширования и ожидает их завершения."""
         self._cache_controller.cancel_cache_workers(timeout_ms)
@@ -184,7 +202,7 @@ class ChapterTree(QTreeWidget):
         state: Dict[Tuple[str, ...], bool] = {}
         for i in range(self.topLevelItemCount()):
             volume_item = self.topLevelItem(i)
-            if volume_item is None:
+            if volume_item is None or is_cover_item(volume_item):
                 continue
             volume_key = ("volume", volume_item.text(0))
             state[volume_key] = volume_item.isExpanded()
@@ -222,6 +240,7 @@ class ChapterTree(QTreeWidget):
         self.customContextMenuRequested.connect(self._show_context_menu)
 
         self.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.itemClicked.connect(self._on_item_clicked)
         self.cache_icon = get_svg_icon(SVG_CACHE_SAVED)
 
         if sb := self.verticalScrollBar():
@@ -238,6 +257,8 @@ class ChapterTree(QTreeWidget):
 
     def _on_item_expansion_changed(self, item: QTreeWidgetItem) -> None:
         """Обновляет сводку веток при раскрытии строки, не меняя выбор переводов."""
+        if is_cover_item(item):
+            self.covers.on_expansion_changed(item)
         QToolTip.hideText()
         self.viewport().update(self.visualItemRect(item))
 
@@ -325,15 +346,24 @@ class ChapterTree(QTreeWidget):
         self.api = api
         self.parser = parser
         self.image_handler = image_handler
-        self.novel_info = novel_info
+        self.set_novel_info(novel_info)
 
     def set_settings_widget(self, settings_widget: Any) -> None:
         """Устанавливает ссылку на виджет настроек."""
+        if self.settings_widget is not None:
+            previous = self.settings_widget.option_checkboxes.get("download_cover")
+            if previous is not None:
+                previous.toggled.disconnect(self.covers.set_enabled)
         self.settings_widget = settings_widget
+        checkbox = settings_widget.option_checkboxes.get("download_cover")
+        if checkbox is not None:
+            checkbox.toggled.connect(self.covers.set_enabled)
+            self.covers.set_enabled(checkbox.isChecked())
 
     def set_novel_info(self, novel_info: Optional[Dict[str, Any]]) -> None:
         """Устанавливает информацию о текущей новелле."""
         self.novel_info = novel_info
+        self.covers.set_novel_info(novel_info)
 
     def set_team_colors(self, colors: Dict[str, str]):
         """Установка словаря цветов для команд."""
@@ -439,6 +469,7 @@ class ChapterTree(QTreeWidget):
         try:
             with QSignalBlocker(self):
                 self.clear()
+                self.covers.attach_items()
                 self._leaf_by_translation_key.clear()
                 self._compact_rows_by_translation_key.clear()
                 self._chapter_items_map.clear()
@@ -642,6 +673,10 @@ class ChapterTree(QTreeWidget):
         if event.key() == Qt.Key.Key_Space:
             item = self.currentItem()
             if item is not None:
+                if is_cover_item(item):
+                    self.covers.activate_item(item)
+                    event.accept()
+                    return
                 if item.parent() is None:
                     if self.cycle_volume_checkbox(item):
                         event.accept()
@@ -662,7 +697,7 @@ class ChapterTree(QTreeWidget):
 
         for i in range(self.topLevelItemCount()):
             vol_item = self.topLevelItem(i)
-            if vol_item is None:
+            if vol_item is None or is_cover_item(vol_item):
                 continue
 
             for j in range(vol_item.childCount()):
@@ -703,7 +738,7 @@ class ChapterTree(QTreeWidget):
 
             for i in range(self.topLevelItemCount()):
                 vol_item = self.topLevelItem(i)
-                if vol_item:
+                if vol_item and not is_cover_item(vol_item):
                     vol_item.setCheckState(0, state)
                     for j in range(vol_item.childCount()):
                         ch_item = vol_item.child(j)
@@ -771,7 +806,7 @@ class ChapterTree(QTreeWidget):
 
             for i in range(self.topLevelItemCount()):
                 vol_item = self.topLevelItem(i)
-                if vol_item:
+                if vol_item and not is_cover_item(vol_item):
                     for j in range(vol_item.childCount()):
                         ch_item = vol_item.child(j)
                         if ch_item:
@@ -791,6 +826,8 @@ class ChapterTree(QTreeWidget):
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int):
         """Обновляет состояние чекбокса в словаре и запускает таймер пересчета статистики"""
+        if is_cover_item(item):
+            return
         if column == 0:
             trans_key = item.data(0, TRANSLATION_KEY_ROLE)
             if trans_key:
@@ -818,7 +855,15 @@ class ChapterTree(QTreeWidget):
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int):
         """Обработка двойного клика по элементу"""
+        if is_cover_item(item):
+            if item.data(0, COVER_NODE_ROLE) == "choice":
+                self.covers.open_preview(item.data(0, COVER_KEY_ROLE))
+            return
         self._open_preview(item)
+
+    def _on_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        if item.data(0, COVER_NODE_ROLE) == "choice":
+            self.covers.activate_item(item)
 
     def _get_leaf_items(self, items: Sequence[QTreeWidgetItem]) -> List[QTreeWidgetItem]:
         """Рекурсивно собирает уникальные листовые элементы (переводы) из переданных узлов."""

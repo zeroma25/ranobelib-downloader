@@ -4,7 +4,7 @@
 
 import logging
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote
 
 from PyQt6.QtCore import QEvent, QSettings, QSize, QTimer, Qt
@@ -40,6 +40,7 @@ from ..novel_info_drawer import NovelInfoDrawer
 from ..preview_dialog import PreviewDialog
 from ..resources import SVG_HISTORY, SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
 from ..theme import ensure_theme_initialized, get_theme_manager
+from ..tree.covers import CoverPreviewDialog
 from ..utils import (
     ask_confirmation,
     set_widget_property,
@@ -667,6 +668,7 @@ class MainWindow(QMainWindow):
             options,
             _safe_get(self, "cache"),
             all_chapters=chapters_data,
+            cover_source=chapters_widget.get_cover_source(),
             parent=self,
         )
         self._active_download_dialogs.add(download_dialog)
@@ -695,10 +697,10 @@ class MainWindow(QMainWindow):
                 pass
         return controller
 
-    def preview_dialogs(self) -> List[PreviewDialog]:
+    def preview_dialogs(self) -> List[Union[PreviewDialog, CoverPreviewDialog]]:
         """Все принадлежащие окну предпросмотры, включая скрытые."""
         try:
-            return list(self.findChildren(PreviewDialog))
+            return list(self.findChildren(PreviewDialog)) + list(self.findChildren(CoverPreviewDialog))
         except RuntimeError:
             return []
 

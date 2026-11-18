@@ -199,13 +199,15 @@ QGroupBox::title {
     padding: 0 5px;
 }
 
-/* Чекбоксы */
-QCheckBox {
+/* Чекбоксы и радиокнопки */
+QCheckBox,
+QRadioButton {
     spacing: 5px;
     color: {{TEXT_PRIMARY}};
 }
 
-QCheckBox::indicator {
+QCheckBox::indicator,
+QRadioButton::indicator {
     width: 13px;
     height: 13px;
     border: 1px solid {{BORDER_CONTROL}};
@@ -213,27 +215,41 @@ QCheckBox::indicator {
     background-color: {{SURFACE_INSET}};
 }
 
-QCheckBox::indicator:checked {
+QCheckBox::indicator:checked,
+QRadioButton::indicator:checked {
     background-color: {{ACCENT}};
     border-color: {{ACCENT}};
 }
 
-QCheckBox::indicator:hover {
+QCheckBox::indicator:hover,
+QRadioButton::indicator:hover {
     border-color: {{ACCENT}};
 }
 
-QCheckBox:disabled {
+QCheckBox:disabled,
+QRadioButton:disabled {
     color: {{TEXT_DISABLED}};
 }
 
-QCheckBox::indicator:disabled {
+QCheckBox::indicator:disabled,
+QRadioButton::indicator:disabled {
     background-color: {{SURFACE_DISABLED}};
     border-color: {{BORDER_DISABLED}};
 }
 
-QCheckBox::indicator:checked:disabled {
+QCheckBox::indicator:checked:disabled,
+QRadioButton::indicator:checked:disabled {
     background-color: {{TEXT_DISABLED}};
     border-color: {{TEXT_DISABLED}};
+}
+
+QRadioButton {
+    background: transparent;
+}
+
+QRadioButton::indicator {
+    border-radius: 7px;
+    image: none;
 }
 
 /* Полосы прокрутки и области скролла */
@@ -1289,6 +1305,29 @@ QTreeView#chapterTree::indicator:checked:disabled,
 QTreeView#chapterTree::indicator:indeterminate:disabled {
     background-color: {{TEXT_DISABLED}};
     border-color: {{TEXT_DISABLED}};
+}
+
+/* Радиокнопки выбора обложки: выравнивание и промежуток до миниатюры */
+QRadioButton#coverRadioButton {
+    padding-left: 3px;
+    spacing: 8px;
+}
+
+/* Кнопка выбора своей обложки */
+QToolButton#coverFileButton {
+    background: transparent;
+    border: none;
+    color: {{TEXT_PRIMARY}};
+    font-size: 12px;
+    padding: 2px 4px;
+}
+
+QToolButton#coverFileButton:hover {
+    color: {{ACCENT}};
+}
+
+QToolButton#coverFileButton:disabled {
+    color: {{TEXT_DISABLED}};
 }
 
 /* =========================================================================

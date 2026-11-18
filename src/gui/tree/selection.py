@@ -9,11 +9,12 @@ from PyQt6.QtWidgets import QTreeWidgetItem
 
 from ...branches import extract_branch_id, get_default_branch_chapters
 from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
+from .covers import is_cover_item
 
 
 def sync_volume_check_state(vol_item: Optional[QTreeWidgetItem]) -> None:
     """Синхронизирует состояние чекбокса тома на основе состояний его глав."""
-    if vol_item is None or vol_item.childCount() == 0:
+    if vol_item is None or is_cover_item(vol_item) or vol_item.childCount() == 0:
         return
     ch_states = [vol_item.child(j).checkState(0) for j in range(vol_item.childCount()) if vol_item.child(j)]
     if not ch_states:
@@ -31,7 +32,7 @@ def cycle_volume_checkbox(tree: Any, vol_item: QTreeWidgetItem) -> bool:
     Циклирует состояние чекбокса тома:
     Ничего -> Перевод по умолчанию в каждой главе -> Все переводы тома -> Ничего.
     """
-    if vol_item is None or vol_item.childCount() == 0:
+    if vol_item is None or is_cover_item(vol_item) or vol_item.childCount() == 0:
         return False
 
     current_state = vol_item.checkState(0)
@@ -112,7 +113,7 @@ def cycle_volume_checkbox(tree: Any, vol_item: QTreeWidgetItem) -> bool:
 
 def cycle_chapter_checkbox(tree: Any, item: QTreeWidgetItem) -> bool:
     """Циклирует состояние чекбокса главы: Ничего -> Перевод по умолчанию -> Все -> Ничего."""
-    if item is None or item.parent() is None:
+    if item is None or is_cover_item(item) or item.parent() is None:
         return False
 
     if item.childCount() == 0:

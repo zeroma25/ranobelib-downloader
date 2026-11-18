@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QTreeWidgetItem, QWidget
 from ..delegate import BRANCH_ID_ROLE, TRANSLATION_KEY_ROLE
 from ..floating import FloatingMenu
 from ..preview_dialog import PreviewDialog
+from .covers import is_cover_item
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,8 @@ class ChapterTreeContextMenuBuilder:
         seen_keys: Set[Tuple[str, str, str]] = set()
 
         def collect(it: QTreeWidgetItem):
+            if is_cover_item(it):
+                return
             if it.childCount() == 0:
                 key = self.get_leaf_key(it)
                 if key is not None and key not in seen_keys:
@@ -90,6 +93,8 @@ class ChapterTreeContextMenuBuilder:
 
     def get_leaf_key(self, leaf: QTreeWidgetItem) -> Optional[Tuple[str, str, str]]:
         """Возвращает ключ кэша (branch_id, volume, number) для листового элемента."""
+        if is_cover_item(leaf):
+            return None
         trans_key = leaf.data(0, TRANSLATION_KEY_ROLE)
         if trans_key:
             vol, num, bid = trans_key
@@ -155,7 +160,7 @@ class ChapterTreeContextMenuBuilder:
 
     def open_preview(self, item: QTreeWidgetItem) -> None:
         """Открывает диалог предпросмотра главы."""
-        if self.tree.is_shutting_down():
+        if is_cover_item(item) or self.tree.is_shutting_down():
             return
         if not self.tree.api or not self.tree.parser or not self.tree.image_handler or not self.tree.novel_info:
             return
@@ -191,6 +196,8 @@ class ChapterTreeContextMenuBuilder:
             return menu
 
         item = self.tree.itemAt(position)
+        if is_cover_item(item):
+            return menu
         selected_items = self.tree.selectedItems()
 
         if item is not None and len(selected_items) >= 2 and item in selected_items:

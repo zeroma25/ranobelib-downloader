@@ -13,7 +13,7 @@ from ...cache import ChapterCache
 from ...creators import CREATORS
 from ...download_service import DownloadRequest, DownloadService
 from ...events import CompositeEventSink, StatusEvent
-from ...img import ImageHandler
+from ...img import CoverSource, ImageHandler
 from ...novel_service import get_novel_display_name
 from ...parser import RanobeLibParser
 from ...settings import settings
@@ -52,6 +52,8 @@ class DownloadWorker(QThread):
         options: Dict[str, Any],
         cache: ChapterCache,
         all_chapters: Optional[List[Dict[str, Any]]] = None,
+        *,
+        cover_source: Optional[CoverSource] = None,
     ) -> None:
         super().__init__()
         self.cache = cache
@@ -64,6 +66,7 @@ class DownloadWorker(QThread):
         self.save_dir = save_dir
         self.overrides = options
         self.all_chapters = all_chapters
+        self.cover_source = cover_source
         self.is_cancelled = False
         self.has_errors = False
         self.is_cache_only = False
@@ -116,6 +119,7 @@ class DownloadWorker(QThread):
                     options=download_options,
                     save_dir=self.save_dir,
                     all_chapters=all_chs,
+                    cover_source=self.cover_source,
                 )
             else:
                 request = DownloadRequest.for_cache(

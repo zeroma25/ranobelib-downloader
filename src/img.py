@@ -8,9 +8,11 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple, TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -45,6 +47,55 @@ PARTIAL_HASH_BYTES = 64 * 1024
 EARLY_ABORT_MIN_REMAINING_BYTES = 512 * 1024
 MAX_IMAGE_DIMENSION = 800
 MAX_COMPRESS_WORKERS = 4
+
+
+@dataclass(frozen=True)
+class CoverSource:
+    """Явно выбранная обложка: URL либо локальный файл."""
+
+    url: Optional[str] = None
+    local_path: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if (self.url is None) == (self.local_path is None):
+            raise ValueError("Нужно указать ровно один источник обложки: URL или локальный файл")
+        source = self.url if self.url is not None else self.local_path
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("Источник обложки должен быть непустой строкой")
+
+
+def read_local_image(filepath: str) -> Tuple[bytes, str]:
+    """Читает и проверяет локальное изображение без изменения исходного файла."""
+    if not isinstance(filepath, str) or not filepath.strip():
+        raise ValueError("Путь к изображению должен быть непустой строкой")
+    try:
+        with open(filepath, "rb") as file:
+            content = file.read(MAX_IMAGE_BYTES + 1)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Не удалось прочитать локальное изображение") from exc
+    if len(content) > MAX_IMAGE_BYTES:
+        raise ValueError("Изображение превысило лимит размера")
+
+    format_map = {"JPEG": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp", "BMP": ".bmp"}
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            image_format = image.format
+            ext = format_map.get(image_format)
+            image.verify()
+        if ext is not None:
+            with Image.open(io.BytesIO(content)) as image:
+                for frame in range(getattr(image, "n_frames", 1)):
+                    image.seek(frame)
+                    if Image.MAX_IMAGE_PIXELS is not None and image.width * image.height > Image.MAX_IMAGE_PIXELS:
+                        raise Image.DecompressionBombError("Изображение превысило лимит пикселей")
+                    image.load()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ValueError("Изображение слишком велико") from exc
+    except Exception as exc:
+        raise ValueError("Файл не является читаемым изображением или повреждён") from exc
+    if ext is None:
+        raise ValueError(f"Неподдерживаемый формат изображения: {image_format}")
+    return content, ext
 
 
 class ImageHandler:
@@ -194,7 +245,7 @@ class ImageHandler:
             event_sink = ContextEventSink(
                 event_sink,
                 {
-                    "resource_kind": "cover" if filename == "cover" else "image",
+                    "resource_kind": "cover" if filename == "cover" or filename_prefix == "cover" else "image",
                     "url_sanitized": _sanitize_url(url), "filename": filename,
                 },
             )
@@ -461,6 +512,68 @@ class ImageHandler:
             for path in temp_paths:
                 try:
                     os.remove(path)
+                except OSError:
+                    pass
+
+    def import_local_image(
+        self,
+        filepath: str,
+        folder: str,
+        event_sink: Optional[EventSink] = None,
+        operation_id: Optional[str] = None,
+    ) -> str:
+        """Импортирует локальную обложку, обрабатывая только отдельную рабочую копию."""
+        event = self.api.cancellation_event
+        if event.is_set():
+            raise OperationCancelledError("Операция отменена")
+        if event_sink is not None:
+            operation_id = ensure_operation_id(operation_id)
+            event_sink = ContextEventSink(event_sink, {"resource_kind": "cover"})
+
+        final_path = None
+        try:
+            content, ext = read_local_image(filepath)
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            content_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
+            os.makedirs(folder, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="temp_", dir=folder) as temp_folder:
+                temp_path = os.path.join(temp_folder, f"cover{ext}")
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                with open(temp_path, "wb") as file:
+                    file.write(content)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                if self.options and self.options.compress_images and not self.options.cache_chapters:
+                    self._compress_image(
+                        processed_path, processed_path, event_sink=event_sink, operation_id=operation_id,
+                    )
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+
+                _, ext = os.path.splitext(processed_path)
+                fd, final_path = tempfile.mkstemp(prefix=f"cover_local_{content_hash}_", suffix=ext, dir=folder)
+                os.close(fd)
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                os.replace(processed_path, final_path)
+                filename = os.path.basename(final_path)
+                final_path = None
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            return filename
+        except (OSError, ValueError):
+            if event.is_set():
+                raise OperationCancelledError("Операция отменена")
+            raise
+        finally:
+            if final_path is not None:
+                try:
+                    os.remove(final_path)
                 except OSError:
                     pass
 

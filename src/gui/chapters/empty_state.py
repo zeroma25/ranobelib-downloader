@@ -108,10 +108,8 @@ class EmptyStateOverlay(QFrame):
         """Центрирует оверлей внутри вьюпорта дерева глав с адаптацией ширины и высоты."""
         if self.isHidden() or not self._viewport:
             return
-        margin = 16
-        avail = max(160, self._viewport.width() - margin)
-        w = min(self.MAX_WIDTH, avail)
-        w = max(w, min(self.MIN_WIDTH, avail))
+        avail = max(160, self._viewport.width() - 16)
+        w = max(min(self.MIN_WIDTH, avail), min(self.MAX_WIDTH, avail))
         self.setFixedWidth(w)
         self.main_layout.activate()
         h = self.heightForWidth(w) if self.hasHeightForWidth() else -1
@@ -122,6 +120,13 @@ class EmptyStateOverlay(QFrame):
         y = max(8, (self._viewport.height() - h) // 2)
         self.move(x, y)
         self.raise_()
+
+    def setVisible(self, visible: bool) -> None:
+        super().setVisible(visible)
+        tree = getattr(self.chapters_widget, "chapters_tree", None)
+        covers = getattr(tree, "covers", None)
+        if covers is not None:
+            covers.update_visibility()
 
     def contextMenuEvent(self, event: Optional[QContextMenuEvent]) -> None:
         """Подавляет всплытие контекстного меню при клике по оверлею пустого состояния."""
@@ -237,7 +242,7 @@ class EmptyStateOverlay(QFrame):
         self._last_filters = None
         self._empty_novel_mode = False
         self._empty_novel_message = None
-        super().hide()
+        self.setVisible(False)
 
     def update_theme(self) -> None:
         """Обновляет тему иконок и геометрию при смене оформления приложения."""

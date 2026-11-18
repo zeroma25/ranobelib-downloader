@@ -106,6 +106,13 @@ class ShutdownController(QObject):
             except Exception:
                 logger.error("Не удалось получить задачи кэша", exc_info=True)
 
+        getter = _safe_attr(chapters_widget, "pending_cover_workers")
+        if callable(getter):
+            try:
+                tasks.extend(getter())
+            except Exception:
+                logger.error("Не удалось получить загрузчики обложек", exc_info=True)
+
         for dialog in self.preview_dialogs():
             getter = _safe_attr(dialog, "pending_loader")
             if not callable(getter):

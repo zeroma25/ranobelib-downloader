@@ -31,7 +31,7 @@ from .events import (
     StageEvent,
     StatusEvent,
 )
-from .img import ImageHandler
+from .img import CoverSource, ImageHandler
 from .novel_service import get_novel_display_name
 from .parser import RanobeLibParser
 from .processing import ContentProcessor, extract_referenced_image_filenames
@@ -52,6 +52,7 @@ class DownloadRequest:
     save_dir: Optional[str] = None
     cache_only: bool = False
     all_chapters: Optional[Sequence[Mapping[str, Any]]] = None
+    cover_source: Optional[CoverSource] = None
 
     def __post_init__(self) -> None:
         if self.cache_only and self.format_ids:
@@ -74,6 +75,7 @@ class DownloadRequest:
         branch_id: Optional[str] = None,
         save_dir: Optional[str] = None,
         all_chapters: Optional[Sequence[Mapping[str, Any]]] = None,
+        cover_source: Optional[CoverSource] = None,
     ) -> "DownloadRequest":
         """Создание запроса на генерацию файлов в указанных форматах."""
         if isinstance(format_ids, (str, bytes)):
@@ -93,6 +95,7 @@ class DownloadRequest:
             save_dir=save_dir,
             cache_only=False,
             all_chapters=all_chapters,
+            cover_source=cover_source,
         )
 
     @classmethod
@@ -311,7 +314,21 @@ class DownloadService:
 
                 if not request.cache_only:
                     try:
-                        cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
+                        source = request.cover_source
+                        if source is None:
+                            cover_fn = processor.chapter_loader.download_cover(novel_info_copy, image_folder)
+                        elif not opts.download_cover:
+                            cover_fn = None
+                        elif source.local_path is not None:
+                            cover_fn = self.image_handler.import_local_image(
+                                filepath=source.local_path, folder=image_folder,
+                                event_sink=sink, operation_id=operation_id,
+                            )
+                        else:
+                            cover_fn = self.image_handler.download_image(
+                                url=source.url, folder=image_folder, filename_prefix="cover",
+                                deduplicate=True, event_sink=sink, operation_id=operation_id,
+                            )
                         if cover_fn:
                             novel_info_copy["cover_filename"] = cover_fn
                     except OperationCancelledError:

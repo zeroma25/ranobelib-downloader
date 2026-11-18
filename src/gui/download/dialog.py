@@ -24,7 +24,7 @@ from ...branches import format_chapter_count, normalize_chapter_selections
 from ...cache import ChapterCache
 from ...download_service import should_compress_images
 from ...events import ChapterSkippedEvent, EventLevel, FormatFailedEvent, MessageEvent, NetworkWaitEvent, StageEvent, StatusEvent
-from ...img import ImageHandler
+from ...img import CoverSource, ImageHandler
 from ...novel_service import get_novel_display_name
 from ...parser import RanobeLibParser
 from ..thread_state import is_thread_started
@@ -54,6 +54,8 @@ class DownloadDialog(QDialog):
         cache: ChapterCache,
         all_chapters: Optional[List[Dict[str, Any]]] = None,
         parent: Optional[QWidget] = None,
+        *,
+        cover_source: Optional[CoverSource] = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("downloadDialog")
@@ -68,6 +70,7 @@ class DownloadDialog(QDialog):
         self.save_dir = save_dir
         self.options = options
         self.all_chapters = all_chapters
+        self.cover_source = cover_source
 
         self.download_worker: Optional[DownloadWorker] = None
         self.created_files: List[str] = []
@@ -477,6 +480,7 @@ class DownloadDialog(QDialog):
             self.options,
             self.cache,
             all_chapters=self.all_chapters,
+            cover_source=self.cover_source,
         )
 
         self.download_worker.log_record.connect(self._on_log_record)
