@@ -109,7 +109,7 @@ class TranslationFilterWidget(QFrame):
         self.reset_btn.setFixedSize(FILTER_BUTTON_SIZE, FILTER_BUTTON_SIZE)
         self.reset_btn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
-        self.reset_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.reset_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.reset_btn.setVisible(False)
         self.reset_btn.setEnabled(False)
         self.reset_btn.clicked.connect(self.reset_branch_order)
@@ -259,6 +259,7 @@ class TranslationFilterWidget(QFrame):
                 item.chip_widget.popup.deleteLater()
                 item.chip_widget.popup = None
         self._clear_layout(self.chips_layout)
+        self.filter_scroll.horizontalScrollBar().setValue(0)
         self._branch_items.clear()
         self.team_colors = {}
         self._all_branch_ids = set()
