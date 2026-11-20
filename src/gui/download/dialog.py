@@ -85,6 +85,7 @@ class DownloadDialog(QDialog):
         self._log_summary: Optional[DownloadLogSummary] = None
         self._logged_files: set[str] = set()
         self._logged_format_errors: set[str] = set()
+        self._logged_image_optimization = False
         self._network_waits: Dict[tuple[str, str], NetworkWaitEvent] = {}
 
         self._steps: Dict[str, PipelineStep] = {}
@@ -234,7 +235,7 @@ class DownloadDialog(QDialog):
             novel_id=self.novel_info.get("id"),
             cache_only=is_cache,
         ):
-            self._add_step("images", "Сжатие изображений")
+            self._add_step("images", "Оптимизация изображений")
 
         for fmt in self.selected_formats:
             fmt_key = f"format:{fmt}"
@@ -533,7 +534,7 @@ class DownloadDialog(QDialog):
         self.step_controller.handle_chapter_download(current, total)
 
     def _on_image_progress(self, current: int, total: int) -> None:
-        """Обновление прогресса сжатия изображений."""
+        """Обновление прогресса оптимизации изображений."""
         if self._cancel_requested or self._is_terminal:
             return
         step = self._steps.get("images")
@@ -576,11 +577,18 @@ class DownloadDialog(QDialog):
     def _on_log_record(self, record: LogRecord) -> None:
         if self._cancel_requested or self._is_terminal:
             return
+        is_image_summary = isinstance(record.event, MessageEvent) and record.event.code == "images.optimization_summary"
+        if is_image_summary and self._logged_image_optimization:
+            return
         if isinstance(record.event, StageEvent):
             self.step_controller.handle_stage_event(record.event)
         lines = format_log_record(record)
         if lines:
             self.log_text.appendPlainText("\n".join(lines))
+            if is_image_summary:
+                self._logged_image_optimization = True
+                if "images" in self._step_widgets:
+                    self._step_widgets["images"].setToolTip(record.event.message)
             if isinstance(record.event, StatusEvent) and record.event.code == "file.created":
                 self._logged_files.add(str(record.event.context.get("filename", "")))
             elif isinstance(record.event, FormatFailedEvent):
@@ -601,6 +609,12 @@ class DownloadDialog(QDialog):
         self._timer.stop()
         self.elapsed_time_label.setText(format_duration(summary.elapsed))
         self.step_controller.handle_log_summary(summary)
+        if summary.image_optimization is not None:
+            if not self._logged_image_optimization:
+                self.log_text.appendPlainText("\n".join(format_log_record(summary.image_optimization)))
+                self._logged_image_optimization = True
+            if "images" in self._step_widgets:
+                self._step_widgets["images"].setToolTip(summary.image_optimization.event.message)
         for path in summary.created_files:
             if path not in self._logged_files:
                 record = LogRecord(

@@ -18,6 +18,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -27,8 +28,10 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QStyle,
     QStyleOptionButton,
+    QStyleOptionSpinBox,
     QToolButton,
     QWidget,
 )
@@ -38,6 +41,7 @@ from .resources import (
     SVG_CHECKBOX_CHECKED,
     SVG_CHECKBOX_INDETERMINATE,
     SVG_CHEVRON_DOWN,
+    SVG_CHEVRON_UP,
     SVG_HOURGLASS,
     SVG_URL_CANCEL,
     SVG_URL_GLOBE,
@@ -50,6 +54,7 @@ from .resources import (
 
 QWIDGETSIZE_MAX = 16777215
 PANEL_BAR_HEIGHT = 34
+CHEVRON_ICON_SIZE = 10
 
 
 class ElidedLabel(QLabel):
@@ -714,7 +719,36 @@ class ThemedComboBox(QComboBox):
             mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
             cx = self.width() - 10
             cy = self.height() // 2
-            target = QRect(cx - 5, cy - 5, 10, 10)
+            target = QRect(cx - CHEVRON_ICON_SIZE // 2, cy - CHEVRON_ICON_SIZE // 2, CHEVRON_ICON_SIZE, CHEVRON_ICON_SIZE)
             icon.paint(painter, target, Qt.AlignmentFlag.AlignCenter, mode)
+        finally:
+            painter.end()
+
+
+class ThemedSpinBox(QSpinBox):
+    """QSpinBox с тематическими SVG-стрелками без изменения стандартного ввода."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        option = QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        painter = QPainter(self)
+        if not painter.isActive():
+            return
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            for control, flag, svg in (
+                (QStyle.SubControl.SC_SpinBoxUp, QAbstractSpinBox.StepEnabledFlag.StepUpEnabled, SVG_CHEVRON_UP),
+                (QStyle.SubControl.SC_SpinBoxDown, QAbstractSpinBox.StepEnabledFlag.StepDownEnabled, SVG_CHEVRON_DOWN),
+            ):
+                button_rect = self.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, option, control, self)
+                size = min(CHEVRON_ICON_SIZE, button_rect.width() - 2, button_rect.height() - 2)
+                if size <= 0:
+                    continue
+                target = QRect(0, 0, size, size)
+                target.moveCenter(button_rect.center())
+                enabled = self.isEnabled() and bool(option.stepEnabled & flag)
+                mode = QIcon.Mode.Normal if enabled else QIcon.Mode.Disabled
+                get_svg_icon(svg).paint(painter, target, Qt.AlignmentFlag.AlignCenter, mode)
         finally:
             painter.end()

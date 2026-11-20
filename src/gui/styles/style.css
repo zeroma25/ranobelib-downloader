@@ -129,6 +129,80 @@ QComboBox#chapterDownloadThreadsCombo::drop-down {
     width: 16px;
 }
 
+QComboBox#imageOptimizationCombo {
+    min-height: 0px;
+    padding: 1px 4px 1px 8px;
+}
+
+QComboBox#imageOptimizationCombo::drop-down {
+    width: 16px;
+}
+
+QComboBox#imageOptimizationCombo:disabled {
+    color: {{TEXT_SECONDARY}};
+    border-color: {{BORDER_CARD}};
+    background-color: {{SURFACE_DISABLED}};
+}
+
+QLabel#imageOptimizationSummary, QLabel#imageOptimizationHint {
+    color: {{TEXT_SECONDARY}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox {
+    background-color: {{SURFACE_INSET}};
+    border: 1px solid {{BORDER_CONTROL}};
+    border-radius: 4px;
+    padding: 3px 20px 3px 8px;
+    min-height: 0px;
+    color: {{TEXT_PRIMARY}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox:focus {
+    border-color: {{BORDER_FOCUS}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox::up-button,
+QDialog#imageOptimizationDialog QSpinBox::down-button {
+    width: 16px;
+    background-color: {{SURFACE_CONTROL}};
+    border-left: 1px solid {{BORDER_CONTROL}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 3px;
+    border-bottom: 1px solid {{BORDER_CONTROL}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 3px;
+}
+
+QDialog#imageOptimizationDialog QSpinBox::up-button:hover,
+QDialog#imageOptimizationDialog QSpinBox::down-button:hover {
+    background-color: {{SURFACE_HOVER}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox::up-button:pressed,
+QDialog#imageOptimizationDialog QSpinBox::down-button:pressed {
+    background-color: {{SURFACE_PRESSED}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox::up-button:disabled,
+QDialog#imageOptimizationDialog QSpinBox::down-button:disabled,
+QDialog#imageOptimizationDialog QSpinBox::up-button:off,
+QDialog#imageOptimizationDialog QSpinBox::down-button:off {
+    background-color: {{SURFACE_DISABLED}};
+}
+
+QDialog#imageOptimizationDialog QSpinBox::up-arrow,
+QDialog#imageOptimizationDialog QSpinBox::down-arrow {
+    image: none;
+    width: 0px;
+    height: 0px;
+}
+
 QComboBox:hover {
     border-color: {{BORDER_HOVER}};
 }

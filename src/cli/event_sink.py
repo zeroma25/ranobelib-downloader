@@ -113,7 +113,7 @@ class CLIEventSink:
         if self._image_pbar is None and event.total > 0:
             self._image_pbar = tqdm(
                 total=event.total,
-                desc="⏱️ Сжатие изображений",
+                desc="⏱️ Оптимизация изображений",
                 unit="img",
                 miniters=1,
                 smoothing=0.1,

@@ -55,6 +55,7 @@ class DownloadLogSummary:
     fatal_error: str = ""
     stages: tuple[StageEvent, ...] = ()
     file_sizes: Mapping[str, Optional[int]] = field(default_factory=dict, kw_only=True)
+    image_optimization: Optional[LogRecord] = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "format_errors", MappingProxyType(dict(self.format_errors)))
@@ -103,6 +104,7 @@ class DownloadLogSink:
         self._format_errors: dict[str, str] = {}
         self._stages: dict[str, StageEvent] = {}
         self._stage_warning_start: dict[str, int] = {}
+        self._image_optimization: Optional[LogRecord] = None
         self.summary: Optional[DownloadLogSummary] = None
 
     def configure(self, total: int, formats: Sequence[str]) -> None:
@@ -170,6 +172,8 @@ class DownloadLogSink:
             elif isinstance(event, MessageEvent):
                 if event.code == "chapters.failed_summary":
                     return
+                if event.code == "images.optimization_summary" and self._image_optimization is not None:
+                    return
                 if event.level == EventLevel.WARNING:
                     self.warnings += 1
                 elif event.level == EventLevel.ERROR:
@@ -207,6 +211,8 @@ class DownloadLogSink:
                 return
 
             record = LogRecord(timestamp, event, size_bytes, elapsed, stage_warnings)
+            if isinstance(event, MessageEvent) and event.code == "images.optimization_summary":
+                self._image_optimization = record
             try:
                 self._on_record(record)
             except Exception:
@@ -241,5 +247,6 @@ class DownloadLogSink:
                 warnings=self.warnings, retries=self.retries, fatal_error=fatal_error,
                 stages=tuple(self._stages.values()),
                 file_sizes={path: self._file_sizes.get(path) for path in self._files},
+                image_optimization=self._image_optimization,
             )
             return self.summary

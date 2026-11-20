@@ -17,11 +17,12 @@ from typing import Optional, Sequence, Tuple, TYPE_CHECKING
 from urllib.parse import urlparse
 
 import requests
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .api import OperationCancelledError, RanobeLibAPI, _RequestAuthChanged
 from .cache import ChapterCache, resolve_safe_image_path
 from .events import ContextEventSink, EventSink, ImageProgressEvent, ImageWarningEvent, ensure_operation_id
+from .settings import LEGACY_IMAGE_JPEG_QUALITY, LEGACY_IMAGE_MAX_DIMENSION
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions
@@ -45,8 +46,43 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 30
 PARTIAL_HASH_BYTES = 64 * 1024
 EARLY_ABORT_MIN_REMAINING_BYTES = 512 * 1024
-MAX_IMAGE_DIMENSION = 800
+MAX_IMAGE_DIMENSION = LEGACY_IMAGE_MAX_DIMENSION
 MAX_COMPRESS_WORKERS = 4
+
+
+@dataclass(frozen=True)
+class ImageOptimizationResult:
+    """Результат обработки одного изображения, включая сохранённый оригинал."""
+
+    bytes_before: int
+    bytes_after: int
+    optimized: bool = False
+    failed: bool = False
+
+
+@dataclass(frozen=True)
+class ImageOptimizationSummary:
+    """Статистика только использованных при экспорте изображений."""
+
+    optimized: int = 0
+    unchanged: int = 0
+    failed: int = 0
+    bytes_before: int = 0
+    bytes_after: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.optimized + self.unchanged + self.failed
+
+    @classmethod
+    def from_results(cls, results: Sequence[ImageOptimizationResult]) -> "ImageOptimizationSummary":
+        return cls(
+            optimized=sum(result.optimized for result in results),
+            unchanged=sum(not result.optimized and not result.failed for result in results),
+            failed=sum(result.failed for result in results),
+            bytes_before=sum(result.bytes_before for result in results),
+            bytes_after=sum(result.bytes_after for result in results),
+        )
 
 
 @dataclass(frozen=True)
@@ -284,26 +320,16 @@ class ImageHandler:
                             except OSError:
                                 pass
 
-        file_hash = None
-        processed_partial_hash = None
-        processed_size = -1
-
         os.makedirs(folder, exist_ok=True)
         if deduplicate:
             self.populate_hash_cache(folder)
 
-        compression_enabled = bool(
-            self.options
-            and self.options.compress_images
-            and not self.options.cache_chapters
-        )
-
         if event.is_set():
             raise OperationCancelledError("Операция отменена")
         try:
-            content, content_type, early_match = self._fetch_image(
+            content, _, early_match = self._fetch_image(
                 url,
-                partial_hash_cache=self.partial_hash_to_filename if (deduplicate and not compression_enabled) else None,
+                partial_hash_cache=self.partial_hash_to_filename if deduplicate else None,
                 folder=folder,
                 event_sink=event_sink,
                 operation_id=operation_id,
@@ -346,10 +372,7 @@ class ImageHandler:
                 content[:PARTIAL_HASH_BYTES], digest_size=16
             ).hexdigest()
 
-            can_deduplicate_raw = (
-                ext.lower() not in (".webp", ".bmp")
-                and not compression_enabled
-            )
+            can_deduplicate_raw = ext.lower() not in (".webp", ".bmp")
             if can_deduplicate_raw:
                 raw_full_hash = hashlib.blake2b(content, digest_size=16).hexdigest()
                 if event.is_set():
@@ -375,6 +398,7 @@ class ImageHandler:
         temp_paths = {temp_path}
         if ext.lower() in (".webp", ".bmp"):
             temp_paths.add(os.path.splitext(temp_path)[0] + ".jpg")
+            temp_paths.add(os.path.splitext(temp_path)[0] + ".png")
 
         try:
             if event.is_set():
@@ -386,15 +410,6 @@ class ImageHandler:
                 raise OperationCancelledError("Операция отменена")
             processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
             content_is_current = (processed_path == temp_path)
-
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            if compression_enabled:
-                was_compressed = self._compress_image(
-                    processed_path, processed_path, event_sink=event_sink, operation_id=operation_id
-                )
-                if was_compressed:
-                    content_is_current = False
 
             if event.is_set():
                 raise OperationCancelledError("Операция отменена")
@@ -546,12 +561,6 @@ class ImageHandler:
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
                 processed_path = self._convert_image(temp_path, event_sink=event_sink, operation_id=operation_id)
-                if event.is_set():
-                    raise OperationCancelledError("Операция отменена")
-                if self.options and self.options.compress_images and not self.options.cache_chapters:
-                    self._compress_image(
-                        processed_path, processed_path, event_sink=event_sink, operation_id=operation_id,
-                    )
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
 
@@ -776,7 +785,7 @@ class ImageHandler:
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
     ) -> str:
-        """Конвертация webp/bmp в jpg."""
+        """Подготовка webp/bmp для экспорта без потери прозрачности и анимации."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
@@ -784,9 +793,20 @@ class ImageHandler:
         if ext.lower() in [".webp", ".bmp"]:
             try:
                 with Image.open(filepath) as img:
-                    rgb_img = img.convert("RGB")
-                    new_filepath = os.path.join(os.path.dirname(filepath), f"{filename}.jpg")
-                    rgb_img.save(new_filepath, format="JPEG", quality=90)
+                    if getattr(img, "is_animated", False):
+                        return filepath
+                    normalized = ImageOps.exif_transpose(img)
+                    transparent = "A" in normalized.getbands() or "transparency" in normalized.info
+                    image_format = "PNG" if transparent else "JPEG"
+                    suffix = ".png" if transparent else ".jpg"
+                    converted = normalized.convert("RGBA" if transparent else "RGB")
+                    new_filepath = os.path.join(os.path.dirname(filepath), f"{filename}{suffix}")
+                    save_kwargs = {"optimize": True}
+                    if image_format == "JPEG":
+                        save_kwargs["quality"] = 90
+                    if converted.info.get("icc_profile"):
+                        save_kwargs["icc_profile"] = converted.info["icc_profile"]
+                    converted.save(new_filepath, format=image_format, **save_kwargs)
                 if os.path.exists(filepath):
                     os.remove(filepath)
                 filepath = new_filepath
@@ -795,7 +815,7 @@ class ImageHandler:
                     event_sink.emit(
                         ImageWarningEvent(
                             operation_id=operation_id,
-                            reason=f"Не удалось конвертировать {filepath} в JPG: {e}",
+                            reason=f"Не удалось подготовить формат изображения {filepath}: {e}",
                             filename=os.path.basename(filepath),
                         )
                     )
@@ -808,103 +828,90 @@ class ImageHandler:
         dst_path: str,
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
-    ) -> bool:
-        """Универсальная функция сжатия одного изображения."""
+        *,
+        options: Optional["DownloadOptions"] = None,
+    ) -> ImageOptimizationResult:
+        """Ограничивает разрешение и оптимизирует кодирование экспортной копии."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
         if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-            raise OperationCancelledError("Операция сжатия отменена")
+            raise OperationCancelledError("Оптимизация изображений отменена")
 
         in_place = os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(dst_path))
         tmp_path = f"{dst_path}.{uuid.uuid4().hex[:8]}.tmp"
-        needs_replace = False
+        bytes_before = os.path.getsize(src_path)
+        optimized = False
+        failed = False
+        publish_tmp = False
+        image_options = options if options is not None else self.options
+        max_dimension = image_options.image_max_dimension if image_options else MAX_IMAGE_DIMENSION
+        jpeg_quality = image_options.image_jpeg_quality if image_options else LEGACY_IMAGE_JPEG_QUALITY
 
         try:
-            with Image.open(src_path) as img:
-                if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-                    raise OperationCancelledError("Операция сжатия отменена")
-
-                if img.format == "GIF" and getattr(img, "is_animated", False):
-                    if not in_place:
-                        shutil.copy2(src_path, dst_path)
-                    return False
-
-                width, height = img.size
-                img_format = img.format or "JPEG"
-                if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-                    ratio = min(MAX_IMAGE_DIMENSION / width, MAX_IMAGE_DIMENSION / height)
-                    new_size = (int(width * ratio), int(height * ratio))
-                    resample_filter = getattr(Image, "LANCZOS", getattr(Image, "ANTIALIAS", 0))
-                    resized_img = img.resize(new_size, resample_filter)
-
+            enabled = image_options is None or image_options.compress_images
+            if enabled and os.path.splitext(src_path)[1].lower() != ".svg":
+                with Image.open(src_path) as img:
                     if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-                        raise OperationCancelledError("Операция сжатия отменена")
-                    
-                    save_kwargs = {}
-                    if img_format in ("JPEG", "WEBP"):
-                        save_kwargs["quality"] = 90
-                        
-                    resized_img.save(tmp_path, format=img_format, **save_kwargs)
-                    needs_replace = True
-                else:
-                    if not in_place:
-                        shutil.copy2(src_path, dst_path)
-                    return False
+                        raise OperationCancelledError("Оптимизация изображений отменена")
+                    if not getattr(img, "is_animated", False):
+                        img_format = img.format or "JPEG"
+                        image = ImageOps.exif_transpose(img)
+                        width, height = image.size
+                        resized = max(width, height) > max_dimension
+                        if resized:
+                            ratio = min(max_dimension / width, max_dimension / height)
+                            new_size = (max(1, int(width * ratio)), max(1, int(height * ratio)))
+                            image = image.resize(new_size, getattr(Image, "Resampling", Image).LANCZOS)
+
+                        if resized or img_format in ("JPEG", "PNG"):
+                            if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                                raise OperationCancelledError("Оптимизация изображений отменена")
+                            save_kwargs = {}
+                            if img_format == "JPEG":
+                                save_kwargs.update(quality=jpeg_quality, optimize=True)
+                            elif img_format == "PNG":
+                                save_kwargs["optimize"] = True
+                            elif img_format == "WEBP":
+                                save_kwargs["quality"] = 90
+                            if img_format in ("JPEG", "PNG", "WEBP") and image.info.get("icc_profile"):
+                                save_kwargs["icc_profile"] = image.info["icc_profile"]
+                            image.save(tmp_path, format=img_format, **save_kwargs)
+
+                            if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                                raise OperationCancelledError("Оптимизация изображений отменена")
+                            if resized or os.path.getsize(tmp_path) < bytes_before:
+                                publish_tmp = True
+
+            if publish_tmp:
+                if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                    raise OperationCancelledError("Оптимизация изображений отменена")
+                os.replace(tmp_path, dst_path)
+                optimized = True
 
         except OperationCancelledError:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
             raise
         except Exception as e:
+            failed = True
             if event_sink:
                 event_sink.emit(
                     ImageWarningEvent(
                         operation_id=operation_id,
-                        reason=f"Не удалось изменить размер изображения {src_path}: {e}",
+                        reason=f"Не удалось оптимизировать изображение {src_path}: {e}",
                         filename=os.path.basename(src_path),
                     )
                 )
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            if not in_place:
-                shutil.copy2(src_path, dst_path)
-            return False
-
-        if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            raise OperationCancelledError("Операция сжатия отменена")
-
-        if needs_replace:
+        finally:
             try:
-                os.replace(tmp_path, dst_path)
-                return True
-            except OSError as e:
-                if event_sink:
-                    event_sink.emit(
-                        ImageWarningEvent(
-                            operation_id=operation_id,
-                            reason=f"Ошибка при замене файла {dst_path}: {e}",
-                            filename=os.path.basename(dst_path),
-                        )
-                    )
-                if os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError:
-                        pass
-                return False
-        return False
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+        if not optimized and not in_place:
+            if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                raise OperationCancelledError("Оптимизация изображений отменена")
+            shutil.copy2(src_path, dst_path)
+        return ImageOptimizationResult(bytes_before, os.path.getsize(dst_path), optimized, failed)
 
     def compress_folder(
         self,
@@ -913,16 +920,18 @@ class ImageHandler:
         filenames: Optional[Sequence[str]] = None,
         event_sink: Optional[EventSink] = None,
         operation_id: Optional[str] = None,
-    ) -> None:
-        """Сжатие изображений из исходной папки в целевую с распараллеливанием."""
+        *,
+        options: Optional["DownloadOptions"] = None,
+    ) -> ImageOptimizationSummary:
+        """Оптимизирует выбранные ресурсы параллельно и возвращает фактическую статистику."""
         if event_sink is not None:
             operation_id = ensure_operation_id(operation_id)
 
         if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-            raise OperationCancelledError("Операция сжатия отменена")
+            raise OperationCancelledError("Оптимизация изображений отменена")
 
         if not os.path.exists(source_folder):
-            return
+            return ImageOptimizationSummary()
 
         os.makedirs(target_folder, exist_ok=True)
 
@@ -939,10 +948,10 @@ class ImageHandler:
                 target_items.append((safe_src.name, str(safe_src), str(safe_dst)))
 
         if not target_items:
-            return
+            return ImageOptimizationSummary()
 
         if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-            raise OperationCancelledError("Операция сжатия отменена")
+            raise OperationCancelledError("Оптимизация изображений отменена")
 
         total = len(target_items)
         if event_sink is not None:
@@ -955,12 +964,16 @@ class ImageHandler:
             )
 
         workers = min(MAX_COMPRESS_WORKERS, (os.cpu_count() or 1))
+        results: list[ImageOptimizationResult] = []
+        image_options = options if options is not None else self.options
 
         if workers <= 1 or total < 2:
             for idx, (filename, src_path, dst_path) in enumerate(target_items, start=1):
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-                    raise OperationCancelledError("Операция сжатия отменена")
-                self._compress_image(src_path, dst_path, event_sink=event_sink, operation_id=operation_id)
+                    raise OperationCancelledError("Оптимизация изображений отменена")
+                results.append(self._compress_image(
+                    src_path, dst_path, event_sink=event_sink, operation_id=operation_id, options=image_options,
+                ))
                 if event_sink is not None:
                     event_sink.emit(
                         ImageProgressEvent(
@@ -970,7 +983,7 @@ class ImageHandler:
                             filename=filename,
                         )
                     )
-            return
+            return ImageOptimizationSummary.from_results(results)
 
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="compress")
         try:
@@ -981,6 +994,7 @@ class ImageHandler:
                     dst_path,
                     event_sink=event_sink,
                     operation_id=operation_id,
+                    options=image_options,
                 ): filename
                 for filename, src_path, dst_path in target_items
             }
@@ -988,8 +1002,8 @@ class ImageHandler:
             completed_count = 0
             for future in as_completed(future_to_filename):
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
-                    raise OperationCancelledError("Операция сжатия отменена")
-                future.result()
+                    raise OperationCancelledError("Оптимизация изображений отменена")
+                results.append(future.result())
                 completed_count += 1
                 if event_sink is not None:
                     fname = future_to_filename[future]
@@ -1003,6 +1017,7 @@ class ImageHandler:
                     )
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+        return ImageOptimizationSummary.from_results(results)
 
     def _get_file_hash(
         self,

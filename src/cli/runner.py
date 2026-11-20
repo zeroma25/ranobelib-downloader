@@ -25,7 +25,14 @@ from ..novel_service import (
 )
 from ..parser import RanobeLibParser
 from ..processing import IncompleteDownloadError
-from ..settings import settings, prepare_save_directory
+from ..settings import (
+    get_image_optimization_mode,
+    image_optimization_updates,
+    normalize_image_jpeg_quality,
+    normalize_image_max_dimension,
+    prepare_save_directory,
+    settings,
+)
 from . import ui
 from .auth_flow import handle_authentication
 from .event_sink import CLIEventSink
@@ -44,6 +51,24 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
     values = dict(changes.bool_settings)
     if changes.chapter_download_threads is not None:
         values["chapter_download_threads"] = changes.chapter_download_threads
+
+    if any(value is not None for value in (
+        changes.image_optimization_mode, changes.image_max_dimension, changes.image_jpeg_quality,
+    )):
+        dimension = normalize_image_max_dimension(
+            changes.image_max_dimension if changes.image_max_dimension is not None
+            else settings.get("image_max_dimension")
+        )
+        quality = normalize_image_jpeg_quality(
+            changes.image_jpeg_quality if changes.image_jpeg_quality is not None
+            else settings.get("image_jpeg_quality")
+        )
+        mode = changes.image_optimization_mode
+        if mode is None:
+            mode = get_image_optimization_mode(
+                bool(values.get("compress_images", settings.get("compress_images"))), dimension, quality,
+            )
+        values.update(image_optimization_updates(mode, dimension, quality))
 
     if changes.save_directory is not None:
         dir_result = prepare_save_directory(changes.save_directory)

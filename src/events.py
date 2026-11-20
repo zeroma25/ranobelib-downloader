@@ -227,7 +227,7 @@ class ChapterSkippedEvent:
 
 @dataclass(frozen=True)
 class ImageProgressEvent:
-    """Прогресс сжатия/обработки изображений."""
+    """Прогресс оптимизации изображений."""
 
     operation_id: str
     current: int
@@ -512,7 +512,7 @@ class CallbackEventSink:
                     self._on_image_progress(event.current, event.total)
                 elif self._on_progress:
                     pct = int((event.current / event.total) * 100) if event.total > 0 else 0
-                    self._on_progress(f"Сжатие изображений: {event.current}/{event.total}", pct)
+                    self._on_progress(f"Оптимизация изображений: {event.current}/{event.total}", pct)
 
             elif isinstance(event, MessageEvent):
                 if event.level == EventLevel.ERROR and self._on_error:

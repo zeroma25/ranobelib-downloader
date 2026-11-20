@@ -79,6 +79,21 @@ VALID_THEME_MODES = {"system", "light", "dark"}
 DEFAULT_THEME_MODE = "system"
 DEFAULT_CHAPTER_DOWNLOAD_THREADS = 1
 MAX_CHAPTER_DOWNLOAD_THREADS = 4
+DEFAULT_IMAGE_MAX_DIMENSION = 1200
+DEFAULT_IMAGE_JPEG_QUALITY = 85
+LEGACY_IMAGE_MAX_DIMENSION = 800
+LEGACY_IMAGE_JPEG_QUALITY = 90
+IMAGE_DIMENSION_LIMIT = 10000
+MIN_IMAGE_JPEG_QUALITY = 1
+MAX_IMAGE_JPEG_QUALITY = 95
+
+IMAGE_OPTIMIZATION_MODES = {
+    "off": ("Без оптимизации", None, None),
+    "high": ("Высокое качество", 1600, 90),
+    "balanced": ("Баланс", 1200, 85),
+    "compact": ("Компактный размер", 800, 75),
+    "custom": ("Свои параметры…", None, None),
+}
 
 
 def normalize_chapter_download_threads(value: Any) -> int:
@@ -86,6 +101,51 @@ def normalize_chapter_download_threads(value: Any) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         return DEFAULT_CHAPTER_DOWNLOAD_THREADS
     return max(1, min(MAX_CHAPTER_DOWNLOAD_THREADS, value))
+
+
+def normalize_image_max_dimension(value: Any) -> int:
+    """Нормализует максимальную сторону изображения в пикселях."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return DEFAULT_IMAGE_MAX_DIMENSION
+    return max(1, min(IMAGE_DIMENSION_LIMIT, value))
+
+
+def normalize_image_jpeg_quality(value: Any) -> int:
+    """Нормализует качество JPEG, не являющееся процентом экономии."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return DEFAULT_IMAGE_JPEG_QUALITY
+    return max(MIN_IMAGE_JPEG_QUALITY, min(MAX_IMAGE_JPEG_QUALITY, value))
+
+
+def get_image_optimization_mode(enabled: bool, max_dimension: int, jpeg_quality: int) -> str:
+    """Определяет режим по эффективным параметрам без дублирования настроек."""
+    if not enabled:
+        return "off"
+    for mode, (_, dimension, quality) in IMAGE_OPTIMIZATION_MODES.items():
+        if dimension == max_dimension and quality == jpeg_quality:
+            return mode
+    return "custom"
+
+
+def image_optimization_updates(mode: str, max_dimension: int, jpeg_quality: int) -> Dict[str, Any]:
+    """Готовит одинаковые изменения режима для CLI и GUI."""
+    _, dimension, quality = IMAGE_OPTIMIZATION_MODES[mode]
+    return {
+        "compress_images": mode != "off",
+        "image_max_dimension": normalize_image_max_dimension(
+            max_dimension if dimension is None else dimension
+        ),
+        "image_jpeg_quality": normalize_image_jpeg_quality(
+            jpeg_quality if quality is None else quality
+        ),
+    }
+
+
+def format_image_optimization_parameters(enabled: bool, max_dimension: int, jpeg_quality: int) -> str:
+    """Краткое описание параметров оптимизации для обоих интерфейсов."""
+    if not enabled:
+        return "Без уменьшения и дополнительного перекодирования"
+    return f"До {max_dimension} px по большей стороне, качество JPEG {jpeg_quality}"
 
 
 class Settings:
@@ -104,6 +164,8 @@ class Settings:
             "download_cover": True,
             "download_images": True,
             "compress_images": True,
+            "image_max_dimension": DEFAULT_IMAGE_MAX_DIMENSION,
+            "image_jpeg_quality": DEFAULT_IMAGE_JPEG_QUALITY,
             "add_translator": False,
             "group_by_volumes": True,
             "split_by_volumes": False,
@@ -124,6 +186,12 @@ class Settings:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     self._settings.update(loaded)
+                    self._settings["image_max_dimension"] = normalize_image_max_dimension(
+                        loaded.get("image_max_dimension", LEGACY_IMAGE_MAX_DIMENSION)
+                    )
+                    self._settings["image_jpeg_quality"] = normalize_image_jpeg_quality(
+                        loaded.get("image_jpeg_quality", LEGACY_IMAGE_JPEG_QUALITY)
+                    )
                     if "theme_mode" in loaded and (
                         not isinstance(loaded["theme_mode"], str)
                         or loaded["theme_mode"] not in VALID_THEME_MODES
@@ -170,6 +238,12 @@ class Settings:
         if key == "chapter_download_threads":
             return normalize_chapter_download_threads(value)
 
+        if key == "image_max_dimension":
+            return normalize_image_max_dimension(value)
+
+        if key == "image_jpeg_quality":
+            return normalize_image_jpeg_quality(value)
+
         if key == "save_directory":
             if not value:
                 value = self._defaults["save_directory"]
@@ -191,6 +265,12 @@ class Settings:
 
         if key == "chapter_download_threads":
             value = normalize_chapter_download_threads(value)
+
+        if key == "image_max_dimension":
+            value = normalize_image_max_dimension(value)
+
+        if key == "image_jpeg_quality":
+            value = normalize_image_jpeg_quality(value)
 
         if key == "save_directory" and value:
             norm_value = os.path.normpath(value)
@@ -224,6 +304,8 @@ class Settings:
         settings_copy = self._settings.copy()
         if "save_directory" in settings_copy:
             settings_copy["save_directory"] = self.get("save_directory")
+        for key in ("image_max_dimension", "image_jpeg_quality"):
+            settings_copy[key] = self.get(key)
         return settings_copy
 
     def snapshot(self, **overrides: Any) -> "DownloadOptions":
@@ -243,11 +325,19 @@ class DownloadOptions:
     split_by_volumes: bool
     save_in_novel_folder: bool
     chapter_download_threads: int = DEFAULT_CHAPTER_DOWNLOAD_THREADS
+    image_max_dimension: int = LEGACY_IMAGE_MAX_DIMENSION
+    image_jpeg_quality: int = LEGACY_IMAGE_JPEG_QUALITY
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "chapter_download_threads",
             normalize_chapter_download_threads(self.chapter_download_threads),
+        )
+        object.__setattr__(
+            self, "image_max_dimension", normalize_image_max_dimension(self.image_max_dimension),
+        )
+        object.__setattr__(
+            self, "image_jpeg_quality", normalize_image_jpeg_quality(self.image_jpeg_quality),
         )
 
     @classmethod

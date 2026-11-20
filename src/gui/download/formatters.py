@@ -195,10 +195,10 @@ def format_log_record(record: LogRecord) -> list[str]:
         if state == "started":
             message = {
                 "prepare": "Подготовка к загрузке...", "chapters": "Подготовка глав...",
-                "images": "Сжатие изображений...",
+                "images": "Оптимизация изображений...",
             }.get(key, f"Создание {_one_line(fmt)}..." if fmt else "")
         elif state == "skipped" and key == "images":
-            message = "Сжатие изображений пропущено: нет изображений для обработки"
+            message = "Оптимизация изображений пропущена: нет изображений для обработки"
         elif state == "completed":
             if fmt:
                 count = len(set(event.context.get("paths", ())))
@@ -208,9 +208,9 @@ def format_log_record(record: LogRecord) -> list[str]:
                 message = f"Повторно использован подготовленный набор · глав: {event.context.get('total', 0)}"
             elif key == "images":
                 if record.warnings:
-                    tag, message = "ПРЕД", "Обработка изображений завершена с предупреждениями"
+                    tag, message = "ПРЕД", "Оптимизация изображений завершена с предупреждениями"
                 else:
-                    message = "Сжатие изображений завершено"
+                    message = "Оптимизация изображений завершена"
             else:
                 message = {"prepare": "Подготовка завершена", "chapters": "Главы подготовлены"}.get(key, "")
             if message:

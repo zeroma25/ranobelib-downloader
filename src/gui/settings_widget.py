@@ -4,10 +4,11 @@
 
 from typing import Any, Dict, List
 
-from PyQt6.QtCore import pyqtSignal, QPoint, QSize, QTimer, Qt
+from PyQt6.QtCore import pyqtSignal, QEvent, QPoint, QSize, QTimer, Qt
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QAbstractButton,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -22,14 +23,104 @@ from PyQt6.QtWidgets import (
 from ..branches import format_chapter_count
 from ..cache import ChapterCache
 from ..creators import CREATORS
-from ..settings import MAX_CHAPTER_DOWNLOAD_THREADS, settings, prepare_save_directory, SaveDirectoryResult
+from ..settings import (
+    IMAGE_DIMENSION_LIMIT, IMAGE_OPTIMIZATION_MODES, MAX_CHAPTER_DOWNLOAD_THREADS,
+    MAX_IMAGE_JPEG_QUALITY, MIN_IMAGE_JPEG_QUALITY, SaveDirectoryResult,
+    format_image_optimization_parameters, get_image_optimization_mode,
+    image_optimization_updates, normalize_image_jpeg_quality, normalize_image_max_dimension,
+    prepare_save_directory, settings,
+)
 from .floating import FloatingMenu
 from .resources import SVG_CLEAR_CACHE, SVG_DOWNLOAD, get_svg_icon
 from .utils import ask_confirmation, show_info_message, show_warning_message
-from .widgets import create_horizontal_separator, create_icon_button, GlyphCheckBox, PathLineEdit, ThemedComboBox
+from .widgets import (
+    ElidedLabel, GlyphCheckBox, PathLineEdit, ThemedComboBox, ThemedSpinBox,
+    create_horizontal_separator, create_icon_button,
+)
 
 
 MAX_MENU_NOVEL_NAME_WIDTH = 320
+
+
+class ImageOptimizationDialog(QDialog):
+    """Редактирует параметры локально, не изменяя настройки до применения."""
+
+    def __init__(self, max_dimension: int, jpeg_quality: int, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("imageOptimizationDialog")
+        self.setWindowTitle("Настройки оптимизации изображений")
+        self.setMinimumWidth(360)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        form = QGridLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(10)
+
+        dimension_label = QLabel("Максимальная сторона")
+        dimension_label.setWordWrap(True)
+        self.dimension_spin = ThemedSpinBox()
+        self.dimension_spin.setRange(1, IMAGE_DIMENSION_LIMIT)
+        self.dimension_spin.setSingleStep(100)
+        self.dimension_spin.setSuffix(" px")
+        self.dimension_spin.setValue(normalize_image_max_dimension(max_dimension))
+        self.dimension_spin.setAccessibleName("Максимальная сторона изображения в пикселях")
+        self.dimension_spin.setToolTip(f"Максимальная длина стороны: от 1 до {IMAGE_DIMENSION_LIMIT} px.")
+        dimension_label.setBuddy(self.dimension_spin)
+        form.addWidget(dimension_label, 0, 0)
+        form.addWidget(self.dimension_spin, 0, 1)
+
+        quality_label = QLabel("Качество JPEG")
+        quality_label.setWordWrap(True)
+        self.quality_spin = ThemedSpinBox()
+        self.quality_spin.setRange(MIN_IMAGE_JPEG_QUALITY, MAX_IMAGE_JPEG_QUALITY)
+        self.quality_spin.setValue(normalize_image_jpeg_quality(jpeg_quality))
+        self.quality_spin.setAccessibleName("Качество кодирования JPEG")
+        self.quality_spin.setToolTip(
+            f"От {MIN_IMAGE_JPEG_QUALITY} до {MAX_IMAGE_JPEG_QUALITY}. "
+            "Чем выше значение, тем меньше потери качества и обычно больше файл."
+        )
+        quality_label.setBuddy(self.quality_spin)
+        form.addWidget(quality_label, 1, 0)
+        form.addWidget(self.quality_spin, 1, 1)
+        form.setColumnStretch(0, 1)
+        for spin in (self.dimension_spin, self.quality_spin):
+            spin.setKeyboardTracking(False)
+            spin.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        layout.addLayout(form)
+
+        hint = QLabel(
+            "Пропорции сохраняются. Маленькие изображения не увеличиваются. "
+            "Анимация и SVG не изменяются. Если изображение превышает предел, "
+            "оно уменьшается; иначе оптимизированная версия используется только при экономии места."
+        )
+        hint.setObjectName("imageOptimizationHint")
+        hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(hint)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.cancel_button = QPushButton("Отмена")
+        self.cancel_button.setAutoDefault(True)
+        self.cancel_button.clicked.connect(self.reject)
+        self.apply_button = QPushButton("Сохранить")
+        self.apply_button.setObjectName("primaryDialogBtn")
+        self.apply_button.setDefault(True)
+        self.apply_button.clicked.connect(self.accept)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.apply_button)
+        layout.addLayout(buttons)
+        QWidget.setTabOrder(self.dimension_spin, self.quality_spin)
+        QWidget.setTabOrder(self.quality_spin, self.cancel_button)
+        QWidget.setTabOrder(self.cancel_button, self.apply_button)
+        self.dimension_spin.setFocus()
+
+    def get_parameters(self) -> tuple[int, int]:
+        self.dimension_spin.interpretText()
+        self.quality_spin.interpretText()
+        return self.dimension_spin.value(), self.quality_spin.value()
 
 
 class SettingsWidget(QWidget):
@@ -149,12 +240,25 @@ class SettingsWidget(QWidget):
             "Скачивать изображения из глав"
         )
         card_layout.addWidget(self.option_checkboxes["download_images"])
-
-        self.option_checkboxes["compress_images"] = GlyphCheckBox("Сжатие изображений")
-        self.option_checkboxes["compress_images"].setToolTip(
-            "Ограничивать высоту/ширину изображений до 800px"
-        )
-        card_layout.addWidget(self.option_checkboxes["compress_images"])
+        card_layout.addSpacing(4)
+        
+        optimization_label = QLabel("Оптимизация изображений:")
+        optimization_label.setWordWrap(True)
+        card_layout.addWidget(optimization_label)
+        self.image_optimization_combo = ThemedComboBox()
+        self.image_optimization_combo.setObjectName("imageOptimizationCombo")
+        self.image_optimization_combo.setAccessibleName("Режим оптимизации изображений")
+        self.image_optimization_combo.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.image_optimization_combo.setSizeAdjustPolicy(ThemedComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.image_optimization_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        for mode, (label, _, _) in IMAGE_OPTIMIZATION_MODES.items():
+            self.image_optimization_combo.addItem(label, mode)
+        optimization_label.setBuddy(self.image_optimization_combo)
+        card_layout.addWidget(self.image_optimization_combo)
+        self.image_optimization_summary = ElidedLabel()
+        self.image_optimization_summary.setObjectName("imageOptimizationSummary")
+        self._update_optimization_summary_font()
+        card_layout.addWidget(self.image_optimization_summary)
 
         card_layout.addSpacing(8)
         card_layout.addWidget(create_horizontal_separator("settingsSeparator"))
@@ -186,6 +290,19 @@ class SettingsWidget(QWidget):
         main_layout.addStretch()
 
         self.download_panel = self._create_download_panel()
+
+    def _update_optimization_summary_font(self) -> None:
+        font = self.font()
+        if font.pointSizeF() > 0:
+            font.setPointSizeF(max(1.0, font.pointSizeF() - 1.0))
+        else:
+            font.setPixelSize(max(1, font.pixelSize() - 1))
+        self.image_optimization_summary.setFont(font)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and hasattr(self, "image_optimization_summary"):
+            self._update_optimization_summary_font()
 
     def _create_download_panel(self) -> QFrame:
         """Создает нижнюю панель с выбором форматов, каталогом и кнопкой скачивания."""
@@ -325,6 +442,14 @@ class SettingsWidget(QWidget):
             self.chapter_download_threads_combo.setCurrentIndex(max(
                 0, self.chapter_download_threads_combo.findData(settings.get("chapter_download_threads"))
             ))
+            self._image_max_dimension = settings.get("image_max_dimension")
+            self._image_jpeg_quality = settings.get("image_jpeg_quality")
+            self._image_optimization_mode = get_image_optimization_mode(
+                settings.get("compress_images"), self._image_max_dimension, self._image_jpeg_quality,
+            )
+            self.image_optimization_combo.setCurrentIndex(
+                self.image_optimization_combo.findData(self._image_optimization_mode)
+            )
             self.path_edit.setText(settings.get("save_directory"))
 
             selected_formats = settings.get("selected_formats")
@@ -332,7 +457,7 @@ class SettingsWidget(QWidget):
                 checkbox.setChecked(format_name in selected_formats)
         finally:
             self._loading = False
-        self._update_compress_enabled()
+        self._update_image_optimization_state()
 
     def _connect_signals(self):
         """Подключение сигналов к слотам"""
@@ -344,17 +469,18 @@ class SettingsWidget(QWidget):
                 "chapter_download_threads", self.chapter_download_threads_combo.currentData()
             )
         )
+        self.image_optimization_combo.activated.connect(self._on_image_optimization_selected)
 
         if "download_cover" in self.option_checkboxes:
-            self.option_checkboxes["download_cover"].stateChanged.connect(lambda: self._update_compress_enabled())
+            self.option_checkboxes["download_cover"].stateChanged.connect(lambda: self._update_image_optimization_state())
         if "download_images" in self.option_checkboxes:
-            self.option_checkboxes["download_images"].stateChanged.connect(lambda: self._update_compress_enabled())
+            self.option_checkboxes["download_images"].stateChanged.connect(lambda: self._update_image_optimization_state())
 
         for btn in self.format_checkboxes.values():
             btn.toggled.connect(self._save_formats)
 
-    def _update_compress_enabled(self):
-        """Включает или выключает чекбокс сжатия в зависимости от выбора картинок/обложки."""
+    def _update_image_optimization_state(self):
+        """Обновляет доступность режима и пояснение, не сбрасывая выбранные параметры."""
         has_images = (
             self.option_checkboxes.get("download_cover", None) is not None
             and self.option_checkboxes.get("download_images", None) is not None
@@ -363,8 +489,63 @@ class SettingsWidget(QWidget):
                 or self.option_checkboxes["download_images"].isChecked()
             )
         )
-        if "compress_images" in self.option_checkboxes:
-            self.option_checkboxes["compress_images"].setEnabled(has_images)
+        self.image_optimization_combo.setEnabled(has_images)
+        enabled = self._image_optimization_mode != "off"
+        parameters = format_image_optimization_parameters(
+            enabled, self._image_max_dimension, self._image_jpeg_quality,
+        )
+        formats = self.get_selected_formats()
+        if not has_images:
+            text = "Обложка и изображения выключены"
+        elif formats and all(fmt == "TXT" for fmt in formats):
+            text = "Оптимизация не применяется для TXT"
+        elif not formats and self.option_checkboxes["cache_chapters"].isChecked():
+            text = "Только кэш: без оптимизации"
+        elif not enabled:
+            text = "Оптимизация выключена"
+        else:
+            text = f"До {self._image_max_dimension} px, JPEG {self._image_jpeg_quality}"
+        self.image_optimization_summary.setText(text)
+        tooltip = (
+            parameters + ".\nОптимизация применяется при экспорте книг с изображениями."
+            "\nWebP и BMP преобразуются в JPEG или PNG для совместимости независимо от режима."
+        )
+        self.image_optimization_summary.setToolTip(tooltip)
+        self.image_optimization_combo.setToolTip(tooltip)
+
+    def _on_image_optimization_selected(self, index: int) -> None:
+        mode = self.image_optimization_combo.itemData(index)
+        if mode not in IMAGE_OPTIMIZATION_MODES or self._loading:
+            return
+        dimension, quality = self._image_max_dimension, self._image_jpeg_quality
+        if mode == "custom":
+            dialog = ImageOptimizationDialog(dimension, quality, self)
+            try:
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    self.image_optimization_combo.setCurrentIndex(
+                        self.image_optimization_combo.findData(self._image_optimization_mode)
+                    )
+                    self.window().activateWindow()
+                    self.image_optimization_combo.setFocus(Qt.FocusReason.OtherFocusReason)
+                    return
+                dimension, quality = dialog.get_parameters()
+            finally:
+                dialog.deleteLater()
+        updates = image_optimization_updates(mode, dimension, quality)
+        self._image_max_dimension = updates["image_max_dimension"]
+        self._image_jpeg_quality = updates["image_jpeg_quality"]
+        self._image_optimization_mode = get_image_optimization_mode(
+            updates["compress_images"], self._image_max_dimension, self._image_jpeg_quality,
+        )
+        self.image_optimization_combo.setCurrentIndex(
+            self.image_optimization_combo.findData(self._image_optimization_mode)
+        )
+        for key, value in updates.items():
+            if settings.get(key) != value:
+                self._save_option(key, value)
+        self._update_image_optimization_state()
+        self.window().activateWindow()
+        self.image_optimization_combo.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _save_option(self, key: str, value: Any):
         """Сохранение отдельной настройки"""
@@ -374,6 +555,7 @@ class SettingsWidget(QWidget):
         self._pending_updates[key] = value
         self._save_timer.start()
         if key == "cache_chapters":
+            self._update_image_optimization_state()
             self.formats_changed.emit()
 
     def _save_formats(self):
@@ -384,6 +566,7 @@ class SettingsWidget(QWidget):
         settings.update("selected_formats", selected)
         self._pending_updates["selected_formats"] = selected
         self._save_timer.start()
+        self._update_image_optimization_state()
         self.formats_changed.emit()
 
     def flush_pending_settings(self) -> None:
@@ -525,6 +708,9 @@ class SettingsWidget(QWidget):
         return {
             **{key: checkbox.isChecked() for key, checkbox in self.option_checkboxes.items()},
             "chapter_download_threads": self.chapter_download_threads_combo.currentData(),
+            **image_optimization_updates(
+                self._image_optimization_mode, self._image_max_dimension, self._image_jpeg_quality,
+            ),
         }
 
     def get_focus_chain(self) -> List[QWidget]:
@@ -541,7 +727,6 @@ class SettingsWidget(QWidget):
         for key in [
             "download_cover",
             "download_images",
-            "compress_images",
             "add_translator",
             "group_by_volumes",
             "split_by_volumes",
@@ -549,6 +734,8 @@ class SettingsWidget(QWidget):
             checkbox = self.option_checkboxes.get(key)
             if checkbox is not None:
                 chain.append(checkbox)
+            if key == "download_images":
+                chain.append(self.image_optimization_combo)
 
         for key in CREATORS:
             checkbox = self.format_checkboxes.get(key)

@@ -9,7 +9,7 @@ import shutil
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Type, Union
 
 from .api import OperationCancelledError, RanobeLibAPI
@@ -31,7 +31,7 @@ from .events import (
     StageEvent,
     StatusEvent,
 )
-from .img import CoverSource, ImageHandler
+from .img import CoverSource, ImageHandler, ImageOptimizationSummary
 from .novel_service import get_novel_display_name
 from .parser import RanobeLibParser
 from .processing import ContentProcessor, extract_referenced_image_filenames
@@ -129,7 +129,7 @@ class DownloadRequest:
 
     @property
     def requires_image_compression(self) -> bool:
-        """Проверяет, требуется ли этап сжатия изображений для данного запроса."""
+        """Проверяет, требуется ли этап оптимизации изображений для данного запроса."""
         novel_id = self.novel_info.get("id") if isinstance(self.novel_info, Mapping) else None
         return should_compress_images(
             options=self.options,
@@ -145,8 +145,8 @@ def should_compress_images(
     novel_id: Any = None,
     cache_only: bool = False,
 ) -> bool:
-    """Определение необходимости этапа сжатия изображений на основе настроек и параметров запроса."""
-    if cache_only or novel_id is None:
+    """Определение необходимости этапа оптимизации изображений на основе настроек и параметров запроса."""
+    if cache_only or novel_id is None or (format_ids and all(fmt == "TXT" for fmt in format_ids)):
         return False
 
     if isinstance(options, DownloadOptions):
@@ -156,17 +156,10 @@ def should_compress_images(
     else:
         opts = settings.snapshot()
 
-    if not opts.cache_chapters or not opts.compress_images:
+    if not opts.compress_images:
         return False
 
-    download_images = opts.download_images
-    download_cover = opts.download_cover
-
-    if not opts.cache_chapters and len(format_ids) == 1 and tuple(format_ids)[0] == "TXT":
-        download_images = False
-        download_cover = False
-
-    return bool(download_images or download_cover)
+    return bool(opts.download_images or opts.download_cover)
 
 
 @dataclass(frozen=True)
@@ -246,6 +239,31 @@ class DownloadService:
             pass
         except OSError as exc:
             logger.warning("Не удалось удалить временную папку операции %s: %s", path, exc)
+
+    @staticmethod
+    def _report_image_optimization(
+        sink: EventSink, operation_id: str, summary: ImageOptimizationSummary,
+    ) -> None:
+        if summary.total == 0:
+            return
+        saved_bytes = summary.bytes_before - summary.bytes_after
+        percentage = abs(saved_bytes) * 100 / summary.bytes_before if summary.bytes_before else 0.0
+        change = "Экономия" if saved_bytes >= 0 else "Увеличение"
+        largest_size = max(summary.bytes_before, summary.bytes_after)
+        unit, divisor = ("МБ", 1024 * 1024) if largest_size >= 1024 * 1024 else (
+            ("КБ", 1024) if largest_size >= 1024 else ("Б", 1)
+        )
+        sizes = f"{summary.bytes_before / divisor:.2f} → {summary.bytes_after / divisor:.2f} {unit}".replace(".", ",")
+        percentage_text = f"{percentage:.1f}".replace(".", ",")
+        message = (
+            f"Оптимизировано: {summary.optimized} · "
+            f"без изменений: {summary.unchanged} · ошибок оптимизации: {summary.failed}.\n"
+            f"Размер изображений: {sizes}. {change}: {percentage_text}%."
+        )
+        sink.emit(MessageEvent(
+            operation_id=operation_id, code="images.optimization_summary", message=message,
+            context=asdict(summary),
+        ))
 
     def execute(
         self,
@@ -396,18 +414,26 @@ class DownloadService:
                 needed_files = extract_referenced_image_filenames(prepared_chapters, cover_fn)
                 if not needed_files:
                     sink.emit(StageEvent(operation_id, "images", "skipped"))
-                    sink.emit(StatusEvent(operation_id=operation_id, code="images.skipped", message="Сжатие изображений пропущено"))
+                    sink.emit(StatusEvent(operation_id=operation_id, code="images.skipped", message="Оптимизация изображений пропущена"))
                     sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
                 else:
                     with self._stage(sink, operation_id, "images"):
-                        sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Сжатие изображений..."))
+                        sink.emit(StatusEvent(operation_id=operation_id, code="images.compressing", message="Оптимизация изображений..."))
                         sink.emit(OverallProgressEvent(operation_id=operation_id, percentage=50))
-                        self.image_handler.compress_folder(
+                        summary = self.image_handler.compress_folder(
                             source_folder, target_folder, filenames=list(needed_files),
-                            event_sink=sink, operation_id=operation_id,
+                            event_sink=sink, operation_id=operation_id, options=opts,
                         )
-                        sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Изображения сжаты"))
-                        override_folder = target_folder
+                        if summary.total:
+                            self._report_image_optimization(sink, operation_id, summary)
+                            sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Оптимизация изображений завершена"))
+                            override_folder = target_folder
+                        else:
+                            sink.emit(MessageEvent(
+                                operation_id=operation_id, code="images.unavailable", level=EventLevel.WARNING,
+                                message="Нет доступных файлов для оптимизации изображений.",
+                                context={"requested_files": len(needed_files)},
+                            ))
 
             if override_folder:
                 processor.override_image_folder = override_folder

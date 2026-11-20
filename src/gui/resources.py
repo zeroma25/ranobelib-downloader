@@ -213,6 +213,13 @@ SVG_RANGE_FILTER_ACTIVE = (
     '</svg>'
 )
 
+SVG_CHEVRON_UP = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="#888888" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" '
+    'd="m6 15 6-6 6 6"/>'
+    '</svg>'
+)
+
 SVG_CHEVRON_DOWN = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<path fill="none" stroke="#888888" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" '
@@ -311,6 +318,7 @@ THEME_DEPENDENT_SVGS = {
     SVG_SEARCH,
     SVG_RANGE_FILTER,
     SVG_RANGE_FILTER_ACTIVE,
+    SVG_CHEVRON_UP,
     SVG_CHEVRON_DOWN,
     SVG_CHEVRON_LEFT,
     SVG_CHEVRON_RIGHT,
@@ -386,6 +394,7 @@ def resolve_themed_svg(svg_str: str, tokens: Optional[Any] = None) -> str:
         SVG_URL_GLOBE,
         SVG_HOURGLASS,
         SVG_RANGE_FILTER,
+        SVG_CHEVRON_UP,
         SVG_CHEVRON_DOWN,
         SVG_CHEVRON_LEFT,
         SVG_CHEVRON_RIGHT,

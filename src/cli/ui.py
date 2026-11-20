@@ -9,14 +9,24 @@ from ..branches import (
     get_branch_info_for_display,
     get_unique_chapters_count,
 )
-from ..settings import MAX_CHAPTER_DOWNLOAD_THREADS, normalize_chapter_download_threads
+from ..settings import (
+    IMAGE_DIMENSION_LIMIT,
+    IMAGE_OPTIMIZATION_MODES,
+    MAX_CHAPTER_DOWNLOAD_THREADS,
+    MAX_IMAGE_JPEG_QUALITY,
+    MIN_IMAGE_JPEG_QUALITY,
+    format_image_optimization_parameters,
+    get_image_optimization_mode,
+    normalize_chapter_download_threads,
+    normalize_image_jpeg_quality,
+    normalize_image_max_dimension,
+)
 from .models import OutputMode, OutputSelection, SettingsChanges
 
 BOOL_SETTINGS: List[tuple[str, str, str]] = [
     ("cache_chapters", "Использовать локальный кэш", "Использовать локальный кэш?"),
     ("download_cover", "Скачивать обложку", "Скачивать обложку?"),
     ("download_images", "Скачивать изображения", "Скачивать изображения из глав?"),
-    ("compress_images", "Сжимать изображения", "Сжимать изображения?"),
     ("add_translator", "Добавлять данные о переводчике", "Добавлять данные о переводчике?"),
     ("group_by_volumes", "Группировать по томам", "Группировать главы по томам?"),
     ("split_by_volumes", "Каждый том в отдельный файл", "Сохранять каждый том в отдельный файл?"),
@@ -118,6 +128,13 @@ def show_settings(current_settings: Mapping[str, Any]) -> None:
     print(f"  • Потоков загрузки глав: {threads}")
     for key, display_name, _ in BOOL_SETTINGS:
         print(f"  • {display_name}: {'✅' if current_settings.get(key) else '❌'}")
+        if key == "download_images":
+            enabled = bool(current_settings.get("compress_images"))
+            dimension = normalize_image_max_dimension(current_settings.get("image_max_dimension"))
+            quality = normalize_image_jpeg_quality(current_settings.get("image_jpeg_quality"))
+            mode = get_image_optimization_mode(enabled, dimension, quality)
+            print(f"  • Оптимизация изображений: {IMAGE_OPTIMIZATION_MODES[mode][0]}")
+            print(f"  • Параметры оптимизации: {format_image_optimization_parameters(enabled, dimension, quality)}")
     print(f"  • Каталог для сохранения: {current_settings.get('save_directory')}")
 
 
@@ -132,6 +149,9 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
     print("⚙️ Изменение настроек:")
     bool_changes: Dict[str, bool] = {}
     clear_cache = False
+    image_optimization_mode = None
+    image_max_dimension = None
+    image_jpeg_quality = None
 
     current_threads = normalize_chapter_download_threads(current_settings.get("chapter_download_threads"))
     download_threads = None
@@ -161,6 +181,61 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
             if clear_choice in AFFIRMATIVE_ANSWERS:
                 clear_cache = True
 
+        if key == "download_images" and any(
+            bool_changes.get(flag, current_settings.get(flag))
+            for flag in ("download_cover", "download_images")
+        ):
+            current_dimension = normalize_image_max_dimension(current_settings.get("image_max_dimension"))
+            current_quality = normalize_image_jpeg_quality(current_settings.get("image_jpeg_quality"))
+            current_mode = get_image_optimization_mode(
+                bool(current_settings.get("compress_images")), current_dimension, current_quality,
+            )
+            modes = tuple(IMAGE_OPTIMIZATION_MODES)
+            default_option = modes.index(current_mode) + 1
+            print("  Оптимизация изображений:")
+            for index, (mode, (name, dimension, quality)) in enumerate(IMAGE_OPTIMIZATION_MODES.items(), 1):
+                if mode == "custom" and current_mode == "custom":
+                    dimension, quality = current_dimension, current_quality
+                parameters = (
+                    f": {format_image_optimization_parameters(True, dimension, quality)}"
+                    if dimension is not None and quality is not None else ""
+                )
+                print(f"  {index}. {name}{parameters}")
+
+            while True:
+                choice = input(f"  Режим оптимизации (1-{len(modes)}) [{default_option}]: ").strip()
+                if not choice:
+                    break
+                try:
+                    value = int(choice)
+                except ValueError:
+                    value = 0
+                if 1 <= value <= len(modes):
+                    image_optimization_mode = modes[value - 1]
+                    break
+                print_error(f"Введите номер режима от 1 до {len(modes)}.")
+
+            if image_optimization_mode == "custom":
+                custom_values = []
+                for name, current_value, minimum, maximum in (
+                    ("Максимальная длина стороны, px", current_dimension, 1, IMAGE_DIMENSION_LIMIT),
+                    ("Качество JPEG", current_quality, MIN_IMAGE_JPEG_QUALITY, MAX_IMAGE_JPEG_QUALITY),
+                ):
+                    while True:
+                        choice = input(f"  {name} ({minimum}-{maximum}) [{current_value}]: ").strip()
+                        if not choice:
+                            custom_values.append(current_value)
+                            break
+                        try:
+                            value = int(choice)
+                        except ValueError:
+                            value = minimum - 1
+                        if minimum <= value <= maximum:
+                            custom_values.append(value)
+                            break
+                        print_error(f"Введите целое число от {minimum} до {maximum}.")
+                image_max_dimension, image_jpeg_quality = custom_values
+
     current_dir = str(current_settings.get("save_directory") or "")
     new_dir_input = input(f"  Каталог для сохранения [{current_dir}]: ").strip()
     new_dir = new_dir_input if new_dir_input else None
@@ -170,6 +245,9 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
         clear_cache=clear_cache,
         save_directory=new_dir,
         chapter_download_threads=download_threads,
+        image_optimization_mode=image_optimization_mode,
+        image_max_dimension=image_max_dimension,
+        image_jpeg_quality=image_jpeg_quality,
     )
 
 

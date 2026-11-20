@@ -36,3 +36,6 @@ class SettingsChanges:
     clear_cache: bool = False
     save_directory: Optional[str] = None
     chapter_download_threads: Optional[int] = None
+    image_optimization_mode: Optional[str] = None
+    image_max_dimension: Optional[int] = None
+    image_jpeg_quality: Optional[int] = None
