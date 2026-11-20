@@ -82,7 +82,7 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
 
     if settings.set_many(values):
         if "save_directory" in values:
-            ui.print_status(f"✅ Каталог для сохранения: {values['save_directory']}")
+            ui.print_status(f"✅ Папка сохранения: {values['save_directory']}")
         ui.print_status("✅ Настройки сохранены")
     else:
         ui.print_error("Не удалось записать настройки на диск.")

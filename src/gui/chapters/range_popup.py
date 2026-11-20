@@ -455,7 +455,7 @@ class ChapterRangePopup(QFrame):
         if not is_active:
             self.summary_label.setText(f"Все главы ({total})")
         else:
-            self.summary_label.setText(f"Выбрано глав: {selected_count} из {total}")
+            self.summary_label.setText(f"Глав в диапазоне: {selected_count} из {total}")
 
     def is_range_active(self) -> bool:
         """Проверяет, активен ли диапазон."""

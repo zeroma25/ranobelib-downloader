@@ -178,12 +178,12 @@ class SettingsWidget(QWidget):
 
         threads_layout = QHBoxLayout()
         threads_layout.setContentsMargins(0, 0, 0, 0)
-        threads_label = QLabel("Потоки загрузки")
+        threads_label = QLabel("Параллельная загрузка глав")
         threads_label.setWordWrap(True)
         threads_layout.addWidget(threads_label, 1)
         self.chapter_download_threads_combo = ThemedComboBox()
         self.chapter_download_threads_combo.setObjectName("chapterDownloadThreadsCombo")
-        self.chapter_download_threads_combo.setAccessibleName("Количество потоков загрузки глав")
+        self.chapter_download_threads_combo.setAccessibleName("Параллельная загрузка глав")
         self.chapter_download_threads_combo.setToolTip(
             "Одновременная загрузка от 1 до 4 глав. 1 поток - последовательная загрузка."
         )
@@ -268,7 +268,7 @@ class SettingsWidget(QWidget):
         style_header.setObjectName("settingsSectionHeader")
         card_layout.addWidget(style_header)
 
-        self.option_checkboxes["add_translator"] = GlyphCheckBox("Данные о переводчике")
+        self.option_checkboxes["add_translator"] = GlyphCheckBox("Указывать переводчика")
         self.option_checkboxes["add_translator"].setToolTip(
             "Добавлять строку с переводчиком после названия главы"
         )
@@ -339,7 +339,7 @@ class SettingsWidget(QWidget):
         formats_hbox.addStretch()
         left_layout.addLayout(formats_hbox, 0, 1)
 
-        path_label = QLabel("КАТАЛОГ")
+        path_label = QLabel("СОХРАНИТЬ В")
         path_label.setObjectName("downloadSectionHeader")
         left_layout.addWidget(path_label, 1, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
 
@@ -365,7 +365,7 @@ class SettingsWidget(QWidget):
         self.summary_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         right_layout.addWidget(self.summary_label)
 
-        self.download_button = QPushButton(" Скачать")
+        self.download_button = QPushButton(" СКАЧАТЬ")
         self.download_button.setObjectName("downloadButton")
         self.download_button.setIcon(get_svg_icon(SVG_DOWNLOAD))
         self.download_button.setIconSize(QSize(18, 18))
@@ -585,7 +585,7 @@ class SettingsWidget(QWidget):
         """Открытие диалога выбора каталога."""
         dir_path = QFileDialog.getExistingDirectory(
             self,
-            "Выберите каталог для сохранения",
+            "Выберите папку сохранения",
             self.path_edit.text(),
             QFileDialog.Option.ShowDirsOnly,
         )

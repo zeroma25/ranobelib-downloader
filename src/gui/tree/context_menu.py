@@ -290,7 +290,7 @@ class ChapterTreeContextMenuBuilder:
 
         has_preview = bool(self.tree.api and self.tree.parser and self.tree.image_handler and self.tree.novel_info and ch_data and b_id is not None)
         if has_preview:
-            menu.addAction("Читать / Предпросмотр", lambda: self.open_preview(item))
+            menu.addAction("Предпросмотр главы", lambda: self.open_preview(item))
 
         if chapter_url:
             menu.addAction("Открыть главу на сайте", lambda: self.open_url(chapter_url))

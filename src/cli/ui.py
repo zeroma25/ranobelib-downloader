@@ -27,7 +27,7 @@ BOOL_SETTINGS: List[tuple[str, str, str]] = [
     ("cache_chapters", "Использовать локальный кэш", "Использовать локальный кэш?"),
     ("download_cover", "Скачивать обложку", "Скачивать обложку?"),
     ("download_images", "Скачивать изображения", "Скачивать изображения из глав?"),
-    ("add_translator", "Добавлять данные о переводчике", "Добавлять данные о переводчике?"),
+    ("add_translator", "Указывать переводчика", "Указывать переводчика?"),
     ("group_by_volumes", "Группировать по томам", "Группировать главы по томам?"),
     ("split_by_volumes", "Каждый том в отдельный файл", "Сохранять каждый том в отдельный файл?"),
 ]
@@ -124,7 +124,7 @@ def show_settings(current_settings: Mapping[str, Any]) -> None:
     """Отображение текущих настроек."""
     print("⚙️ Текущие настройки:")
     threads = normalize_chapter_download_threads(current_settings.get("chapter_download_threads"))
-    print(f"  • Потоков загрузки глав: {threads}")
+    print(f"  • Параллельная загрузка глав: {threads}")
     for key, display_name, _ in BOOL_SETTINGS:
         print(f"  • {display_name}: {'✅' if current_settings.get(key) else '❌'}")
         if key == "download_images":
@@ -134,7 +134,7 @@ def show_settings(current_settings: Mapping[str, Any]) -> None:
             mode = get_image_optimization_mode(enabled, dimension, quality)
             print(f"  • Оптимизация изображений: {IMAGE_OPTIMIZATION_MODES[mode][0]}")
             print(f"  • Параметры оптимизации: {format_image_optimization_parameters(enabled, dimension, quality)}")
-    print(f"  • Каталог для сохранения: {current_settings.get('save_directory')}")
+    print(f"  • Папка сохранения: {current_settings.get('save_directory')}")
 
 
 def ask_change_settings() -> bool:
@@ -156,7 +156,7 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
     download_threads = None
     while True:
         choice = input(
-            f"  Потоков загрузки глав (1-{MAX_CHAPTER_DOWNLOAD_THREADS}) [{current_threads}]: "
+            f"  Параллельная загрузка глав (1-{MAX_CHAPTER_DOWNLOAD_THREADS}) [{current_threads}]: "
         ).strip()
         if not choice:
             break
@@ -236,7 +236,7 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
                 image_max_dimension, image_jpeg_quality = custom_values
 
     current_dir = str(current_settings.get("save_directory") or "")
-    new_dir_input = input(f"  Каталог для сохранения [{current_dir}]: ").strip()
+    new_dir_input = input(f"  Папка сохранения [{current_dir}]: ").strip()
     new_dir = new_dir_input if new_dir_input else None
 
     return SettingsChanges(
@@ -324,7 +324,7 @@ def prompt_select_output_formats(
         if has_all_option:
             print(f"  {all_option_num}. Все форматы")
 
-        prompt = "📑 Выберите формат(ы) (можно несколько через запятую): "
+        prompt = "📑 Выберите форматы (номера через запятую): "
         choice_str = input(prompt).strip()
 
         choices = {c.strip() for c in choice_str.split(",") if c.strip()}
