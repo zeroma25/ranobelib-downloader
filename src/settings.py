@@ -169,7 +169,6 @@ class Settings:
             "add_translator": False,
             "group_by_volumes": True,
             "split_by_volumes": False,
-            "save_in_novel_folder": False,
             "save_directory": "downloads",
             "selected_formats": ["EPUB"],
             "theme_mode": DEFAULT_THEME_MODE,
@@ -323,7 +322,6 @@ class DownloadOptions:
     add_translator: bool
     group_by_volumes: bool
     split_by_volumes: bool
-    save_in_novel_folder: bool
     chapter_download_threads: int = DEFAULT_CHAPTER_DOWNLOAD_THREADS
     image_max_dimension: int = LEGACY_IMAGE_MAX_DIMENSION
     image_jpeg_quality: int = LEGACY_IMAGE_JPEG_QUALITY

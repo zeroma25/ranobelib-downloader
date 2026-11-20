@@ -10,7 +10,6 @@ from urllib.parse import quote
 from ..api import OperationCancelledError
 from ..branches import count_canonical_volumes, normalize_volume_key, parse_volume_number
 from ..events import EventSink, NULL_EVENT_SINK, StatusEvent, ensure_operation_id
-from ..novel_service import format_novel_title
 
 if TYPE_CHECKING:
     from ..settings import DownloadOptions
@@ -71,14 +70,6 @@ class BookCreator(ABC):
     ) -> Iterator[str]:
         """Шаблонный метод создания книг в указанном формате."""
         self._check_cancelled()
-
-        target_save_dir = save_dir
-        if self.options.save_in_novel_folder:
-            novel_title = format_novel_title(novel_info)
-            target_save_dir = self.processor.file_manager.prepare_novel_directory(
-                novel_title, save_dir=save_dir
-            )
-
         _, image_folder = self.processor.file_manager.prepare_dirs(novel_info.get("id"))
 
         if prepared_chapters is None:
@@ -104,7 +95,7 @@ class BookCreator(ABC):
             )
             single_path = self._create_single(
                 novel_info,
-                save_dir=target_save_dir,
+                save_dir=save_dir,
                 prepared_chapters=prepared_chapters or [],
                 total_volumes=resolved_total_volumes,
                 image_folder=image_folder,
@@ -147,7 +138,7 @@ class BookCreator(ABC):
             label = self._volume_label(vol_key, multi)
             single_path = self._create_single(
                 novel_info,
-                save_dir=target_save_dir,
+                save_dir=save_dir,
                 prepared_chapters=group_chapters,
                 total_volumes=resolved_total_volumes,
                 image_folder=image_folder,
