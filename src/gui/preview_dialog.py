@@ -6,12 +6,12 @@ import html as html_lib
 import os
 import re
 import threading
+import uuid
 from copy import copy
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 from urllib.parse import unquote, urljoin, urlsplit
-import uuid
 
-from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QTextCursor
 from PyQt6.QtWidgets import (
     QDialog,
@@ -30,6 +30,7 @@ from ..cache import ChapterCache
 from ..img import ImageHandler
 from ..parser import RanobeLibParser
 from ..settings import settings
+from .gui_state import get_gui_state
 from .scrollbar import apply_custom_scrollbars_floating
 from .theme import DARK_TOKENS, get_current_tokens, get_theme_manager
 from .thread_state import is_thread_started
@@ -338,16 +339,33 @@ class PreviewDialog(QDialog):
         self._shutting_down = False
         self._pending_result: int = QDialog.DialogCode.Rejected.value
 
-        self.font_size = 12
+        self._gui_state = get_gui_state()
+        self._gui_state_restored = False
+        self._gui_state_ready = False
+        self._gui_state_closed = False
+        self._gui_state_timer = QTimer(self)
+        self._gui_state_timer.setSingleShot(True)
+        self._gui_state_timer.setInterval(500)
+        self._gui_state_timer.timeout.connect(self._save_gui_state)
+
         self.min_font_size = 8
-        self.max_font_size = 24
-        self.current_zoom_factor = 1.0
+        self.max_font_size = 50
+        saved_font_size = self._gui_state.get_section("preview").get("font_size")
+        restored_font_size = (
+            saved_font_size
+            if type(saved_font_size) is int and self.min_font_size <= saved_font_size <= self.max_font_size
+            else 12
+        )
+        self.font_size = 12
 
         self._preview_state: str = "loading"  # 'loading', 'content', 'error'
         self._last_error_message: Optional[str] = None
         self._chapter_name: Optional[str] = self.chapter_info.get("name")
 
         self._setup_ui()
+        self._gui_state.restore_geometry(self, "preview")
+        self._apply_font_size(restored_font_size)
+        self._gui_state_restored = True
         try:
             tm = get_theme_manager()
             tm.theme_changed.connect(self._on_theme_changed)
@@ -362,6 +380,38 @@ class PreviewDialog(QDialog):
         except Exception:
             pass
         self._load_content()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._gui_state_ready = self._gui_state_restored and not self._gui_state_closed
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._schedule_gui_state_save()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._schedule_gui_state_save()
+
+    def _schedule_gui_state_save(self) -> None:
+        if self._gui_state_ready and not self._gui_state_closed:
+            self._gui_state_timer.start()
+
+    def _save_gui_state(self) -> None:
+        if not self._gui_state_ready or self._gui_state_closed:
+            return
+        saved_font_size = self._gui_state.get_section("preview").get("font_size")
+        if not (type(saved_font_size) is int and self.min_font_size <= saved_font_size <= self.max_font_size):
+            self._gui_state.update_section("preview", {"font_size": self.font_size})
+        self._gui_state.remember_geometry(self, "preview")
+        self._gui_state.save()
+
+    def _save_gui_state_on_close(self) -> None:
+        if self._gui_state_closed:
+            return
+        self._gui_state_timer.stop()
+        self._save_gui_state()
+        self._gui_state_closed = True
 
     def _on_theme_changed(self, user_mode: str, effective_theme: str, tokens: Any) -> None:
         """Реакция на смену темы оформления."""
@@ -438,7 +488,6 @@ class PreviewDialog(QDialog):
         toolbar.raise_()
 
         self._update_window_title(self.chapter_info.get("name"))
-        self._apply_font_size()
 
     def _on_anchor_clicked(self, url: QUrl) -> None:
         """Открывает во внешнем браузере только разрешённые HTTP(S)-ссылки."""
@@ -473,7 +522,7 @@ class PreviewDialog(QDialog):
         <style>
         body {{
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            font-size: {self.font_size}px;
+            font-size: 12px;
             line-height: 1.3;
             color: {text_color};
             background-color: transparent;
@@ -499,9 +548,9 @@ class PreviewDialog(QDialog):
             font-weight: bold;
         }}
 
-        h1 {{ font-size: {self.font_size + 6}px; }}
-        h2 {{ font-size: {self.font_size + 4}px; }}
-        h3 {{ font-size: {self.font_size + 2}px; }}
+        h1 {{ font-size: 18px; }}
+        h2 {{ font-size: 16px; }}
+        h3 {{ font-size: 14px; }}
 
         .image-container {{
             display: block;
@@ -618,6 +667,7 @@ class PreviewDialog(QDialog):
 
     def request_shutdown(self) -> None:
         """Прекращает загрузку содержимого без ожидания потока."""
+        self._save_gui_state_on_close()
         self._shutting_down = True
         loader = getattr(self, "content_loader", None)
         if loader is not None:
@@ -731,6 +781,7 @@ class PreviewDialog(QDialog):
         prev_cursor = self.content_area.textCursor()
         anchor = prev_cursor.anchor()
         position = prev_cursor.position()
+        previous_body_start = self.content_area.document().firstBlock().next().position()
 
         chapter_title = self._format_chapter_title()
         title_html = (
@@ -747,6 +798,13 @@ class PreviewDialog(QDialog):
                 doc = self.content_area.document()
                 char_count = doc.characterCount() if doc else 0
                 max_pos = max(0, char_count - 1)
+                body_start = doc.firstBlock().next().position()
+                if previous_body_start >= 0 and body_start >= 0:
+                    title_delta = body_start - previous_body_start
+                    if anchor >= previous_body_start:
+                        anchor += title_delta
+                    if position >= previous_body_start:
+                        position += title_delta
 
                 clamped_anchor = min(max(0, anchor), max_pos)
                 clamped_pos = min(max(0, position), max_pos)
@@ -760,7 +818,7 @@ class PreviewDialog(QDialog):
         else:
             scroll_bar.setValue(0)
 
-        self.content_area.update()
+        self.content_area.viewport().update()
 
     def _on_content_error(self, error_message: str):
         """Обработка ошибки загрузки"""
@@ -773,41 +831,34 @@ class PreviewDialog(QDialog):
     def _increase_font(self):
         """Увеличивает размер шрифта"""
         if self.font_size < self.max_font_size:
-            self.font_size += 1
-            self.content_area.zoomIn(1)
-            self.current_zoom_factor *= 1.1
-            self.font_size_label.setText(f"{self.font_size}px")
+            self._apply_font_size(self.font_size + 1)
 
     def _decrease_font(self):
         """Уменьшает размер шрифта"""
         if self.font_size > self.min_font_size:
-            self.font_size -= 1
-            self.content_area.zoomOut(1)
-            self.current_zoom_factor /= 1.1
-            self.font_size_label.setText(f"{self.font_size}px")
+            self._apply_font_size(self.font_size - 1)
 
     def _reset_font(self):
         """Сбрасывает размер шрифта к значению по умолчанию"""
-        if self.current_zoom_factor > 1.0:
-            while self.current_zoom_factor > 1.05:
-                self.content_area.zoomOut(1)
-                self.current_zoom_factor /= 1.1
-        elif self.current_zoom_factor < 1.0:
-            while self.current_zoom_factor < 0.95:
-                self.content_area.zoomIn(1)
-                self.current_zoom_factor *= 1.1
+        self._apply_font_size(12)
 
-        self.font_size = 12
-        self.current_zoom_factor = 1.0
-        self.font_size_label.setText(f"{self.font_size}px")
-
-    def _apply_font_size(self):
+    def _apply_font_size(self, font_size: int) -> None:
         """Применяет новый размер шрифта"""
+        delta = font_size - self.font_size
+        if delta:
+            scroll_bar = self.content_area.verticalScrollBar()
+            previous_scroll = scroll_bar.value()
+            self.content_area.zoomIn(delta)
+            scroll_bar.setValue(previous_scroll)
+        self.font_size = font_size
         self.font_size_label.setText(f"{self.font_size}px")
-        self._update_content_display()
+        if self._gui_state_ready and not self._gui_state_closed:
+            self._gui_state.update_section("preview", {"font_size": self.font_size})
+            self._schedule_gui_state_save()
 
     def done(self, result: int) -> None:
         """Единый протокол завершения: close, reject (Esc) и accept."""
+        self._save_gui_state_on_close()
         if self._loader_pending():
             self._begin_loader_close(result)
             return
@@ -828,6 +879,7 @@ class PreviewDialog(QDialog):
 
     def closeEvent(self, event):
         """Обработка закрытия диалога"""
+        self._save_gui_state_on_close()
         try:
             get_theme_manager().theme_changed.disconnect(self._on_theme_changed)
         except Exception:

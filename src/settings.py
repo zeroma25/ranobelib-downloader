@@ -75,8 +75,6 @@ def prepare_save_directory(path: str) -> "SaveDirectoryResult":
     return SaveDirectoryResult(ok=True, path=normalized)
 
 
-VALID_THEME_MODES = {"system", "light", "dark"}
-DEFAULT_THEME_MODE = "system"
 DEFAULT_CHAPTER_DOWNLOAD_THREADS = 1
 MAX_CHAPTER_DOWNLOAD_THREADS = 4
 DEFAULT_IMAGE_MAX_DIMENSION = 1200
@@ -171,7 +169,6 @@ class Settings:
             "split_by_volumes": False,
             "save_directory": "downloads",
             "selected_formats": ["EPUB"],
-            "theme_mode": DEFAULT_THEME_MODE,
             "recent_novels": [],
         }
         self.load()
@@ -191,11 +188,6 @@ class Settings:
                     self._settings["image_jpeg_quality"] = normalize_image_jpeg_quality(
                         loaded.get("image_jpeg_quality", LEGACY_IMAGE_JPEG_QUALITY)
                     )
-                    if "theme_mode" in loaded and (
-                        not isinstance(loaded["theme_mode"], str)
-                        or loaded["theme_mode"] not in VALID_THEME_MODES
-                    ):
-                        self._settings["theme_mode"] = DEFAULT_THEME_MODE
                     if "chapter_download_threads" in loaded:
                         self._settings["chapter_download_threads"] = normalize_chapter_download_threads(
                             loaded["chapter_download_threads"]
@@ -229,11 +221,6 @@ class Settings:
 
         value = self._settings.get(key, self._defaults.get(key))
 
-        if key == "theme_mode":
-            if not isinstance(value, str) or value not in VALID_THEME_MODES:
-                value = DEFAULT_THEME_MODE
-            return value
-
         if key == "chapter_download_threads":
             return normalize_chapter_download_threads(value)
 
@@ -259,9 +246,6 @@ class Settings:
 
     def update(self, key: str, value: Any) -> None:
         """Обновление настройки только в памяти (без записи на диск)."""
-        if key == "theme_mode" and (not isinstance(value, str) or value not in VALID_THEME_MODES):
-            value = DEFAULT_THEME_MODE
-
         if key == "chapter_download_threads":
             value = normalize_chapter_download_threads(value)
 

@@ -13,7 +13,7 @@ from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QGuiApplication, QPalette
 from PyQt6.QtWidgets import QApplication, QPushButton, QToolButton, QWidget
 
-from ..settings import DEFAULT_THEME_MODE, VALID_THEME_MODES, settings
+from .gui_state import get_gui_state
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,10 @@ class ThemeMode(str, Enum):
     SYSTEM = "system"
     LIGHT = "light"
     DARK = "dark"
+
+
+VALID_THEME_MODES = {mode.value for mode in ThemeMode}
+DEFAULT_THEME_MODE = ThemeMode.SYSTEM.value
 
 
 @dataclass(frozen=True)
@@ -551,7 +555,7 @@ class ThemeManager(QObject):
         self._ensure_system_listeners(app)
 
         if mode is not None:
-            new_user_mode = mode if mode in VALID_THEME_MODES else DEFAULT_THEME_MODE
+            new_user_mode = mode if isinstance(mode, str) and mode in VALID_THEME_MODES else DEFAULT_THEME_MODE
         else:
             new_user_mode = self._user_mode
 
@@ -672,7 +676,8 @@ def set_theme_mode(mode: str) -> bool:
 def init_theme(app: QApplication, mode: Optional[str] = None) -> bool:
     """Инициализация темы при запуске приложения."""
     if mode is None:
-        mode = settings.get("theme_mode")
+        saved_mode = get_gui_state().get_section("appearance").get("theme_mode")
+        mode = saved_mode if isinstance(saved_mode, str) and saved_mode in VALID_THEME_MODES else DEFAULT_THEME_MODE
     return get_theme_manager().apply_theme(app=app, mode=mode)
 
 

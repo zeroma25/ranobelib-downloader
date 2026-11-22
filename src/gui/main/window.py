@@ -7,7 +7,7 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote
 
-from PyQt6.QtCore import QEvent, QSettings, QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -36,6 +36,7 @@ from ...settings import settings as app_settings
 from ..auth_manager import AuthManager
 from ..chapters import ChaptersWidget
 from ..download import DownloadDialog
+from ..gui_state import get_gui_state
 from ..novel_info_drawer import NovelInfoDrawer
 from ..preview_dialog import PreviewDialog
 from ..resources import SVG_HISTORY, SVG_MENU, SVG_NOVEL_INFO, get_svg_icon
@@ -108,6 +109,12 @@ class MainWindow(QMainWindow):
         self._close_requested = False
         self.novel_info_worker = None
         self._active_download_dialogs: set[DownloadDialog] = set()
+        self.gui_state = get_gui_state()
+        self._gui_state_loaded = False
+        self._gui_state_timer = QTimer(self)
+        self._gui_state_timer.setSingleShot(True)
+        self._gui_state_timer.setInterval(500)
+        self._gui_state_timer.timeout.connect(self._save_settings)
 
         self._novel_loader = NovelLoaderController(self)
         self._settings_persistence = SettingsPersistence()
@@ -132,7 +139,6 @@ class MainWindow(QMainWindow):
         self._shutdown = ShutdownController(self)
 
         self.resize(900, 620)
-        self.settings = QSettings("RanobeLIB", "Downloader")
         self._load_settings()
 
         self.auth_manager.auth_worker_finished.connect(self._retry_close_after_auth)
@@ -248,12 +254,18 @@ class MainWindow(QMainWindow):
         """Гарантирует корректный порядок наложения слоев при изменении размера окна."""
         super().resizeEvent(event)
         self._sync_layers_order()
+        self._schedule_gui_state_save()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._schedule_gui_state_save()
 
     def changeEvent(self, event):
         """Обработка системных событий окна (например, сворачивание и восстановление)."""
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             self._sync_layers_order()
+            self._schedule_gui_state_save()
 
     def createPopupMenu(self):
         """Отключает контекстное меню скрытия тулбаров и панелей."""
@@ -410,6 +422,7 @@ class MainWindow(QMainWindow):
         if self.info_button:
             self.info_button.clicked.connect(self._toggle_novel_info_drawer)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
+        self.chapters_widget.splitter.state_changed.connect(self._schedule_gui_state_save)
         self._on_recent_entries_changed()
 
     def _toggle_novel_info_drawer(self) -> None:
@@ -544,15 +557,26 @@ class MainWindow(QMainWindow):
 
     def _load_settings(self):
         """Загрузка настроек приложения"""
-        settings = _safe_get(self, "settings")
-        if settings is not None:
-            self.settings_persistence.load_settings(self, settings)
+        gui_state = _safe_get(self, "gui_state")
+        if gui_state is not None:
+            self.settings_persistence.load_settings(self, gui_state)
+            self._gui_state_loaded = True
+
+    def _schedule_gui_state_save(self) -> None:
+        if not _safe_get(self, "_gui_state_loaded", False) or _safe_get(self, "_close_requested", False):
+            return
+        timer = _safe_get(self, "_gui_state_timer")
+        if timer is not None and not self.isMinimized():
+            timer.start()
 
     def _save_settings(self):
         """Сохранение настроек приложения"""
-        settings = _safe_get(self, "settings")
-        if settings is not None:
-            self.settings_persistence.save_settings(self, settings)
+        timer = _safe_get(self, "_gui_state_timer")
+        if timer is not None:
+            timer.stop()
+        gui_state = _safe_get(self, "gui_state")
+        if gui_state is not None:
+            self.settings_persistence.save_settings(self, gui_state)
 
     def _show_auth_menu(self):
         """Показ меню авторизации."""

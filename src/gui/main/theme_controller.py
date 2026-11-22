@@ -7,7 +7,7 @@ from typing import Optional
 
 from PyQt6.QtWidgets import QStatusBar, QWidget
 
-from ...settings import settings
+from ..gui_state import get_gui_state
 from ..resources import (
     SVG_THEME_DARK,
     SVG_THEME_LIGHT,
@@ -46,7 +46,9 @@ class ThemeController:
 
         save_ok = False
         try:
-            save_ok = settings.set("theme_mode", next_mode)
+            gui_state = get_gui_state()
+            gui_state.update_section("appearance", {"theme_mode": next_mode})
+            save_ok = gui_state.save()
         except Exception as e:
             logger.error("Ошибка при сохранении настройки theme_mode: %s", e)
 

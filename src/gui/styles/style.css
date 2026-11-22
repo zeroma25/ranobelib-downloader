@@ -488,6 +488,25 @@ QSplitter::handle:hover {
     background-color: {{ACCENT}};
 }
 
+QSplitter#settingsSplitter[settingsPanelCollapsed="true"]::handle,
+QSplitter#settingsSplitter[settingsPanelCollapsed="true"]::handle:hover {
+    background: transparent;
+}
+
+QToolButton#settingsExpandButton {
+    background: transparent;
+    border: none;
+    border-top-left-radius: 8px;
+    border-bottom-left-radius: 8px;
+    padding: 0px;
+}
+
+QToolButton#settingsExpandButton:hover,
+QToolButton#settingsExpandButton:pressed,
+QToolButton#settingsExpandButton:focus {
+    background-color: {{SURFACE_CONTENT}};
+}
+
 /* Базовый прогресс-бар */
 QProgressBar {
     border: 1px solid {{BORDER_CONTROL}};

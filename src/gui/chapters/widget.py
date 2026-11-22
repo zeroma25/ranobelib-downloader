@@ -12,7 +12,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -41,6 +40,7 @@ from .model import (
     prepare_chapters,
 )
 from .range_popup import ChapterRangePopup, ChapterSearchLineEdit
+from .splitter import SettingsSplitter
 from .start_page import ChaptersStartPage
 
 logger = logging.getLogger(__name__)
@@ -111,11 +111,9 @@ class ChaptersWidget(QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(6)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-
         chapters_container = QWidget()
         chapters_container_layout = QVBoxLayout(chapters_container)
-        chapters_container_layout.setContentsMargins(0, 0, 5, 0)
+        chapters_container_layout.setContentsMargins(0, 0, 3, 0)
         chapters_container_layout.setSpacing(4)
 
         self.title_label = QLabel("Главы")
@@ -229,16 +227,19 @@ class ChaptersWidget(QWidget):
 
         settings_container = QWidget()
         settings_layout = QVBoxLayout(settings_container)
-        settings_layout.setContentsMargins(5, 0, 0, 0)
+        settings_layout.setContentsMargins(3, 0, 0, 0)
 
         self.settings_widget = SettingsWidget(self.cache)
         self.chapters_tree.set_settings_widget(self.settings_widget)
         settings_layout.addWidget(self.settings_widget)
 
+        self.splitter = SettingsSplitter(self.chapters_card)
         self.splitter.addWidget(chapters_container)
         self.splitter.addWidget(settings_container)
 
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setCollapsible(1, True)
         chapters_container.setMinimumWidth(380)
         settings_container.setMinimumWidth(260)
 

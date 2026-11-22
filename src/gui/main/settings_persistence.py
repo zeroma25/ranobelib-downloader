@@ -3,7 +3,8 @@
 """
 
 from typing import TYPE_CHECKING, Any
-from PyQt6.QtCore import QSettings
+
+from ..gui_state import GuiState, decode_qt_state, encode_qt_state
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -26,41 +27,31 @@ class SettingsPersistence:
     """Контроллер загрузки и сохранения геометрии, состояния тулбаров и сплиттеров."""
 
     @staticmethod
-    def load_settings(window: "MainWindow", settings: QSettings) -> None:
+    def load_settings(window: "MainWindow", gui_state: GuiState) -> None:
         """Загрузка геометрии и сохраненных состояний компонентов окна."""
-        if settings.contains("geometry"):
-            window.restoreGeometry(settings.value("geometry"))
-        if settings.contains("state"):
-            window.restoreState(settings.value("state"))
-
-        url_input = _safe_get(window, "url_input")
-        if settings.contains("last_url") and url_input:
-            url_input.setText(settings.value("last_url"))
+        gui_state.restore_geometry(window, "main_window")
+        main_state = gui_state.get_section("main_window")
+        toolbar_state = decode_qt_state(main_state.get("state"))
+        if toolbar_state is not None:
+            window.restoreState(toolbar_state)
 
         chapters_widget = _safe_get(window, "chapters_widget")
         if chapters_widget:
             if hasattr(chapters_widget, "settings_widget"):
                 chapters_widget.settings_widget._load_settings()
-            if hasattr(chapters_widget, "splitter") and settings.contains("splitter_state"):
-                splitter_state = settings.value("splitter_state")
-                if splitter_state:
-                    chapters_widget.splitter.restoreState(splitter_state)
-                    sizes = chapters_widget.splitter.sizes()
-                    if len(sizes) >= 2 and sizes[1] < 200:
-                        chapters_widget.splitter.setSizes([625, 260])
+            chapters_widget.splitter.restore_panel_state(main_state)
 
     @staticmethod
-    def save_settings(window: "MainWindow", settings: QSettings) -> None:
-        """Сохранение геометрии, состояния и последнего введенного URL."""
-        settings.setValue("geometry", window.saveGeometry())
-        settings.setValue("state", window.saveState())
-        url_input = _safe_get(window, "url_input")
-        if url_input:
-            settings.setValue("last_url", url_input.text())
+    def save_settings(window: "MainWindow", gui_state: GuiState) -> None:
+        """Сохранение геометрии, состояния тулбаров и правой панели."""
+        gui_state.remember_geometry(window, "main_window")
+        values = {"state": encode_qt_state(window.saveState())}
 
         chapters_widget = _safe_get(window, "chapters_widget")
         if chapters_widget and hasattr(chapters_widget, "splitter"):
-            settings.setValue("splitter_state", chapters_widget.splitter.saveState())
+            values.update(chapters_widget.splitter.panel_state())
+        gui_state.update_section("main_window", values)
+        gui_state.save()
 
     @staticmethod
     def apply_toolbar_layout_margins(window: "MainWindow") -> None:

@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import (
     QBuffer, QByteArray, QIODevice, QItemSelectionModel, QObject, QSignalBlocker,
-    QSize, QThread, Qt, pyqtSignal,
+    QSize, QThread, QTimer, Qt, pyqtSignal,
 )
 from PyQt6.QtGui import QIcon, QImage, QImageReader, QPixmap
 from PyQt6.QtWidgets import (
@@ -23,6 +23,7 @@ from ...api import OperationCancelledError, ScopedAPI
 from ...events import NULL_EVENT_SINK
 from ...img import CoverSource, ImageHandler, read_local_image
 from ...settings import settings
+from ..gui_state import get_gui_state
 from ..thread_state import is_thread_started
 from ..utils import show_error_message
 
@@ -229,6 +230,14 @@ class CoverPreviewDialog(QDialog):
 
     def __init__(self, choice: CoverChoice, api, cache, parent=None):
         super().__init__(parent)
+        self._gui_state = get_gui_state()
+        self._gui_state_restored = False
+        self._gui_state_ready = False
+        self._gui_state_closed = False
+        self._gui_state_timer = QTimer(self)
+        self._gui_state_timer.setSingleShot(True)
+        self._gui_state_timer.setInterval(500)
+        self._gui_state_timer.timeout.connect(self._save_gui_state)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(f"Просмотр обложки: {choice.title}")
@@ -259,7 +268,34 @@ class CoverPreviewDialog(QDialog):
         layout.addLayout(buttons)
         available = self.screen().availableGeometry()
         self.resize(min(720, available.width() - 40), min(820, available.height() - 40))
+        self._gui_state.restore_geometry(self, "cover_preview")
+        self._gui_state_restored = True
         self._start_load()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._gui_state_ready = self._gui_state_restored and not self._gui_state_closed
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._schedule_gui_state_save()
+
+    def _schedule_gui_state_save(self) -> None:
+        if self._gui_state_ready and not self._gui_state_closed:
+            self._gui_state_timer.start()
+
+    def _save_gui_state(self) -> None:
+        if not self._gui_state_ready or self._gui_state_closed:
+            return
+        self._gui_state.remember_geometry(self, "cover_preview")
+        self._gui_state.save()
+
+    def _save_gui_state_on_close(self) -> None:
+        if self._gui_state_closed:
+            return
+        self._gui_state_timer.stop()
+        self._save_gui_state()
+        self._gui_state_closed = True
 
     def _start_load(self) -> None:
         if self._closing or self._loader is not None or self._source is None:
@@ -288,6 +324,7 @@ class CoverPreviewDialog(QDialog):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._display_image()
+        self._schedule_gui_state_save()
 
     def _on_error(self, message: str) -> None:
         if not self._closing and self.sender() is self._loader:
@@ -310,6 +347,7 @@ class CoverPreviewDialog(QDialog):
         return self._loader if is_thread_started(self._loader) else None
 
     def request_shutdown(self) -> None:
+        self._save_gui_state_on_close()
         self._closing = True
         self.hide()
         if self._loader is not None:
