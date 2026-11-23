@@ -5,7 +5,9 @@
 import base64
 import hashlib
 import html as html_lib
+import json
 import mimetypes
+import uuid
 from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup, Tag
@@ -69,8 +71,10 @@ class HtmlCreator(BookCreator):
 
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
         toc_html = self._create_toc_html(prepared_chapters, total_volumes)
-        js_body, script_hash = self._get_javascript()
+        image_token = uuid.uuid4().hex
+        js_body, script_hash = self._get_javascript(image_token)
         head = self._create_html_head(title, js_body, script_hash)
+        embedded_images: Dict[str, str] = {}
 
         f.write(f'<!DOCTYPE html>\n<html lang="ru">\n{head}\n')
 
@@ -95,7 +99,7 @@ class HtmlCreator(BookCreator):
                         mime_type = mimetypes.guess_type(str(safe_cover_path))[0] or "image/jpeg"
                         with open(safe_cover_path, "rb") as f_img:
                             encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
-                        src = html_lib.escape(f"data:{mime_type};base64,{encoded_string}", quote=True)
+                        embedded_images[cover_filename] = f"data:{mime_type};base64,{encoded_string}"
                     except OSError as e:
                         self.event_sink.emit(
                             ImageWarningEvent(
@@ -105,7 +109,8 @@ class HtmlCreator(BookCreator):
                             )
                         )
                     else:
-                        f.write(f'<div class="cover"><img src="{src}" alt="Обложка"></div>\n')
+                        image_id = html_lib.escape(cover_filename, quote=True)
+                        f.write(f'<div class="cover"><img data-embedded-image="{image_id}" data-embedded-token="{image_token}" alt="Обложка"></div>\n')
                 else:
                     self.event_sink.emit(
                         ImageWarningEvent(
@@ -154,14 +159,25 @@ class HtmlCreator(BookCreator):
                         f.write(f'<div class="chapter" id="{chapter_id}">\n')
                         f.write(f'<h3 class="chapter-title">{html_lib.escape(group_title)}</h3>\n')
 
-                    embedded_html = self._embed_images_in_html(prep["html"], image_folder)
+                    embedded_html = self._embed_images_in_html(prep["html"], image_folder, embedded_images, image_token)
                     self._check_cancelled()
                     f.write(f'{embedded_html}\n</div>\n')
 
                 if is_grouped:
                     f.write("</div>\n")
 
-        f.write("</main>\n</body>\n</html>\n")
+        f.write("</main>\n")
+        if embedded_images:
+            f.write(f'<script id="embedded-images" type="application/json" data-embedded-token="{image_token}">{{\n')
+            for index, (filename, src) in enumerate(embedded_images.items()):
+                self._check_cancelled()
+                data_uri = self._embed_image_src(src, image_folder)
+                entry = json.dumps({filename: data_uri}, ensure_ascii=True)[1:-1].replace("<", "\\u003c")
+                if index:
+                    f.write(",\n")
+                f.write(entry)
+            f.write("\n}</script>\n")
+        f.write("</body>\n</html>\n")
 
     def _create_html_head(self, title: str, js_body: str, script_hash: str) -> str:
         """Создание секции <head> для HTML-документа."""
@@ -171,7 +187,7 @@ class HtmlCreator(BookCreator):
             "default-src 'none'; "
             f"script-src 'sha256-{script_hash}'; "
             "style-src 'unsafe-inline'; "
-            "img-src data: https: http:; "
+            "img-src data: blob: https: http:; "
             "font-src 'none'; "
             "connect-src 'none'; "
             "frame-src 'none';"
@@ -357,9 +373,41 @@ class HtmlCreator(BookCreator):
 
         return header + "\n" + "\n".join(toc_list_parts)
 
-    def _get_javascript(self) -> tuple[str, str]:
+    def _get_javascript(self, image_token: str) -> tuple[str, str]:
         """Возвращает (js_body, sha256_b64) для JS-кода интерактивности."""
         js_body = """
+document.addEventListener('DOMContentLoaded', () => {
+    const imageToken = __IMAGE_TOKEN__;
+    const registry = document.querySelector('script#embedded-images[type="application/json"][data-embedded-token="' + imageToken + '"]');
+    if (!registry) {
+        return;
+    }
+    const imageUrls = new Map();
+    for (const [filename, dataUri] of Object.entries(JSON.parse(registry.textContent))) {
+        let url = dataUri;
+        if (dataUri.startsWith('data:')) {
+            const separator = dataUri.indexOf(',');
+            const mimeType = dataUri.slice(5, separator).split(';')[0];
+            const decoded = atob(dataUri.slice(separator + 1));
+            const bytes = new Uint8Array(decoded.length);
+            for (let index = 0; index < decoded.length; index++) {
+                bytes[index] = decoded.charCodeAt(index);
+            }
+            url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+        }
+        imageUrls.set(filename, url);
+    }
+    document.querySelectorAll('img[data-embedded-image]').forEach(img => {
+        if (img.dataset.embeddedToken !== imageToken) {
+            return;
+        }
+        const url = imageUrls.get(img.dataset.embeddedImage);
+        if (url) {
+            img.src = url;
+        }
+    });
+});
+
 document.addEventListener('DOMContentLoaded', () => {
     const body = document.body;
     const themeToggleButton = document.getElementById('toggle-theme');
@@ -429,6 +477,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 """
+        js_body = js_body.replace("__IMAGE_TOKEN__", json.dumps(image_token))
         digest = hashlib.sha256(js_body.encode("utf-8")).digest()
         script_hash = base64.b64encode(digest).decode("ascii")
         return js_body, script_hash
@@ -475,8 +524,10 @@ document.addEventListener('DOMContentLoaded', () => {
             )
             return src
 
-    def _embed_images_in_html(self, html_content: str, image_folder: str) -> str:
-        """Встраивание изображений в HTML-фрагмент как base64 data URI."""
+    def _embed_images_in_html(
+        self, html_content: str, image_folder: str, embedded_images: Dict[str, str], image_token: str
+    ) -> str:
+        """Замена локальных src ссылками на общий реестр изображений книги."""
         if not html_content or "<img" not in html_content.lower():
             return html_content
 
@@ -489,9 +540,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
             src_attr = img["src"]
             src = str(src_attr[0] if isinstance(src_attr, list) else src_attr)
-            if src not in encoded:
-                encoded[src] = self._embed_image_src(src, image_folder)
-            img["src"] = encoded[src]
+            filename = extract_local_image_filename(src, prefix="images/") or extract_local_image_filename(src, prefix="")
+            if filename:
+                embedded_images.setdefault(filename, src)
+                img["data-embedded-image"] = filename
+                img["data-embedded-token"] = image_token
+                del img["src"]
+            else:
+                if src not in encoded:
+                    encoded[src] = self._embed_image_src(src, image_folder)
+                img["src"] = encoded[src]
 
         container = soup.body if soup.body else soup
         return "".join(str(c) for c in container.contents)
