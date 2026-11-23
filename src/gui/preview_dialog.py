@@ -11,8 +11,10 @@ from copy import copy
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 from urllib.parse import unquote, urljoin, urlsplit
 
-from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QTextCursor
+from bs4 import BeautifulSoup
+
+from PyQt6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QTextCursor, QTextFormat, QTextLength
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from ..processing import ContentProcessor
 
 
+DEFAULT_FONT_SIZE = 12
 _DEFAULT_SITE_BASE = "https://ranobelib.me/"
 _IMAGE_PLACEHOLDER_HTML = (
     '<div class="image-container"><div class="image-placeholder">[Изображение не загружено]</div></div>'
@@ -354,9 +357,10 @@ class PreviewDialog(QDialog):
         restored_font_size = (
             saved_font_size
             if type(saved_font_size) is int and self.min_font_size <= saved_font_size <= self.max_font_size
-            else 12
+            else DEFAULT_FONT_SIZE
         )
-        self.font_size = 12
+        self.font_size = DEFAULT_FONT_SIZE
+        self._font_wheel_delta = 0
 
         self._preview_state: str = "loading"  # 'loading', 'content', 'error'
         self._last_error_message: Optional[str] = None
@@ -483,11 +487,38 @@ class PreviewDialog(QDialog):
         self.content_area.setFrameShape(QFrame.Shape.NoFrame)
         self.content_area.setObjectName("previewContentArea")
         apply_custom_scrollbars_floating(self.content_area)
+        self.content_area.viewport().installEventFilter(self)
         main_layout.addWidget(self.content_area)
 
         toolbar.raise_()
 
         self._update_window_title(self.chapter_info.get("name"))
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Resize and watched is self.content_area.viewport():
+            self._fit_images_to_viewport()
+        if (
+            event.type() == QEvent.Type.Wheel
+            and watched is self.content_area.viewport()
+        ):
+            if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self._font_wheel_delta = 0
+                return super().eventFilter(watched, event)
+            delta = event.angleDelta().y() or event.pixelDelta().y() * 8
+            self._font_wheel_delta += delta
+            steps = int(self._font_wheel_delta / 120)
+            self._font_wheel_delta -= steps * 120
+            if steps:
+                font_size = max(self.min_font_size, min(self.max_font_size, self.font_size + steps))
+                self._apply_font_size(font_size)
+            if (
+                (delta > 0 and self.font_size == self.max_font_size)
+                or (delta < 0 and self.font_size == self.min_font_size)
+            ):
+                self._font_wheel_delta = 0
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
 
     def _on_anchor_clicked(self, url: QUrl) -> None:
         """Открывает во внешнем браузере только разрешённые HTTP(S)-ссылки."""
@@ -522,7 +553,6 @@ class PreviewDialog(QDialog):
         <style>
         body {{
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            font-size: 12px;
             line-height: 1.3;
             color: {text_color};
             background-color: transparent;
@@ -537,7 +567,7 @@ class PreviewDialog(QDialog):
         }}
 
         p {{
-            text-indent: 15px;  /* Красная строка */
+            text-indent: 15px;
             margin: 0.5em 0;
             text-align: justify;
         }}
@@ -548,14 +578,12 @@ class PreviewDialog(QDialog):
             font-weight: bold;
         }}
 
-        h1 {{ font-size: 18px; }}
-        h2 {{ font-size: 16px; }}
-        h3 {{ font-size: 14px; }}
-
         .image-container {{
             display: block;
-            margin: 2em 0;
+            line-height: normal;
+            margin: 24px 0 6px 0;
             text-align: center;
+            text-indent: 0;
             clear: both;
         }}
 
@@ -574,17 +602,16 @@ class PreviewDialog(QDialog):
             border-radius: 4px;
         }}
 
-        /* Обеспечиваем отступы от текста */
         p + .image-container {{
             margin-top: 2em;
         }}
 
-        .image-container + p {{
-            margin-top: 2em;
-        }}
-
-        .image-container + * {{
-            margin-top: 1.5em;
+        .image-caption {{
+            line-height: normal;
+            margin: 6px 0 24px 0;
+            text-align: left;
+            text-indent: 0;
+            color: {muted_color};
         }}
 
         blockquote {{
@@ -789,13 +816,68 @@ class PreviewDialog(QDialog):
             f'{html_lib.escape(chapter_title)}'
             f'</h3>\n'
         )
-        styled_content = self._setup_content_styles() + title_html + self.original_content
+        soup = BeautifulSoup(self.original_content, "lxml")
+        for figure in soup.find_all("figure"):
+            figure.name = "div"
+        for caption in soup.find_all("figcaption"):
+            caption.name = "p"
+            caption["class"] = ["image-caption"]
+        for container in soup.select(".image-container"):
+            container.name = "p"
+            for direction in ("previous_sibling", "next_sibling"):
+                sibling = getattr(container, direction)
+                while sibling is not None:
+                    if isinstance(sibling, str) and not sibling.strip():
+                        sibling = getattr(sibling, direction)
+                        continue
+                    if getattr(sibling, "name", None) != "br":
+                        break
+                    following = getattr(sibling, direction)
+                    sibling.decompose()
+                    sibling = following
+        preview_content = (soup.body or soup).decode_contents()
+        styled_content = (
+            f'<html><head>{self._setup_content_styles()}</head>'
+            f'<body>{title_html}{preview_content}</body></html>'
+        )
         self.content_area.setHtml(styled_content)
+
+        doc = self.content_area.document()
+        absolute_font_formats = []
+        block = doc.firstBlock()
+        while block.isValid():
+            font_formats = [(block.position(), 0, block.charFormat())]
+            iterator = block.begin()
+            while not iterator.atEnd():
+                fragment = iterator.fragment()
+                font_formats.append((fragment.position(), fragment.length(), fragment.charFormat()))
+                iterator += 1
+            for start, length, char_format in font_formats:
+                if (
+                    char_format.hasProperty(QTextFormat.Property.FontPixelSize)
+                    or char_format.hasProperty(QTextFormat.Property.FontPointSize)
+                ):
+                    char_format.clearProperty(QTextFormat.Property.FontPixelSize)
+                    char_format.clearProperty(QTextFormat.Property.FontPointSize)
+                    absolute_font_formats.append((start, length, char_format))
+            block = block.next()
+        if absolute_font_formats:
+            cursor = QTextCursor(doc)
+            cursor.beginEditBlock()
+            for start, length, char_format in absolute_font_formats:
+                cursor.setPosition(start)
+                if length:
+                    cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.setCharFormat(char_format)
+                else:
+                    cursor.setBlockCharFormat(char_format)
+            cursor.endEditBlock()
+
+        self._fit_images_to_viewport()
 
         if not reset_scroll:
             try:
                 new_cursor = self.content_area.textCursor()
-                doc = self.content_area.document()
                 char_count = doc.characterCount() if doc else 0
                 max_pos = max(0, char_count - 1)
                 body_start = doc.firstBlock().next().position()
@@ -820,6 +902,38 @@ class PreviewDialog(QDialog):
 
         self.content_area.viewport().update()
 
+    def _fit_images_to_viewport(self) -> None:
+        document = self.content_area.document()
+        available_width = self.content_area.viewport().width() - 2 * document.documentMargin()
+        formats = []
+        block = document.firstBlock()
+        while block.isValid():
+            block_format = block.blockFormat()
+            width = max(
+                1.0, available_width - block_format.leftMargin() - block_format.rightMargin()
+                - max(0.0, block_format.textIndent()),
+            )
+            iterator = block.begin()
+            while not iterator.atEnd():
+                fragment = iterator.fragment()
+                char_format = fragment.charFormat()
+                if char_format.isImageFormat():
+                    image_format = char_format.toImageFormat()
+                    maximum_width = QTextLength(QTextLength.Type.FixedLength, width)
+                    if image_format.maximumWidth() != maximum_width:
+                        image_format.setMaximumWidth(maximum_width)
+                        formats.append((fragment.position(), fragment.length(), image_format))
+                iterator += 1
+            block = block.next()
+        if formats:
+            cursor = QTextCursor(document)
+            cursor.beginEditBlock()
+            for start, length, image_format in formats:
+                cursor.setPosition(start)
+                cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+                cursor.setCharFormat(image_format)
+            cursor.endEditBlock()
+
     def _on_content_error(self, error_message: str):
         """Обработка ошибки загрузки"""
         if self._shutting_down or self._is_closing:
@@ -830,26 +944,31 @@ class PreviewDialog(QDialog):
 
     def _increase_font(self):
         """Увеличивает размер шрифта"""
+        self._font_wheel_delta = 0
         if self.font_size < self.max_font_size:
             self._apply_font_size(self.font_size + 1)
 
     def _decrease_font(self):
         """Уменьшает размер шрифта"""
+        self._font_wheel_delta = 0
         if self.font_size > self.min_font_size:
             self._apply_font_size(self.font_size - 1)
 
     def _reset_font(self):
         """Сбрасывает размер шрифта к значению по умолчанию"""
-        self._apply_font_size(12)
+        self._font_wheel_delta = 0
+        self._apply_font_size(DEFAULT_FONT_SIZE)
 
     def _apply_font_size(self, font_size: int) -> None:
-        """Применяет новый размер шрифта"""
-        delta = font_size - self.font_size
-        if delta:
-            scroll_bar = self.content_area.verticalScrollBar()
-            previous_scroll = scroll_bar.value()
-            self.content_area.zoomIn(delta)
-            scroll_bar.setValue(previous_scroll)
+        """Задаёт абсолютный размер базового шрифта в логических пикселях."""
+        scroll_bar = self.content_area.verticalScrollBar()
+        previous_scroll = scroll_bar.value()
+        self.content_area.setStyleSheet(f"font-size: {font_size}px;")
+        font = self.content_area.font()
+        font.setPixelSize(font_size)
+        self.content_area.setFont(font)
+        self.content_area.document().setDefaultFont(font)
+        scroll_bar.setValue(previous_scroll)
         self.font_size = font_size
         self.font_size_label.setText(f"{self.font_size}px")
         if self._gui_state_ready and not self._gui_state_closed:
