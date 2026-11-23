@@ -12,6 +12,15 @@ from PyQt6.QtSvg import QSvgRenderer
 from .theme import get_theme_tokens
 
 
+SVG_APP_LOGO = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+    '<rect fill="#20232a" width="512" height="512" rx="80"/>'
+    '<path fill="#09f" d="M220 78v30c0 4.42-3.58 8-8 8h-86c-5.52 0-10 4.48-10 10v86c0 4.42-3.58 8-8 8H78c-4.42 0-8-3.58-8-8V82c0-6.63 5.37-12 12-12h130c4.42 0 8 3.58 8 8m72 356v-30c0-4.42 3.58-8 8-8h86c5.52 0 10-4.48 10-10v-86c0-4.42 3.58-8 8-8h30c4.42 0 8 3.58 8 8v130c0 6.63-5.37 12-12 12H300c-4.42 0-8-3.58-8-8"/>'
+    '<path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="45" d="M256 172v168m-75-75l75 75 75-75"/>'
+    '</svg>'
+)
+
+
 SVG_BTN_OPEN_FILE = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
     '<path fill="#2a82da" d="M6 2c-1.094 0-2 .906-2 2v16c0 1.094.906 2 2 2h12c1.094 0 2-.906 2-2V8l-6-6zm0 2h7v5h5v11H6zm2 8v2h8v-2zm0 4v2h8v-2z"/>'
@@ -609,6 +618,14 @@ def get_svg_icon(svg_str: str, disabled_opacity: float = 0.35) -> QIcon:
     if len(_ICON_CACHE) >= MAX_CACHE_SIZE:
         _ICON_CACHE.popitem(last=False)
     _ICON_CACHE[cache_key] = icon
+    return icon
+
+
+def get_app_icon() -> QIcon:
+    """Растровые размеры для системных значков с исходными цветами логотипа."""
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
+        icon.addPixmap(get_svg_pixmap(SVG_APP_LOGO, size, size, dpr=1.0))
     return icon
 
 
