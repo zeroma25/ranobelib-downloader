@@ -47,6 +47,7 @@ class TranslationFilterWidget(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("translationFilterBar")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._branch_items: Dict[str, BranchWidgetItem] = {}
         self.team_colors: Dict[str, str] = {}
         self._all_branch_ids: Set[str] = set()
@@ -109,7 +110,7 @@ class TranslationFilterWidget(QFrame):
         self.reset_btn.setFixedSize(FILTER_BUTTON_SIZE, FILTER_BUTTON_SIZE)
         self.reset_btn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.reset_btn.setCursor(Qt.CursorShape.ArrowCursor)
-        self.reset_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.reset_btn.setVisible(False)
         self.reset_btn.setEnabled(False)
         self.reset_btn.clicked.connect(self.reset_branch_order)
@@ -117,6 +118,7 @@ class TranslationFilterWidget(QFrame):
 
         self.filter_scroll = FilterScrollArea(self)
         self.filter_scroll.setObjectName("translationFilterScroll")
+        self.filter_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.filter_scroll.setFixedHeight(FILTER_BAR_HEIGHT)
         self.filter_scroll.setWidgetResizable(True)
         self.filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -391,6 +393,7 @@ class TranslationFilterWidget(QFrame):
             self.chips_layout.addWidget(chip, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.chips_layout.addStretch()
+        self._update_tab_stops()
         self._update_reset_button_state()
         self._update_nav_buttons()
 
@@ -417,6 +420,14 @@ class TranslationFilterWidget(QFrame):
         if chips:
             return [c.branch_id for c in chips]
         return list(self._current_branch_order)
+
+    def _update_tab_stops(self) -> None:
+        """Оставляет первый чип единственной остановкой Tab в группе."""
+        chips = self.get_chips()
+        for idx, chip in enumerate(chips):
+            chip.setFocusPolicy(Qt.FocusPolicy.StrongFocus if idx == 0 else Qt.FocusPolicy.ClickFocus)
+            if idx:
+                QWidget.setTabOrder(chips[idx - 1], chip)
 
     def reorder_branches(self, new_order: List[str]):
         """Переставляет чипы в layout в соответствии с новым порядком new_order."""
@@ -493,19 +504,8 @@ class TranslationFilterWidget(QFrame):
         return self.team_colors
 
     def get_focus_chain(self) -> List[QWidget]:
-        """Возвращает виджеты (в фокус-цепочке) в порядке их визуального расположения."""
-        chain: List[QWidget] = []
-        if hasattr(self, "reset_btn") and self.reset_btn.isVisible() and self.reset_btn.isEnabled():
-            chain.append(self.reset_btn)
-        if hasattr(self, "left_btn") and self.left_btn.isVisible() and self.left_btn.isEnabled():
-            chain.append(self.left_btn)
-        for chip in self.get_chips():
-            chain.append(chip)
-            if chip.menu_button:
-                chain.append(chip.menu_button)
-        if hasattr(self, "right_btn") and self.right_btn.isVisible() and self.right_btn.isEnabled():
-            chain.append(self.right_btn)
-        return chain
+        """Возвращает чипы для размещения группы в общей цепочке фокуса."""
+        return self.get_chips()
 
     def _clear_layout(self, layout):
         """Очищает все элементы из layout."""

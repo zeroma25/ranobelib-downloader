@@ -440,14 +440,64 @@ def get_rendered_stylesheet(tokens: Union[ThemeTokens, str]) -> str:
 
 
 class ThemeApplicationFilter(QObject):
-    """Фильтр событий приложения для отслеживания изменений системной палитры и темы ОС."""
+    """Отслеживание системной темы и клавиатурного фокуса приложения."""
 
     def __init__(self, manager: "ThemeManager") -> None:
         super().__init__()
         self._manager = manager
+        self._tab_pending = False
+
+    def _set_keyboard_focus(self, widget: QWidget, visible: bool) -> None:
+        from .utils import set_widget_property
+
+        owners = [widget]
+        parent = widget.parentWidget()
+        while parent is not None:
+            if parent.focusProxy() in owners:
+                owners.append(parent)
+            parent = parent.parentWidget()
+        for owner in owners:
+            if visible or owner.property("keyboard_focus") == "true":
+                set_widget_property(owner, "keyboard_focus", visible)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event is not None:
+            event_type = event.type()
+            if event_type in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+                self._tab_pending = event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not (
+                    event.modifiers() & (
+                        Qt.KeyboardModifier.ControlModifier
+                        | Qt.KeyboardModifier.AltModifier
+                        | Qt.KeyboardModifier.MetaModifier
+                    )
+                )
+                if self._tab_pending:
+                    focused = QApplication.focusWidget()
+                    if focused is not None:
+                        self._set_keyboard_focus(focused, True)
+            elif event_type == QEvent.Type.KeyRelease:
+                self._tab_pending = False
+            elif event_type in (
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease,
+                QEvent.Type.MouseButtonDblClick,
+                QEvent.Type.Wheel,
+            ):
+                self._tab_pending = False
+                focused = QApplication.focusWidget()
+                if focused is not None:
+                    self._set_keyboard_focus(focused, False)
+            elif isinstance(watched, QWidget):
+                if event_type == QEvent.Type.FocusIn and watched.hasFocus():
+                    visible = self._tab_pending and event.reason() in (
+                        Qt.FocusReason.TabFocusReason,
+                        Qt.FocusReason.BacktabFocusReason,
+                    )
+                    self._tab_pending = False
+                    self._set_keyboard_focus(watched, visible)
+                elif event_type == QEvent.Type.FocusOut:
+                    self._set_keyboard_focus(watched, False)
+
             if event.type() == QEvent.Type.Polish and watched is not None:
                 if watched.metaObject().className() == "QTipLabel":
                     if not (watched.windowFlags() & Qt.WindowType.NoDropShadowWindowHint):

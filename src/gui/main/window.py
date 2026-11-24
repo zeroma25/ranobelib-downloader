@@ -304,7 +304,7 @@ class MainWindow(QMainWindow):
         self.recent_novels_button = QPushButton()
         self.recent_novels_button.setObjectName("recentNovelsButton")
         self.recent_novels_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.recent_novels_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.recent_novels_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.recent_novels_button.setIcon(get_svg_icon(SVG_HISTORY))
         self.recent_novels_button.setIconSize(QSize(18, 18))
         self.recent_novels_button.setFixedSize(32, 32)
@@ -322,7 +322,7 @@ class MainWindow(QMainWindow):
         self.menu_button = QPushButton()
         self.menu_button.setObjectName("menuButton")
         self.menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.menu_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.menu_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.menu_button.setIcon(get_svg_icon(SVG_MENU))
         self.menu_button.setIconSize(QSize(18, 18))
         self.menu_button.setFixedSize(32, 32)
@@ -348,7 +348,7 @@ class MainWindow(QMainWindow):
         self.info_button = QPushButton()
         self.info_button.setObjectName("novelInfoButton")
         self.info_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.info_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.info_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.info_button.setIcon(get_svg_icon(SVG_NOVEL_INFO))
         self.info_button.setIconSize(QSize(18, 18))
         self.info_button.setFixedSize(32, 32)
@@ -422,8 +422,21 @@ class MainWindow(QMainWindow):
         if self.info_button:
             self.info_button.clicked.connect(self._toggle_novel_info_drawer)
         self.chapters_widget.settings_widget.download_button.clicked.connect(self._start_download)
+        self.chapters_widget.focus_chain_changed.connect(self._apply_tab_order)
         self.chapters_widget.splitter.state_changed.connect(self._schedule_gui_state_save)
         self._on_recent_entries_changed()
+        self._apply_tab_order()
+
+    def _apply_tab_order(self) -> None:
+        chain = [
+            self.url_input, self.load_button, self.recent_novels_button,
+            self.auth_button, self.menu_button, self.info_button,
+            *self.chapters_widget.get_focus_chain(),
+        ]
+        chain = [widget for widget in chain if widget is not None]
+        for first, second in zip(chain, chain[1:]):
+            if first.window() == second.window():
+                QWidget.setTabOrder(first, second)
 
     def _toggle_novel_info_drawer(self) -> None:
         """Переключает отображение боковой всплывающей панели с информацией о новелле."""
@@ -602,13 +615,22 @@ class MainWindow(QMainWindow):
 
     def _show_about(self):
         """Показ информации о программе"""
-        QMessageBox.about(
-            self,
-            "О программе",
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("О программе")
+        dialog.setTextFormat(Qt.TextFormat.RichText)
+        dialog.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        dialog.setText(
             f"<h3>RanobeLIB Downloader v{__version__}</h3>"
             "<p>Программа для скачивания новелл с сайта RanobeLIB.</p>"
             "<p><a href='https://github.com/zeroma25/ranobelib-downloader'>GitHub</a></p>",
         )
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setIconPixmap(self.windowIcon().pixmap(64, 64))
+        dialog.button(QMessageBox.StandardButton.Ok).setFocus(Qt.FocusReason.OtherFocusReason)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _cancel_novel_loading(self):
         """Запрос отмены загрузки информации о новелле."""

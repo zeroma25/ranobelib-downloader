@@ -415,6 +415,7 @@ class UrlLineEdit(CursorAdaptiveLineEdit):
         self.load_button.setObjectName("loadButton")
         self.load_button.setToolTip("Открыть новеллу")
         self.load_button.setAccessibleName("Открыть новеллу")
+        self.load_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.load_button.setVisible(False)
         self.load_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.load_button.setFixedSize(22, 22)
@@ -499,7 +500,7 @@ class PathLineEdit(CursorAdaptiveLineEdit):
         self.browse_button.setToolTip("Выбрать папку сохранения")
         self.browse_button.setAccessibleName("Выбрать папку сохранения")
         self.browse_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.browse_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.browse_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.browse_button.setFixedSize(22, 22)
         self.browse_button.clicked.connect(self.browse_requested)
 

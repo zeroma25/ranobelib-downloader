@@ -291,10 +291,12 @@ class TokenInputDialog(QDialog):
 
         ok_button = QPushButton("Войти")
         ok_button.setObjectName("primaryDialogBtn")
+        ok_button.setDefault(True)
         ok_button.clicked.connect(self._on_accept)
         buttons_layout.addWidget(ok_button)
 
         layout.addLayout(buttons_layout)
+        self.token_input.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_accept(self):
         """Обработка нажатия кнопки Войти."""
@@ -334,11 +336,12 @@ class AuthPopup(QFrame):
         self._trigger_button: Optional[QPushButton] = None
         self._last_close_time: float = 0.0
         self.avatar_label: Optional[QLabel] = None
+        self._focus_actions: List[QPushButton] = []
 
         self.setObjectName("authMenu")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setSpacing(0)
@@ -350,6 +353,18 @@ class AuthPopup(QFrame):
 
     def get_last_close_time(self) -> float:
         return self._last_close_time
+
+    def focus_first_action(self) -> None:
+        for button in self._focus_actions:
+            if button.isEnabled():
+                if self.isVisible():
+                    button.show()
+                button.setFocus(Qt.FocusReason.OtherFocusReason)
+                break
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.focus_first_action()
 
     def hideEvent(self, event) -> None:
         self._last_close_time = time.monotonic()
@@ -378,11 +393,13 @@ class AuthPopup(QFrame):
         """Обновляет и пересобирает элементы интерфейса попапа."""
         self._trigger_button = trigger_button
         self._update_margins()
+        self._focus_actions = []
 
         while self.main_layout.count():
             item = self.main_layout.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
             l = item.layout()
             if l is not None:
@@ -390,6 +407,7 @@ class AuthPopup(QFrame):
                     child = l.takeAt(0)
                     cw = child.widget()
                     if cw is not None:
+                        cw.hide()
                         cw.deleteLater()
 
         if self.auth_manager.is_authenticated():
@@ -397,7 +415,11 @@ class AuthPopup(QFrame):
         else:
             self.auth_manager._create_unauthenticated_menu(self)
 
+        for first, second in zip(self._focus_actions, self._focus_actions[1:]):
+            QWidget.setTabOrder(first, second)
         self.adjustSize()
+        if self.isVisible():
+            self.focus_first_action()
 
 
 class AuthManager(QObject):
@@ -578,7 +600,7 @@ class AuthManager(QObject):
         self._auth_popup.move(x, y)
         self._auth_popup.show()
         self._auth_popup.raise_()
-        self._auth_popup.setFocus()
+        self._auth_popup.focus_first_action()
 
     def _create_unauthenticated_menu(self, target: "AuthPopup"):
         """Создает элементы интерфейса для неавторизованного пользователя."""
@@ -610,6 +632,7 @@ class AuthManager(QObject):
         buttons_layout.addWidget(token_button, 0, Qt.AlignmentFlag.AlignCenter)
 
         target.main_layout.addLayout(buttons_layout)
+        target._focus_actions.extend([login_button, token_button])
 
     def _create_authenticated_menu(self, target: "AuthPopup", button: Optional[QPushButton] = None):
         """Создает элементы интерфейса для авторизованного пользователя."""
@@ -642,6 +665,7 @@ class AuthManager(QObject):
         logout_button.clicked.connect(target.hide)
         logout_button.clicked.connect(self.logout)
         target.main_layout.addWidget(logout_button, 0, Qt.AlignmentFlag.AlignCenter)
+        target._focus_actions.append(logout_button)
 
     def start_auth_process(self):
         """Запуск процесса авторизации."""

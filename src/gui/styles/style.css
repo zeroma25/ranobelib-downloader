@@ -65,11 +65,33 @@ QPushButton {
     border-radius: 4px;
     padding: 5px 10px;
     color: {{TEXT_PRIMARY}};
+    outline: none;
 }
 
 QPushButton:hover {
     background-color: {{SURFACE_HOVER}};
     border-color: {{BORDER_HOVER}};
+}
+
+QPushButton[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
+}
+
+/* Флажки используют штатную область выделения подписи. */
+QCheckBox[keyboard_focus="true"]:enabled,
+QRadioButton[keyboard_focus="true"]:enabled {
+    outline: 1px solid {{BORDER_FOCUS}};
+    outline-offset: 0px;
+}
+
+QPushButton#selectAllButton[keyboard_focus="true"]:enabled,
+QPushButton#selectDefaultButton[keyboard_focus="true"]:enabled,
+QPushButton#deselectAllButton[keyboard_focus="true"]:enabled,
+QDialog#downloadDialog QPushButton#openFileBtn[keyboard_focus="true"]:enabled,
+QDialog#downloadDialog QPushButton#openFolderBtn[keyboard_focus="true"]:enabled {
+    background-color: {{HEADER_BTN_HOVER}};
+    border-radius: 2px;
+    outline: none;
 }
 
 QPushButton:disabled {
@@ -89,7 +111,7 @@ QLineEdit {
     selection-color: {{TEXT_INVERSE}};
 }
 
-QLineEdit:focus {
+QLineEdit[keyboard_focus="true"] {
     border-color: {{BORDER_FOCUS}};
 }
 
@@ -107,6 +129,11 @@ QPlainTextEdit {
     border-radius: 4px;
     selection-background-color: {{ACCENT}};
     selection-color: {{TEXT_INVERSE}};
+}
+
+QTextEdit[keyboard_focus="true"]:enabled,
+QPlainTextEdit[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 /* Выпадающие списки (QComboBox) */
@@ -157,7 +184,7 @@ QDialog#imageOptimizationDialog QSpinBox {
     color: {{TEXT_PRIMARY}};
 }
 
-QDialog#imageOptimizationDialog QSpinBox:focus {
+QDialog#imageOptimizationDialog QSpinBox[keyboard_focus="true"] {
     border-color: {{BORDER_FOCUS}};
 }
 
@@ -207,7 +234,7 @@ QComboBox:hover {
     border-color: {{BORDER_HOVER}};
 }
 
-QComboBox:focus {
+QComboBox[keyboard_focus="true"] {
     border-color: {{BORDER_FOCUS}};
 }
 
@@ -278,6 +305,11 @@ QCheckBox,
 QRadioButton {
     spacing: 5px;
     color: {{TEXT_PRIMARY}};
+}
+
+QCheckBox,
+QRadioButton {
+    outline: none;
 }
 
 QCheckBox::indicator,
@@ -466,8 +498,12 @@ QProgressBar#cacheSaveProgress {
 }
 
 QPushButton#cacheSaveCancelButton {
-    border: none;
+    border: 1px solid transparent;
     padding: 0px 8px;
+}
+
+QPushButton#cacheSaveCancelButton[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 /* Разделители сплиттера */
@@ -503,7 +539,7 @@ QToolButton#settingsExpandButton {
 
 QToolButton#settingsExpandButton:hover,
 QToolButton#settingsExpandButton:pressed,
-QToolButton#settingsExpandButton:focus {
+QToolButton#settingsExpandButton[keyboard_focus="true"] {
     background-color: {{SURFACE_CONTENT}};
 }
 
@@ -553,6 +589,10 @@ QToolButton#loadButton {
 
 QToolButton#loadButton:hover {
     background-color: {{SURFACE_HOVER}};
+}
+
+QToolButton#loadButton[keyboard_focus="true"]:enabled {
+    background-color: {{HEADER_BTN_HOVER}};
 }
 
 QToolButton#loadButton:pressed {
@@ -620,6 +660,14 @@ QPushButton#authLogoutBtn:pressed {
     border-color: {{BTN_ERROR_BG}};
 }
 
+QPushButton#primaryDialogBtn[keyboard_focus="true"]:enabled,
+QPushButton#authLoginBtn[keyboard_focus="true"]:enabled,
+QPushButton#authTokenBtn[keyboard_focus="true"]:enabled,
+QPushButton#authLogoutBtn[keyboard_focus="true"]:enabled,
+QPushButton#downloadButton[keyboard_focus="true"]:enabled {
+    border-color: {{TEXT_INVERSE}};
+}
+
 /* Меню профиля авторизации */
 QFrame#authMenu {
     background: transparent;
@@ -673,7 +721,7 @@ QPushButton#authButton,
 QPushButton#menuButton {
     background: transparent;
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 4px;
     padding: 0px;
     margin: 0px;
@@ -686,12 +734,22 @@ QPushButton#menuButton:hover,
 QPushButton#recentNovelsButton:pressed,
 QPushButton#authButton:pressed,
 QPushButton#menuButton:pressed,
-QPushButton#recentNovelsButton:focus,
-QPushButton#menuButton:focus,
 QPushButton#recentNovelsButton[menuOpen="true"],
 QPushButton#menuButton[menuOpen="true"] {
     background-color: {{HEADER_BTN_HOVER}};
-    border: none;
+    border: 1px solid transparent;
+}
+
+QPushButton#recentNovelsButton[keyboard_focus="true"],
+QPushButton#authButton[keyboard_focus="true"],
+QPushButton#menuButton[keyboard_focus="true"] {
+    background: transparent;
+    background-color: transparent;
+    border-color: {{BORDER_FOCUS}};
+}
+
+QPushButton#novelInfoButton[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 QToolButton#loadButton {
@@ -774,7 +832,7 @@ QFrame#novelInfoDrawerHeader {
 
 QPushButton#drawerCloseButton {
     background: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 4px;
     padding: 0px;
     margin: 0px;
@@ -784,12 +842,20 @@ QPushButton#drawerCloseButton {
 QPushButton#drawerCloseButton:hover,
 QPushButton#drawerCloseButton:pressed {
     background-color: {{SURFACE_HOVER}};
-    border: none;
+    border: 1px solid transparent;
+}
+
+QPushButton#drawerCloseButton[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 QScrollArea#drawerScrollArea {
     background: transparent;
-    border: none;
+    border: 1px solid transparent;
+}
+
+QScrollArea#drawerScrollArea[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 QWidget#drawerContentWidget {
@@ -879,8 +945,13 @@ QFrame#translationFilterBar {
 
 QScrollArea#translationFilterScroll {
     background: transparent;
-    border: none;
-    padding: 0px;
+    border: 1px solid transparent;
+    /* Компенсируем рамку, чтобы не смещать чипы. */
+    padding: -1px;
+}
+
+QScrollArea#translationFilterScroll[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 QScrollArea#translationFilterScroll > QWidget,
@@ -971,13 +1042,13 @@ QToolButton#branchChip[dragging="true"] QToolButton#branchChipMenuBtn {
     color: {{ACCENT}};
 }
 
-QToolButton#branchChip[kbd_focus="true"],
-QToolButton#branchChip[kbd_focus="true"]:hover,
-QToolButton#branchChip[active="true"][kbd_focus="true"]:hover,
-QToolButton#branchChip[active="false"][kbd_focus="true"]:hover,
-QToolButton#branchChip[kbd_focus="true"][menu_open="true"],
-QToolButton#branchChip[active="true"][kbd_focus="true"][menu_open="true"],
-QToolButton#branchChip[active="false"][kbd_focus="true"][menu_open="true"] {
+QToolButton#branchChip[keyboard_focus="true"],
+QToolButton#branchChip[keyboard_focus="true"]:hover,
+QToolButton#branchChip[active="true"][keyboard_focus="true"]:hover,
+QToolButton#branchChip[active="false"][keyboard_focus="true"]:hover,
+QToolButton#branchChip[keyboard_focus="true"][menu_open="true"],
+QToolButton#branchChip[active="true"][keyboard_focus="true"][menu_open="true"],
+QToolButton#branchChip[active="false"][keyboard_focus="true"][menu_open="true"] {
     border: 1px solid {{ACCENT}};
     outline: none;
 }
@@ -1021,6 +1092,10 @@ QToolButton#branchChipMenuBtn {
 QToolButton#branchChipMenuBtn::menu-indicator {
     image: none;
     width: 0px;
+}
+
+QToolButton#branchChipMenuBtn[keyboard_focus="true"]:enabled {
+    border: 1px solid {{BORDER_FOCUS}};
 }
 
 /* Подсветка кнопки меню при прямом наведении на нее */
@@ -1086,6 +1161,7 @@ QToolButton#teamMenuItem QLabel {
 /* Быстрые кнопки Все / Снять в меню */
 QPushButton#menuQuickBtn {
     background-color: {{MENU_ITEM_HOVER}};
+    outline: none;
     border-radius: 3px;
     padding: 1px 7px;
     font-size: 10px;
@@ -1098,7 +1174,7 @@ QPushButton#menuQuickBtn[btn_hovered="true"] {
     color: {{TEXT_PRIMARY}};
 }
 
-QPushButton#menuQuickBtn[kbd_focus="true"] {
+QPushButton#menuQuickBtn[keyboard_focus="true"] {
     border-color: {{ACCENT}};
     outline: none;
 }
@@ -1128,6 +1204,10 @@ QToolButton#filterResetOrderBtn:pressed {
 QToolButton#filterResetOrderBtn:disabled {
     background: transparent;
     border: none;
+}
+
+QToolButton#filterResetOrderBtn[keyboard_focus="true"]:enabled {
+    border: 1px solid {{BORDER_FOCUS}};
 }
 
 /* =========================================================================
@@ -1194,7 +1274,7 @@ QLineEdit#chapterSearchInput {
     color: {{TEXT_PRIMARY}};
 }
 
-QLineEdit#chapterSearchInput:focus {
+QLineEdit#chapterSearchInput[keyboard_focus="true"] {
     border-color: {{BORDER_FOCUS}};
     background-color: {{SURFACE_INSET}};
 }
@@ -1346,6 +1426,16 @@ QTreeWidget#chapterTree::viewport {
     border-radius: 0px 0px 8px 8px;
 }
 
+QTreeView#chapterTree,
+QTreeWidget#chapterTree {
+    border: 1px solid transparent;
+}
+
+QTreeView#chapterTree[keyboard_focus="true"]:enabled,
+QTreeWidget#chapterTree[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
+}
+
 QTreeView#chapterTree::item,
 QTreeWidget#chapterTree::item {
     height: 25px;
@@ -1465,6 +1555,7 @@ QPushButton#formatChip {
     font-weight: 500;
     padding: 0;
     text-align: center;
+    outline: none;
 }
 
 QPushButton#formatChip:hover {
@@ -1473,25 +1564,22 @@ QPushButton#formatChip:hover {
     color: {{TEXT_PRIMARY}};
 }
 
-QPushButton#formatChip:focus {
-    border-color: {{BORDER_FOCUS}};
-}
-
 QPushButton#formatChip:checked {
     background-color: {{CHIP_ACTIVE_BG}};
     border: 2px solid {{CHIP_ACTIVE_BORDER}};
-    color: {{ACCENT}};
+    color: {{TEXT_PRIMARY}};
     font-weight: bold;
 }
 
 QPushButton#formatChip:checked:hover {
     background-color: {{CHIP_ACTIVE_HOVER_BG}};
     border-color: {{ACCENT_HOVER}};
-    color: {{ACCENT_HOVER}};
+    color: {{TEXT_PRIMARY}};
 }
 
-QPushButton#formatChip:checked:focus {
-    border-color: {{ACCENT}};
+QPushButton#formatChip[keyboard_focus="true"]:enabled,
+QPushButton#formatChip:checked[keyboard_focus="true"]:enabled {
+    border: 2px dotted {{TEXT_PRIMARY}};
 }
 
 /* Кнопка очистки кэша */
@@ -1506,7 +1594,7 @@ QPushButton#clearCacheButton:hover {
     background-color: {{DANGER_HOVER_BG}};
 }
 
-QPushButton#clearCacheButton:focus {
+QPushButton#clearCacheButton[keyboard_focus="true"] {
     background-color: {{DANGER_HOVER_BG}};
 }
 
@@ -1535,6 +1623,10 @@ QToolButton#browseButton {
 
 QToolButton#browseButton:hover {
     background-color: {{SURFACE_HOVER}};
+}
+
+QToolButton#browseButton[keyboard_focus="true"]:enabled {
+    background-color: {{HEADER_BTN_HOVER}};
 }
 
 QToolButton#browseButton:pressed {
@@ -1619,9 +1711,9 @@ QToolBar#previewToolBar QLabel#previewFontSizeLabel {
 QToolBar#previewToolBar QPushButton {
     background: transparent;
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 4px;
-    padding: 3px 8px;
+    padding: 2px 7px;
     min-width: 24px;
     color: {{TEXT_PRIMARY}};
     font-size: 12px;
@@ -1631,15 +1723,23 @@ QToolBar#previewToolBar QPushButton {
 QToolBar#previewToolBar QPushButton:hover,
 QToolBar#previewToolBar QPushButton:pressed {
     background-color: {{HEADER_BTN_HOVER}};
-    border: none;
+    border: 1px solid transparent;
+}
+
+QToolBar#previewToolBar QPushButton[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 QTextBrowser#previewContentArea {
     background-color: {{SURFACE_CANVAS}};
     color: {{TEXT_PRIMARY}};
-    border: none;
+    border: 1px solid transparent;
     selection-background-color: {{ACCENT}};
     selection-color: {{TEXT_INVERSE}};
+}
+
+QTextBrowser#previewContentArea[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 /* =========================================================================
@@ -1871,12 +1971,22 @@ QDialog#downloadDialog QToolButton#toggleLogBtn:hover {
     color: {{ACCENT}};
 }
 
+QDialog#downloadDialog QToolButton#toggleLogBtn[keyboard_focus="true"]:enabled {
+    background-color: {{HEADER_BTN_HOVER}};
+    color: {{TEXT_PRIMARY}};
+    border-radius: 3px;
+}
+
 /* Журнал операций */
 QDialog#downloadDialog QTextEdit#dialogLogViewer {
     background-color: {{SURFACE_INSET}};
     border: 1px solid {{BORDER_CARD}};
     border-radius: 4px;
     color: {{TEXT_PRIMARY}};
+}
+
+QDialog#downloadDialog QTextEdit#dialogLogViewer[keyboard_focus="true"]:enabled {
+    border-color: {{BORDER_FOCUS}};
 }
 
 /* =========================================================================
@@ -1928,7 +2038,7 @@ QPushButton#chaptersStartRetryBtn:pressed {
     background-color: {{SURFACE_PRESSED}};
 }
 
-QPushButton#chaptersStartRetryBtn:focus {
+QPushButton#chaptersStartRetryBtn[keyboard_focus="true"] {
     border-color: {{BORDER_FOCUS}};
 }
 
@@ -1962,7 +2072,7 @@ QToolButton#recentNovelItemBtn:pressed {
     background-color: {{SURFACE_PRESSED}};
 }
 
-QToolButton#recentNovelItemBtn:focus {
+QToolButton#recentNovelItemBtn[keyboard_focus="true"] {
     border-color: {{BORDER_FOCUS}};
 }
 

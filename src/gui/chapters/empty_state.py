@@ -4,7 +4,7 @@
 
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QContextMenuEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QFrame,
@@ -35,6 +35,7 @@ class EmptyStateOverlay(QFrame):
 
     MIN_WIDTH: int = 320
     MAX_WIDTH: int = 460
+    focus_chain_changed = pyqtSignal()
 
     def __init__(self, viewport: Optional[QWidget], chapters_widget: "ChaptersWidget"):
         super().__init__(viewport)
@@ -127,6 +128,17 @@ class EmptyStateOverlay(QFrame):
         covers = getattr(tree, "covers", None)
         if covers is not None:
             covers.update_visibility()
+        self.focus_chain_changed.emit()
+
+    def get_focus_chain(self) -> List[QWidget]:
+        chain: List[QWidget] = []
+        for idx in range(self.filters_layout.count()):
+            row = self.filters_layout.itemAt(idx).widget()
+            button = row.findChild(QPushButton, "emptyStateResetBtn") if row is not None else None
+            if button is not None:
+                chain.append(button)
+        chain.append(self.reset_all_btn)
+        return chain
 
     def contextMenuEvent(self, event: Optional[QContextMenuEvent]) -> None:
         """Подавляет всплытие контекстного меню при клике по оверлею пустого состояния."""

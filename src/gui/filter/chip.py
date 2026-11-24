@@ -136,14 +136,15 @@ class TeamRowWidget(QToolButton):
         super().keyPressEvent(event)
 
     def paintEvent(self, event):
-        if self._hovered or self._kbd_focused:
+        keyboard_focus = self.property("keyboard_focus") == "true"
+        if self._hovered or keyboard_focus:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setBrush(QColor(get_row_hover_bg_color()))
             painter.setPen(Qt.PenStyle.NoPen)
             hover_rect = self.rect().adjusted(2, 0, -2, 0)
             painter.drawRoundedRect(hover_rect, 3, 3)
-            if self._kbd_focused:
+            if keyboard_focus:
                 painter.setPen(QColor(get_focus_outline_color()))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(hover_rect, 3, 3)
@@ -303,6 +304,7 @@ class BranchChipWidget(QToolButton):
         layout.addWidget(self.grid_widget, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.menu_button = ChipMenuButton(self)
+        self.menu_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.menu_button.setFixedSize(20, 20)
         self.menu_button.setIcon(get_svg_icon(SVG_CHEVRON_DOWN))
         self.menu_button.setIconSize(QSize(12, 12))
@@ -485,6 +487,27 @@ class BranchChipWidget(QToolButton):
             p = p.parent()
         return None
 
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        filter_widget = self._get_filter_widget()
+        if filter_widget:
+            chips = filter_widget.get_chips()
+            if chips:
+                anchor = chips[0]
+                target = anchor.nextInFocusChain() if forward else anchor.previousInFocusChain()
+                while target is not anchor:
+                    if (
+                        not filter_widget.isAncestorOf(target)
+                        and target.isVisible()
+                        and target.isEnabled()
+                        and target.focusPolicy() & Qt.FocusPolicy.TabFocus
+                    ):
+                        reason = Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason
+                        target.setFocus(reason)
+                        return True
+                    target = target.nextInFocusChain() if forward else target.previousInFocusChain()
+                return False
+        return super().focusNextPrevChild(forward)
+
     def keyPressEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.key() == Qt.Key.Key_Left:
@@ -499,6 +522,18 @@ class BranchChipWidget(QToolButton):
                     self.setFocus(Qt.FocusReason.ShortcutFocusReason)
                     event.accept()
                     return
+
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            filter_widget = self._get_filter_widget()
+            if filter_widget:
+                chips = [chip for chip in filter_widget.get_chips() if chip.isVisible() and chip.isEnabled()]
+                if self in chips and not event.modifiers():
+                    delta = -1 if event.key() == Qt.Key.Key_Left else 1
+                    target = chips[(chips.index(self) + delta) % len(chips)]
+                    target.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                    set_widget_property(target, "keyboard_focus", True)
+                event.accept()
+                return
 
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
@@ -611,8 +646,14 @@ class BranchChipWidget(QToolButton):
         self.popup.show()
         self.popup.raise_()
 
-        if from_keyboard and self.teams and isinstance(self.teams[0].container, TeamRowWidget):
-            self.teams[0].container.setFocus(Qt.FocusReason.TabFocusReason)
+        if from_keyboard:
+            for team in self.teams:
+                row = team.container
+                if isinstance(row, TeamRowWidget) and row.isVisible() and row.isEnabled():
+                    row.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                    if row.hasFocus():
+                        set_widget_property(row, "keyboard_focus", True)
+                    break
 
     def hideEvent(self, event):
         if self.popup and self.popup.isVisible():

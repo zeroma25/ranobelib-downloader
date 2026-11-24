@@ -218,6 +218,15 @@ class DownloadDialog(QDialog):
         footer_layout.addWidget(self.close_btn)
 
         dialog_layout.addLayout(footer_layout, 0)
+        self._apply_tab_order()
+
+    def _apply_tab_order(self) -> None:
+        chain = []
+        for step_widget in self._step_widgets.values():
+            chain.extend([step_widget.open_file_btn, step_widget.open_folder_btn])
+        chain.extend([self.toggle_log_btn, self.log_text, self.close_btn])
+        for first, second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(first, second)
 
     def _build_initial_steps(self) -> None:
         """Создание начального набора шагов."""
@@ -257,6 +266,8 @@ class DownloadDialog(QDialog):
         self.steps_layout.addWidget(widget)
 
         self._update_height_constraint()
+        if hasattr(self, "close_btn"):
+            self._apply_tab_order()
 
     def _on_step_updated(self, key: str, step: PipelineStep) -> None:
         """Слушатель обновлений шагов от контроллера: актуализация виджетов."""

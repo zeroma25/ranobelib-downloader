@@ -22,7 +22,7 @@ class SettingsSplitterHandle(QSplitterHandle):
         self.expand_button.setIcon(get_svg_icon(SVG_CHEVRON_LEFT))
         self.expand_button.setIconSize(QSize(14, 14))
         self.expand_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.expand_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.expand_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.expand_button.setToolTip("Показать настройки")
         self.expand_button.setAccessibleName("Показать панель настроек")
         self.expand_button.clicked.connect(splitter.expand_settings)
@@ -122,8 +122,8 @@ class SettingsSplitter(QSplitter):
         self.setHandleWidth(self._COLLAPSED_HANDLE_WIDTH if collapsed else self._NORMAL_HANDLE_WIDTH)
         handle = self.handle(1)
         handle.update_button_geometry()
-        handle.expand_button.setVisible(collapsed)
         self.widget(1).setEnabled(not collapsed)
+        handle.expand_button.setVisible(collapsed)
 
     def _apply_panel_width(self) -> None:
         if self._collapsed:

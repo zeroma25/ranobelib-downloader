@@ -102,6 +102,7 @@ class ChipReorderController:
             filter_widget.chips_container.setUpdatesEnabled(True)
 
         filter_widget._current_branch_order = [c.branch_id for c in filter_widget.get_chips()]
+        filter_widget._update_tab_stops()
         filter_widget._update_reset_button_state()
         filter_widget._update_nav_buttons()
         filter_widget.branch_order_changed.emit(list(filter_widget._current_branch_order))

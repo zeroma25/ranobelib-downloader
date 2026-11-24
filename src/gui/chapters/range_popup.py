@@ -5,7 +5,7 @@
 import time
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QKeyEvent,
@@ -58,6 +58,11 @@ class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
         )
         self.range_action.setText("Фильтр по диапазону глав")
         self.range_action.triggered.connect(self.range_clicked.emit)
+        button = self._get_range_button()
+        if button is not None:
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button.setAccessibleName(self.range_action.text())
+            button.installEventFilter(self)
         self.set_range_active(False)
         self.set_range_enabled(False)
         self.set_range_tooltip("Фильтр по диапазону глав (нет данных)")
@@ -89,11 +94,22 @@ class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
         """Обновляет всплывающую подсказку для иконки диапазона."""
         self.range_action.setToolTip(tooltip)
 
+    def eventFilter(self, watched, event):
+        if watched is self._range_button:
+            if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._range_button.click()
+                event.accept()
+                return True
+            if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut, QEvent.Type.DynamicPropertyChange):
+                self.update()
+        return super().eventFilter(watched, event)
+
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Отрисовывает поле ввода и рамку вокруг активной кнопки диапазона."""
+        """Отрисовывает поле и рамку активности или клавиатурного фокуса диапазона."""
         super().paintEvent(event)
-        if self.property("range_active") == "true":
-            btn = self._get_range_button()
+        btn = self._get_range_button()
+        keyboard_focus = btn is not None and btn.property("keyboard_focus") == "true"
+        if self.property("range_active") == "true" or keyboard_focus:
             if btn is not None and btn.isVisible():
                 painter = QPainter(self)
                 try:
@@ -103,8 +119,10 @@ class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
                     h = 16.0
                     target = QRectF(center.x() - w / 2.0, center.y() - h / 2.0, w, h)
                     tokens = get_current_tokens()
-                    color = tokens.accent if self.isEnabled() and btn.isEnabled() else tokens.text_disabled
-                    painter.setPen(QPen(QColor(color), 1.0))
+                    color = tokens.border_focus if keyboard_focus else tokens.accent
+                    if not self.isEnabled() or not btn.isEnabled():
+                        color = tokens.text_disabled
+                    painter.setPen(QPen(QColor(color), 2.0 if keyboard_focus else 1.0))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.drawRoundedRect(target, 2.0, 2.0)
                 finally:
@@ -114,7 +132,6 @@ class ChapterSearchLineEdit(CursorAdaptiveLineEdit):
         if event.key() == Qt.Key.Key_Escape:
             if self.text():
                 self.clear()
-            self.clearFocus()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -136,7 +153,7 @@ class ChapterRangePopup(QFrame):
         self.setObjectName("chapterRangePopup")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self._ordered_pairs: List[Tuple[str, str]] = []
         self._pair_to_idx: Dict[Tuple[str, str], int] = {}
@@ -252,7 +269,9 @@ class ChapterRangePopup(QFrame):
             self.hide()
             parent = self.parent()
             if parent and hasattr(parent, "search_input"):
-                parent.search_input.setFocus()
+                button = parent.search_input._get_range_button()
+                target = button if button is not None and button.isVisible() and button.isEnabled() else parent.search_input
+                target.setFocus(Qt.FocusReason.OtherFocusReason)
             event.accept()
             return
         super().keyPressEvent(event)

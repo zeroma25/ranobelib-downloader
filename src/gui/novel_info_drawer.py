@@ -531,14 +531,15 @@ class NovelInfoDrawer(QWidget):
             return False
 
         curr = QApplication.focusWidget()
+        reason = Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason
         if curr not in focusable:
             target = focusable[0] if forward else focusable[-1]
-            target.setFocus()
+            target.setFocus(reason)
             return True
 
         idx = focusable.index(curr)
         next_idx = (idx + 1) % len(focusable) if forward else (idx - 1) % len(focusable)
-        focusable[next_idx].setFocus()
+        focusable[next_idx].setFocus(reason)
         return True
 
     def ensure_active(self) -> None:

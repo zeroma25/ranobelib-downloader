@@ -52,6 +52,7 @@ class ChaptersWidget(QWidget):
 
     novel_selected = pyqtSignal(str)
     retry_requested = pyqtSignal()
+    focus_chain_changed = pyqtSignal()
 
     def __init__(self, cache: ChapterCache):
         super().__init__()
@@ -160,7 +161,7 @@ class ChaptersWidget(QWidget):
         self.search_input.range_clicked.connect(self._toggle_range_popup)
 
         search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        search_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        search_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         search_shortcut.activated.connect(self._focus_search_input)
 
         working_layout.addWidget(self.search_input)
@@ -271,6 +272,8 @@ class ChaptersWidget(QWidget):
         self.settings_widget.settings_changed.connect(self._update_download_summary)
         self.settings_widget.formats_changed.connect(self._update_download_summary)
         self.chapters_tree.stats_changed.connect(self._update_stats_label)
+        self.stacked_widget.currentChanged.connect(self._apply_tab_order)
+        self.empty_state_overlay.focus_chain_changed.connect(self._apply_tab_order)
         self._apply_tab_order()
         self._update_download_summary()
 
@@ -342,6 +345,7 @@ class ChaptersWidget(QWidget):
     def set_recent_novels(self, entries: List[Dict[str, str]]) -> None:
         """Передаёт последние новеллы на стартовую страницу."""
         self.start_page.set_recent_novels(entries)
+        self._apply_tab_order()
 
     def set_start_page_busy(self, busy: bool) -> None:
         """Синхронизирует флаг занятости контроллера со стартовой страницей."""
@@ -429,7 +433,7 @@ class ChaptersWidget(QWidget):
         self.range_popup.move(x, y)
         self.range_popup.show()
         self.range_popup.raise_()
-        self.range_popup.setFocus()
+        self.range_popup.from_vol_combo.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_range_changed(self, from_idx: int, to_idx: int) -> None:
         """Обработчик изменения диапазона глав в попапе."""
@@ -896,28 +900,49 @@ class ChaptersWidget(QWidget):
         if hasattr(self, "settings_widget") and hasattr(self.settings_widget, "update_download_summary"):
             self.settings_widget.update_download_summary(novel_loaded, self._selected_chapters_count)
 
+    def get_focus_chain(self) -> List[QWidget]:
+        """Возвращает полный визуальный маршрут текущей страницы и настроек."""
+        if self.is_working_page():
+            chain = self.filter_widget.get_focus_chain()
+            chain.append(self.search_input)
+            range_button = self.search_input._get_range_button()
+            if range_button is not None:
+                chain.append(range_button)
+            chain.extend([self.select_all_button, self.select_default_button, self.deselect_all_button])
+            if self.empty_state_overlay.isHidden():
+                chain.append(self.chapters_tree)
+            else:
+                chain.extend(self.empty_state_overlay.get_focus_chain())
+        else:
+            chain = [self.start_page.retry_button, *self.start_page.recent_buttons]
+        chain.append(self.splitter.handle(1).expand_button)
+        chain.extend(self.settings_widget.get_focus_chain())
+        return chain
+
     def _apply_tab_order(self) -> None:
-        """Устанавливает явный порядок перехода по Tab: filter_widget -> search_input -> chapters_tree -> settings_widget."""
-        try:
-            last_filter_widget = None
-            for w in self.filter_widget.get_focus_chain():
-                if w:
-                    if last_filter_widget and last_filter_widget.window() == w.window():
-                        QWidget.setTabOrder(last_filter_widget, w)
-                    last_filter_widget = w
-
-            current = last_filter_widget or self.filter_widget
-            if self.search_input and current.window() == self.search_input.window():
-                QWidget.setTabOrder(current, self.search_input)
-                current = self.search_input
-
-            if self.chapters_tree and current.window() == self.chapters_tree.window():
-                QWidget.setTabOrder(current, self.chapters_tree)
-                current = self.chapters_tree
-
-            for w in self.settings_widget.get_focus_chain():
-                if w and current.window() == w.window():
-                    QWidget.setTabOrder(current, w)
-                    current = w
-        except Exception:
-            pass
+        """Синхронизирует Tab при смене страницы и динамических действий."""
+        tree_available = (
+            self.is_working_page()
+            and self.empty_state_overlay.isHidden()
+            and self.chapters_tree.topLevelItemCount() > 0
+        )
+        self.chapters_tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus if tree_available else Qt.FocusPolicy.NoFocus)
+        chain = self.get_focus_chain()
+        anchor = self.previousInFocusChain()
+        while anchor is not self and (
+            not anchor.focusPolicy() & Qt.FocusPolicy.TabFocus or self.isAncestorOf(anchor)
+        ):
+            anchor = anchor.previousInFocusChain()
+        if anchor is not self:
+            chain = [anchor, *chain]
+        for first, second in zip(chain, chain[1:]):
+            if first.window() == second.window():
+                QWidget.setTabOrder(first, second)
+        if self.chapters_tree.hasFocus() and not tree_available:
+            targets = self.empty_state_overlay.get_focus_chain() + [self.search_input]
+            targets.extend(self.settings_widget.get_focus_chain())
+            for target in targets:
+                if target.isVisible() and target.isEnabled() and target.focusPolicy() & Qt.FocusPolicy.TabFocus:
+                    target.setFocus(Qt.FocusReason.OtherFocusReason)
+                    break
+        self.focus_chain_changed.emit()

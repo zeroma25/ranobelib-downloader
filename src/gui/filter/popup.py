@@ -7,7 +7,7 @@ from typing import Any, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter
-from PyQt6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ..branch_visual import (
     BADGE_HEIGHT,
@@ -23,6 +23,7 @@ from ..branch_visual import (
 )
 from ..floating import FLOATING_SHADOW_PADDING, paint_floating_card
 from ..theme import get_current_tokens
+from ..utils import set_widget_property
 from .models import (
     CHIP_HEIGHT,
     GRID_GAP,
@@ -125,6 +126,10 @@ class BranchTeamsPopup(QFrame):
             self.chip.none_btn.set_hovered(none_hover)
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self._move_keyboard_focus(event.key() == Qt.Key.Key_Down)
+            event.accept()
+            return True
         if event.type() in (QEvent.Type.MouseMove, QEvent.Type.Enter):
             if _is_team_row(watched):
                 for team in self.chip.teams:
@@ -156,19 +161,26 @@ class BranchTeamsPopup(QFrame):
         self._clear_hover_states()
         super().leaveEvent(event)
 
+    def _move_keyboard_focus(self, forward: bool) -> None:
+        if forward:
+            self.focusNextChild()
+        else:
+            self.focusPreviousChild()
+        focused = QApplication.focusWidget()
+        if focused is not None and focused.window() == self:
+            set_widget_property(focused, "keyboard_focus", True)
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self.hide()
             if self.chip:
-                self.chip.setFocus()
+                self.chip.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                if self.chip.hasFocus():
+                    set_widget_property(self.chip, "keyboard_focus", True)
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Down:
-            self.focusNextChild()
-            event.accept()
-            return
-        elif event.key() == Qt.Key.Key_Up:
-            self.focusPreviousChild()
+        elif event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self._move_keyboard_focus(event.key() == Qt.Key.Key_Down)
             event.accept()
             return
         super().keyPressEvent(event)

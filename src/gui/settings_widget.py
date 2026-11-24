@@ -188,7 +188,7 @@ class SettingsWidget(QWidget):
             "Одновременная загрузка от 1 до 4 глав. 1 поток - последовательная загрузка."
         )
         threads_label.setToolTip(self.chapter_download_threads_combo.toolTip())
-        self.chapter_download_threads_combo.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.chapter_download_threads_combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.chapter_download_threads_combo.setSizeAdjustPolicy(ThemedComboBox.SizeAdjustPolicy.AdjustToContents)
         self.chapter_download_threads_combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         for count in range(1, MAX_CHAPTER_DOWNLOAD_THREADS + 1):
@@ -217,7 +217,7 @@ class SettingsWidget(QWidget):
             pointing_hand=True,
         )
         self.clear_cache_button.setAccessibleName("Очистить кэш")
-        self.clear_cache_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.clear_cache_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.clear_cache_button.clicked.connect(self._show_clear_cache_menu)
 
         cache_layout.addWidget(self.clear_cache_button)
@@ -248,7 +248,7 @@ class SettingsWidget(QWidget):
         self.image_optimization_combo = ThemedComboBox()
         self.image_optimization_combo.setObjectName("imageOptimizationCombo")
         self.image_optimization_combo.setAccessibleName("Режим оптимизации изображений")
-        self.image_optimization_combo.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.image_optimization_combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.image_optimization_combo.setSizeAdjustPolicy(ThemedComboBox.SizeAdjustPolicy.AdjustToContents)
         self.image_optimization_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         for mode, (label, _, _) in IMAGE_OPTIMIZATION_MODES.items():
@@ -329,7 +329,7 @@ class SettingsWidget(QWidget):
             btn = QPushButton(format_name)
             btn.setObjectName("formatChip")
             btn.setCheckable(True)
-            btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(creator_cls.description or format_name)
             btn.setFixedSize(70, 28)
