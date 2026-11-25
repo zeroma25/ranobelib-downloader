@@ -15,6 +15,10 @@ from urllib.parse import urlsplit, urlunsplit
 logger = logging.getLogger(__name__)
 
 
+class OperationCancelledError(Exception):
+    """Исключение, выбрасываемое при отмене операции."""
+
+
 def _deep_freeze(value: Any) -> Any:
     """Рекурсивно преобразует словари в MappingProxyType, а списки/множества в кортежи."""
     if isinstance(value, (dict, Mapping)):

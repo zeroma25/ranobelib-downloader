@@ -126,7 +126,7 @@ class MainWindow(QMainWindow):
         self.statusbar = QStatusBar()
         self.setStatusBar(self.statusbar)
         self.statusbar.showMessage(
-            "Инициализация API..." if not self.auth_manager.is_api_ready()
+            "Определение адреса API..." if not self.auth_manager.is_api_ready()
             else "Проверка сохранённой сессии..." if self.auth_manager.is_restoring_session()
             else "Готов к работе"
         )

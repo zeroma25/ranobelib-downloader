@@ -22,13 +22,15 @@ from requests.auth import AuthBase
 
 from .api_discovery import (
     APIEndpoint,
+    APIEndpointManager,
     DEFAULT_API_BASE_URL,
-    DiscoveryCancelledError,
     SITE_URL,
     https_origin,
-    resolve_api_endpoint,
 )
-from .events import ContextEventSink, NetworkRetryEvent, NetworkWaitEvent, SafeEventSink, ensure_operation_id
+from .events import (
+    ContextEventSink, NetworkRetryEvent, NetworkWaitEvent, OperationCancelledError,
+    SafeEventSink, ensure_operation_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +108,6 @@ class TokenSafeSession(requests.Session):
         if self._request_commit is not None:
             self._request_commit()
         return super().send(request, **kwargs)
-
-
-class OperationCancelledError(Exception):
-    """Исключение, выбрасываемое при отмене операции."""
 
 
 class _RequestAuthChanged(Exception):
@@ -407,12 +405,7 @@ class RanobeLibAPI:
     """Класс для работы с API RanobeLIB"""
 
     def __init__(self):
-        self._endpoint = APIEndpoint(DEFAULT_API_BASE_URL, "default")
-        self._endpoint_init_lock = threading.Lock()
-        self._endpoint_initialized = False
-        self._endpoint_cache_path: Optional[str] = None
-        self._endpoint_recovery_attempted = False
-        self._previous_api_base_url: Optional[str] = None
+        self._endpoints = APIEndpointManager()
         self.site_url = SITE_URL
         
         self._local = threading.local()
@@ -457,7 +450,7 @@ class RanobeLibAPI:
 
     @property
     def api_base_url(self) -> str:
-        return self._endpoint.base_url
+        return self._endpoints.current.base_url
 
     @property
     def api_url(self) -> str:
@@ -471,109 +464,56 @@ class RanobeLibAPI:
         self, cache_path: Optional[str] = None, *,
         on_discovery_start: Optional[Callable[[], None]] = None,
     ) -> APIEndpoint:
-        """Однократное обнаружение API до авторизации и запуска загрузок."""
-        while not self._endpoint_init_lock.acquire(timeout=0.1):
-            if self.cancellation_event.is_set():
-                raise OperationCancelledError("Операция отменена")
-        try:
-            if self.cancellation_event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            if self._endpoint_initialized:
-                return self._endpoint
-            try:
-                endpoint = resolve_api_endpoint(
-                    self.cancellation_event, cache_path, on_discovery_start=on_discovery_start
-                )
-            except DiscoveryCancelledError as exc:
-                raise OperationCancelledError("Операция отменена") from exc
-            if self.cancellation_event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            self._endpoint = endpoint
-            self._endpoint_cache_path = cache_path
-            self._endpoint_initialized = True
-            if endpoint.source != "cache":
-                logger.info(
-                    "Адрес API: %s (источник: %s)",
-                    endpoint.base_url,
-                    {"site": "сайт", "default": "адрес по умолчанию"}.get(endpoint.source, endpoint.source),
-                )
-            return endpoint
-        finally:
-            self._endpoint_init_lock.release()
-
-    def _current_api_url(self, url: str) -> str:
-        previous = self._previous_api_base_url
-        if previous and (url == previous or url.startswith((previous + "/", previous + "?"))):
-            return self.api_base_url + url[len(previous):]
-        return url
-
-    def _recover_api_url(self, url: str, failed_endpoint: APIEndpoint, event: threading.Event) -> Optional[str]:
-        """Одна попытка восстановления за запуск; остальные потоки используют её результат."""
-        base = failed_endpoint.base_url
-        if not self._endpoint_initialized or not (url == base or url.startswith((base + "/", base + "?"))):
-            return None
-        while not self._endpoint_init_lock.acquire(timeout=0.1):
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-        try:
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            if self._endpoint is not failed_endpoint:
-                return self._current_api_url(url) if self._previous_api_base_url == base else None
-            if self._endpoint_recovery_attempted:
-                return None
-            self._endpoint_recovery_attempted = True
-            logger.warning("API недоступен. Выполняется досрочное обнаружение адреса...")
-            try:
-                endpoint = resolve_api_endpoint(event, self._endpoint_cache_path, force_discovery=True)
-            except DiscoveryCancelledError as exc:
-                raise OperationCancelledError("Операция отменена") from exc
-            except requests.RequestException as exc:
-                if event.is_set():
-                    raise OperationCancelledError("Операция отменена") from exc
-                logger.warning("Не удалось восстановить API: %s", exc)
-                return None
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена")
-            self._previous_api_base_url = base
-            self._endpoint = endpoint
-            logger.info("Адрес API после восстановления: %s", endpoint.base_url)
-            return self.api_base_url + url[len(base):]
-        finally:
-            self._endpoint_init_lock.release()
+        """Однократная настройка безопасного адреса API до авторизации и загрузок."""
+        return self._endpoints.initialize(
+            self.cancellation_event, cache_path, on_discovery_start=on_discovery_start,
+        )
 
     def _request_with_recovery(
         self, url: str, *args, retry: bool, event_sink=None, operation_id=None, **kwargs,
     ):
         """Восстановление после обычных повторов применяется только к транспортным ошибкам GET."""
         event = kwargs.get("cancel_event") or self.cancellation_event
-        failed_endpoint = self._endpoint
-        url = self._current_api_url(url)
         perform_request = self._perform_request
         if event_sink is not None:
             perform_request = partial(perform_request, event_sink=event_sink, operation_id=operation_id)
-        try:
-            if retry:
-                return self._retry_request(
-                    perform_request, url, *args,
-                    event_sink=event_sink, operation_id=operation_id, **kwargs,
-                )
-            return perform_request(url, *args, **kwargs)
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            if event.is_set():
-                raise OperationCancelledError("Операция отменена") from exc
-            failed_url = getattr(getattr(exc, "request", None), "url", None) or getattr(exc, "_api_get_failure", None)
-            if (not getattr(exc, "_api_get_failure", None)
-                    or isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError))
-                    or https_origin(failed_url) != failed_endpoint.origin):
-                raise
-            recovered = self._recover_api_url(url, failed_endpoint, event)
-            if recovered is None:
-                raise
-            return perform_request(recovered, *args, **kwargs)
+        original_error = None
+        while True:
+            failed_endpoint = self._endpoints.current
+            url = self._endpoints.current_url(url)
+            try:
+                if retry:
+                    return self._retry_request(
+                        perform_request, url, *args,
+                        event_sink=event_sink, operation_id=operation_id, **kwargs,
+                    )
+                return perform_request(url, *args, **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена") from exc
+                failed_endpoint = getattr(exc, "_api_get_endpoint", failed_endpoint)
+                failed_url = getattr(getattr(exc, "request", None), "url", None) or getattr(exc, "_api_get_failure", None)
+                if (not getattr(exc, "_api_get_failure", None)
+                        or isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError))
+                        or https_origin(failed_url) != failed_endpoint.origin):
+                    raise
+                if original_error is None:
+                    original_error = exc
+                recovered = self._endpoints.recover(exc._api_get_failure, failed_endpoint, event)
+                if recovered is None:
+                    raise original_error
+                url = recovered
+                retry = False
+
+    def _confirm_api_response(self, response: requests.Response, data: Any, event: threading.Event) -> None:
+        endpoint = getattr(response, "_api_endpoint", None)
+        payload = data.get("data") if isinstance(data, dict) else None
+        if response.status_code != 200 or not isinstance(payload, (dict, list)) or payload == {}:
+            return
+        self._endpoints.confirm(endpoint, response.url, event)
 
     def _allows_bearer(self, url: str) -> bool:
-        return may_send_bearer(url, self._endpoint.origin)
+        return may_send_bearer(url, self._endpoints.current.origin)
 
     def _build_session(self) -> requests.Session:
         s = TokenSafeSession(self._allows_bearer)
@@ -1164,11 +1104,11 @@ class RanobeLibAPI:
         **get_kwargs: Any,
     ) -> requests.Response:
         """Полное чтение ответа с кооперативной отменой и сохранением семантики JSON в Requests."""
+        endpoint, url = self._endpoints.snapshot(url, cancel_event)
         response = None
         try:
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
-            url = self._current_api_url(url)
             context = self._request_session(reservation, cancel_event) if reservation is not None else nullcontext(session)
             with context as request_session:
                 response = request_session.get(url, stream=True, **get_kwargs)
@@ -1193,11 +1133,13 @@ class RanobeLibAPI:
 
             response._content = bytes(content)
             response._content_consumed = True
+            response._api_endpoint = endpoint
             return response
         except requests.exceptions.RequestException as exc:
             if cancel_event.is_set():
                 raise OperationCancelledError("Операция отменена")
             setattr(exc, "_api_get_failure", url)
+            setattr(exc, "_api_get_endpoint", endpoint)
             raise
         finally:
             if response is not None:
@@ -1252,7 +1194,7 @@ class RanobeLibAPI:
         wait_kwargs = {"event_sink": event_sink, "operation_id": operation_id} if event_sink is not None else {}
         with _NetworkWaitReporter(event_sink, operation_id) as reporter:
             while True:
-                current_url = self._current_api_url(url)
+                current_url = self._endpoints.current_url(url)
                 with self._token_lock:
                     token = auth_token if auth_token is not None else self._token
                     generation, epoch = self._token_generation, self._auth_epoch
@@ -1304,7 +1246,7 @@ class RanobeLibAPI:
         if event.is_set():
             raise OperationCancelledError("Операция отменена")
 
-        url = self._current_api_url(url)
+        url = self._endpoints.current_url(url)
         path = urlparse(url).path
         key = (
             url, str((params or {}).get("volume")), str((params or {}).get("number")),
@@ -1313,7 +1255,7 @@ class RanobeLibAPI:
         with self._anonymous_lock:
             allow_anonymous = (
                 allow_anonymous_fallback and anonymous_validator is not None and auth_token is None
-                and https_origin(url) == self._endpoint.origin
+                and https_origin(url) == self._endpoints.current.origin
                 and path.startswith(urlparse(self.api_url).path) and path.endswith("/chapter")
                 and key not in self._anonymous_denied
             )
@@ -1349,6 +1291,9 @@ class RanobeLibAPI:
                     )
                 except _RequestAuthChanged:
                     continue
+                except OperationCancelledError:
+                    limiter.release(req_id)
+                    raise
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
 
@@ -1409,11 +1354,16 @@ class RanobeLibAPI:
                     continue
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
-                if anonymous and not anonymous_validator(data):
+                accepted = not anonymous or anonymous_validator(data)
+                if not accepted:
                     reject_anonymous()
                     allow_anonymous = False
                     if self.get_token():
                         continue
+                if event.is_set():
+                    raise OperationCancelledError("Операция отменена")
+                if accepted:
+                    self._confirm_api_response(response, data, event)
                 if event.is_set():
                     raise OperationCancelledError("Операция отменена")
                 return data

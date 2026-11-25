@@ -486,7 +486,7 @@ class AuthManager(QObject):
         return tasks
 
     def _load_saved_token(self):
-        """Инициализация API и восстановление сохранённой сессии."""
+        """Определение адреса API и восстановление сохранённой сессии."""
         if self._is_shutting_down() or self.token_validate_worker is not None:
             return
         self._api_initialization_error = None
@@ -497,7 +497,7 @@ class AuthManager(QObject):
         self.token_validate_worker.api_initialization_failed.connect(self._on_api_initialization_failed)
         self.token_validate_worker.token_validated.connect(self._on_token_validated)
         self.token_validate_worker.finished.connect(self._on_token_worker_finished)
-        self.status_message.emit("Инициализация API...", 0)
+        self.status_message.emit("Определение адреса API...", 0)
         self.auth_changed.emit()
         self.token_validate_worker.start()
 
@@ -507,7 +507,7 @@ class AuthManager(QObject):
         if worker is None or worker is not self.token_validate_worker or self._is_shutting_down():
             return
         self._restoring_session = False
-        self._api_initialization_error = f"Ошибка инициализации API: {message}"
+        self._api_initialization_error = f"Не удалось определить адрес API: {message}"
         self.status_message.emit(
             f"{self._api_initialization_error}. Нажмите кнопку профиля или загрузки для повтора.", 0
         )
@@ -790,7 +790,7 @@ class AuthManager(QObject):
         if self._api_initialization_error is not None:
             self._load_saved_token()
         else:
-            self.status_message.emit("Инициализация API, подождите...", 3000)
+            self.status_message.emit("Определение адреса API, подождите...", 3000)
         return False
 
     def is_restoring_session(self) -> bool:
@@ -985,8 +985,8 @@ class AuthManager(QObject):
         if not self.is_api_ready():
             button.setEnabled(self._api_initialization_error is not None and self.token_validate_worker is None)
             button.setToolTip(
-                f"{self._api_initialization_error}\nНажмите, чтобы повторить инициализацию API"
-                if self._api_initialization_error is not None else "Инициализация API..."
+                f"{self._api_initialization_error}\nНажмите, чтобы повторно определить адрес API"
+                if self._api_initialization_error is not None else "Определение адреса API..."
             )
             return
         button.setEnabled(True)

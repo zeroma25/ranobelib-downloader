@@ -1,5 +1,5 @@
 """
-Определение адреса API из скриптов официального сайта.
+Определение и управление адресом API из скриптов официального сайта.
 """
 
 import json
@@ -9,13 +9,15 @@ import re
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
-from typing import Callable, Optional
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Callable, Iterator, Optional
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
 
+from .events import OperationCancelledError
 from .settings import USER_DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -23,14 +25,13 @@ logger = logging.getLogger(__name__)
 SITE_URL = "https://ranobelib.me"
 DEFAULT_API_BASE_URL = "https://api.cdnlibs.org/api"
 TRUSTED_SCRIPT_ORIGINS = frozenset({SITE_URL})
-PROBE_PATH = "/constants?fields%5B%5D=types&fields%5B%5D=status"
 DISCOVERY_TIMEOUT = 20.0
 API_CACHE_TTL = 3 * 24 * 60 * 60
 MAX_SCRIPTS = 8
 MAX_HTML_BYTES = 512 * 1024
 MAX_SCRIPT_BYTES = 4 * 1024 * 1024
-MAX_JSON_BYTES = 1024 * 1024
 MAX_API_ADDRESSES = 5
+MAX_API_RECOVERY_ATTEMPTS = MAX_API_ADDRESSES + 2
 
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _API_PATH_RE = re.compile(r"/api(?:/[a-zA-Z0-9_-]+)*")
@@ -47,6 +48,7 @@ _JS_IMPORT_RE = re.compile(
 class APIEndpoint:
     base_url: str
     source: str
+    discovered_at: float = field(default=0, compare=False)
 
     @property
     def origin(self) -> Optional[str]:
@@ -151,26 +153,6 @@ def _discover_candidate(fetch) -> str:
     raise requests.RequestException("Базовый адрес API не найден в скриптах сайта")
 
 
-def _validate_constants(text: str) -> None:
-    payload = json.loads(text)
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, dict):
-        raise ValueError("Некорректный ответ API со справочниками")
-    for key in ("types", "status"):
-        values = data.get(key)
-        if not isinstance(values, list) or not values or not all(
-            isinstance(item, dict)
-            and type(item.get("id")) is int
-            and isinstance(item.get("label"), str)
-            and isinstance(item.get("site_ids"), list)
-            and all(type(site_id) is int for site_id in item["site_ids"])
-            for item in values
-        ):
-            raise ValueError("Неожиданная структура справочников API")
-        if not any(3 in item["site_ids"] for item in values):
-            raise ValueError("В справочниках API отсутствуют данные для RanobeLIB")
-
-
 def _timestamp(value) -> float:
     return value if type(value) in (int, float) and 0 < value <= time.time() else 0
 
@@ -216,18 +198,17 @@ def _load_cache(path: str) -> Optional[dict]:
         return None
 
 
-def _remember_address(cache: dict, base_url: str, *, discovered: bool) -> None:
+def _remember_address(cache: dict, base_url: str) -> None:
     now = time.time()
     cache["active_url"] = base_url
-    if discovered:
-        cache["checked_at"] = now
     cache["addresses"] = [
         {"base_url": base_url, "last_success_at": now},
         *(entry for entry in cache["addresses"] if entry["base_url"] != base_url),
     ][:MAX_API_ADDRESSES]
 
 
-def _save_cache(path: str, cache: dict) -> None:
+def _save_cache(path: str, cache: dict, cancel: threading.Event) -> None:
+    _check_cancel(cancel)
     record = {"version": 2, "site_url": SITE_URL, **cache}
     tmp_path = None
     try:
@@ -238,6 +219,7 @@ def _save_cache(path: str, cache: dict) -> None:
             json.dump(record, file)
             file.flush()
             os.fsync(file.fileno())
+        _check_cancel(cancel)
         os.replace(tmp_path, path)
     except OSError as exc:
         logger.warning("Не удалось сохранить кэш адреса API: %s", exc)
@@ -249,119 +231,228 @@ def _save_cache(path: str, cache: dict) -> None:
                 pass
 
 
+def confirm_api_endpoint(
+    endpoint: APIEndpoint, cancel: threading.Event, cache_path: Optional[str] = None,
+) -> None:
+    """Сохраняет адрес только после принятого ответа реального запроса к API."""
+    _check_cancel(cancel)
+    base_url = normalize_api_base_url(endpoint.base_url)
+    path = cache_path if cache_path is not None else os.path.join(USER_DATA_DIR, "api_endpoint.json")
+    cache = _load_cache(path) or {"active_url": None, "checked_at": 0, "addresses": []}
+    _remember_address(cache, base_url)
+    if endpoint.source == "site":
+        cache["checked_at"] = _timestamp(endpoint.discovered_at)
+    _check_cancel(cancel)
+    _save_cache(path, cache, cancel)
+
+
 def resolve_api_endpoint(
     cancel: threading.Event, cache_path: Optional[str] = None,
     on_discovery_start: Optional[Callable[[], None]] = None, *,
     force_discovery: bool = False,
+    excluded_urls: Optional[set[str]] = None,
+    allow_discovery: bool = True,
 ) -> APIEndpoint:
-    """Использует проверенный адрес из JSON-кэша или обнаруживает API на сайте."""
+    """Выбирает безопасный адрес, не проверяя ненужные для загрузки маршруты API."""
     _check_cancel(cancel)
     path = cache_path if cache_path is not None else os.path.join(USER_DATA_DIR, "api_endpoint.json")
     cache = _load_cache(path) or {"active_url": None, "checked_at": 0, "addresses": []}
     active = cache["active_url"]
+    excluded = set(excluded_urls or ())
     age = time.time() - cache["checked_at"]
-    if not force_discovery and active and cache["checked_at"] > 0 and 0 <= age < API_CACHE_TTL:
+    if (not force_discovery and active and active not in excluded
+            and cache["checked_at"] > 0 and 0 <= age < API_CACHE_TTL):
         _check_cancel(cancel)
         return APIEndpoint(active, "cache")
-    _check_cancel(cancel)
-    if on_discovery_start is not None:
-        on_discovery_start()
-    deadline = time.monotonic() + DISCOVERY_TIMEOUT
-    with requests.Session() as session:
-        session.trust_env = False
-        session.auth = None
-        session.headers.pop("Authorization", None)
-        session.headers.pop("Cookie", None)
-        session.headers.update(
-            {
-                "User-Agent": "Mozilla/5.0",
-                "Origin": SITE_URL,
-                "Referer": SITE_URL + "/",
-                "Site-Id": "3",
-                "Accept": "application/json, text/html, */*",
-            }
-        )
+    if allow_discovery:
+        _check_cancel(cancel)
+        if on_discovery_start is not None:
+            on_discovery_start()
+        deadline = time.monotonic() + DISCOVERY_TIMEOUT
+        with requests.Session() as session:
+            session.trust_env = False
+            session.auth = None
+            session.headers.pop("Authorization", None)
+            session.headers.pop("Cookie", None)
+            session.headers.update(
+                {
+                    "User-Agent": "Mozilla/5.0",
+                    "Origin": SITE_URL,
+                    "Referer": SITE_URL + "/",
+                    "Site-Id": "3",
+                    "Accept": "text/html, application/javascript, */*",
+                }
+            )
 
-        def fetch(url: str, max_bytes: int, redirects: bool = True) -> tuple[str, str]:
-            origin = https_origin(url)
-            if origin is None:
-                raise requests.RequestException("Небезопасный URL для обнаружения API")
-            for attempt in range(4):
-                _check_cancel(cancel)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise requests.Timeout("Превышено время обнаружения API")
-                session.cookies.clear()
-                with session.get(
-                    url, timeout=(min(3.0, remaining), min(5.0, remaining)),
-                    stream=True, allow_redirects=False,
-                ) as response:
+            def fetch(url: str, max_bytes: int) -> tuple[str, str]:
+                origin = https_origin(url)
+                if origin is None:
+                    raise requests.RequestException("Небезопасный URL для определения адреса API")
+                for attempt in range(4):
                     _check_cancel(cancel)
-                    if 300 <= response.status_code < 400:
-                        target = urljoin(url, response.headers.get("Location", ""))
-                        if (
-                            not redirects or attempt == 3 or not response.headers.get("Location")
-                            or https_origin(target) != origin
-                        ):
-                            raise requests.RequestException("Небезопасное перенаправление при обнаружении API")
-                        url = target
-                        continue
-                    response.raise_for_status()
-                    if response.status_code != 200:
-                        raise requests.RequestException("Неожиданный статус ответа при обнаружении API")
-                    body = bytearray()
-                    for chunk in response.iter_content(16 * 1024):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise requests.Timeout("Превышено время определения адреса API")
+                    session.cookies.clear()
+                    with session.get(
+                        url, timeout=(min(3.0, remaining), min(5.0, remaining)),
+                        stream=True, allow_redirects=False,
+                    ) as response:
                         _check_cancel(cancel)
-                        if time.monotonic() >= deadline:
-                            raise requests.Timeout("Превышено время обнаружения API")
-                        if len(body) + len(chunk) > max_bytes:
-                            raise requests.RequestException("Ответ при обнаружении API превышает допустимый размер")
-                        body.extend(chunk)
-                    _check_cancel(cancel)
-                    return body.decode("utf-8"), url
-            raise requests.RequestException("Слишком много перенаправлений при обнаружении API")
+                        if 300 <= response.status_code < 400:
+                            target = urljoin(url, response.headers.get("Location", ""))
+                            if (
+                                attempt == 3 or not response.headers.get("Location")
+                                or https_origin(target) != origin
+                            ):
+                                raise requests.RequestException("Небезопасное перенаправление при определении адреса API")
+                            url = target
+                            continue
+                        response.raise_for_status()
+                        if response.status_code != 200:
+                            raise requests.RequestException("Неожиданный статус ответа при определении адреса API")
+                        body = bytearray()
+                        for chunk in response.iter_content(16 * 1024):
+                            _check_cancel(cancel)
+                            if time.monotonic() >= deadline:
+                                raise requests.Timeout("Превышено время определения адреса API")
+                            if len(body) + len(chunk) > max_bytes:
+                                raise requests.RequestException("Ответ при определении адреса API превышает допустимый размер")
+                            body.extend(chunk)
+                        _check_cancel(cancel)
+                        return body.decode("utf-8"), url
+                raise requests.RequestException("Слишком много перенаправлений при определении адреса API")
 
-        attempted = set()
-
-        def temporary_active_failure(exc, base_url) -> bool:
-            response = getattr(exc, "response", None)
-            return base_url == active and response is not None and response.status_code in (401, 403, 429)
-
-        try:
-            base_url = _discover_candidate(fetch)
-            attempted.add(base_url)
-            text, _ = fetch(base_url + PROBE_PATH, MAX_JSON_BYTES, redirects=False)
-            _validate_constants(text)
-            _check_cancel(cancel)
-            _remember_address(cache, base_url, discovered=True)
-            _save_cache(path, cache)
-            return APIEndpoint(base_url, "site")
-        except (requests.RequestException, ValueError, RecursionError) as exc:
-            logger.warning("Не удалось обнаружить API, используется резервный адрес: %s", exc)
-            if attempted and temporary_active_failure(exc, base_url):
-                _check_cancel(cancel)
-                return APIEndpoint(active, "cache")
-
-        candidates = [(entry["base_url"], "cache") for entry in cache["addresses"]]
-        candidates.append((DEFAULT_API_BASE_URL, "default"))
-        for base_url, source in candidates:
-            _check_cancel(cancel)
-            if base_url in attempted:
-                continue
-            attempted.add(base_url)
-            deadline = time.monotonic() + DISCOVERY_TIMEOUT
             try:
-                text, _ = fetch(base_url + PROBE_PATH, MAX_JSON_BYTES, redirects=False)
-                _validate_constants(text)
+                base_url = _discover_candidate(fetch)
+                _check_cancel(cancel)
+                if base_url not in excluded:
+                    return APIEndpoint(base_url, "site", discovered_at=time.time())
+                logger.debug("Адрес API с сайта уже отказал в текущем запуске: %s", base_url)
             except (requests.RequestException, ValueError, RecursionError) as exc:
-                if temporary_active_failure(exc, base_url):
-                    _check_cancel(cancel)
-                    return APIEndpoint(active, "cache")
-                logger.debug("Резервный API %s недоступен: %s", base_url, exc)
-                continue
-            _check_cancel(cancel)
-            _remember_address(cache, base_url, discovered=False)
-            _save_cache(path, cache)
+                logger.warning("Не удалось получить адрес API с сайта: %s", exc)
+
+    candidates = [(entry["base_url"], "cache") for entry in cache["addresses"]]
+    candidates.append((DEFAULT_API_BASE_URL, "default"))
+    for base_url, source in candidates:
+        _check_cancel(cancel)
+        try:
+            base_url = normalize_api_base_url(base_url)
+        except ValueError:
+            continue
+        if base_url not in excluded:
             return APIEndpoint(base_url, source)
     _check_cancel(cancel)
-    raise requests.RequestException("Не удалось найти доступный API: адрес сайта и резервные адреса не работают")
+    raise requests.RequestException("Не удалось подобрать адрес API: все известные адреса уже недоступны")
+
+
+class APIEndpointManager:
+    """Состояние, подтверждение и восстановление адреса одного экземпляра API."""
+
+    def __init__(self):
+        self._endpoint = APIEndpoint(DEFAULT_API_BASE_URL, "default")
+        self._initialized = False
+        self._cache_path: Optional[str] = None
+        self._confirmed: Optional[APIEndpoint] = None
+        self._recovery_attempted = False
+        self._failed: set[str] = set()
+        self._previous: tuple[str, ...] = ()
+        self._lock = threading.Lock()
+
+    @property
+    def current(self) -> APIEndpoint:
+        return self._endpoint
+
+    @property
+    def initialized(self) -> bool:
+        return self._initialized
+
+    @contextmanager
+    def _locked(self, cancel: threading.Event) -> Iterator[None]:
+        try:
+            while not self._lock.acquire(timeout=0.1):
+                _check_cancel(cancel)
+            try:
+                _check_cancel(cancel)
+                yield
+            finally:
+                self._lock.release()
+        except DiscoveryCancelledError as exc:
+            raise OperationCancelledError("Операция отменена") from exc
+
+    def initialize(
+        self, cancel: threading.Event, cache_path: Optional[str] = None, *,
+        on_discovery_start: Optional[Callable[[], None]] = None,
+    ) -> APIEndpoint:
+        with self._locked(cancel):
+            if not self._initialized:
+                endpoint = resolve_api_endpoint(cancel, cache_path, on_discovery_start=on_discovery_start)
+                _check_cancel(cancel)
+                self._endpoint, self._cache_path, self._initialized = endpoint, cache_path, True
+                if endpoint.source != "cache":
+                    logger.info(
+                        "Адрес API определён: %s (источник: %s)", endpoint.base_url,
+                        {"site": "сайт", "default": "адрес по умолчанию"}.get(endpoint.source, endpoint.source),
+                    )
+            return self._endpoint
+
+    def current_url(self, url: str) -> str:
+        base = self._endpoint.base_url
+        for previous in sorted((base, *self._previous), key=len, reverse=True):
+            if url == previous or url.startswith((previous + "/", previous + "?")):
+                return base + url[len(previous):]
+        return url
+
+    def snapshot(self, url: str, cancel: threading.Event) -> tuple[APIEndpoint, str]:
+        with self._locked(cancel):
+            return self._endpoint, self.current_url(url)
+
+    def recover(self, url: str, failed_endpoint: APIEndpoint, cancel: threading.Event) -> Optional[str]:
+        base = failed_endpoint.base_url
+        if not self._initialized or not (url == base or url.startswith((base + "/", base + "?"))):
+            return None
+        with self._locked(cancel):
+            if self._endpoint is not failed_endpoint:
+                return self.current_url(url) if base in self._previous else None
+            if base in self._failed or len(self._failed) >= MAX_API_RECOVERY_ATTEMPTS:
+                return None
+            excluded = self._failed | {base}
+            allow_discovery = not self._recovery_attempted
+            logger.warning(
+                "API недоступен. Повторное определение адреса..."
+                if allow_discovery else "Резервный адрес API недоступен. Выбор следующего адреса..."
+            )
+            error = None
+            try:
+                endpoint = resolve_api_endpoint(
+                    cancel, self._cache_path, force_discovery=True,
+                    excluded_urls=excluded, allow_discovery=allow_discovery,
+                )
+            except requests.RequestException as exc:
+                endpoint, error = None, exc
+            _check_cancel(cancel)
+            self._failed.add(base)
+            self._recovery_attempted = True
+            if endpoint is None:
+                logger.warning("Не удалось восстановить API: %s", error)
+                return None
+            if endpoint.base_url in excluded:
+                logger.warning("Повторно выбран ранее недоступный адрес API: %s", endpoint.base_url)
+                return None
+            self._previous = (*self._previous, base)
+            self._endpoint = endpoint
+            logger.info("Выбран новый адрес API: %s", endpoint.base_url)
+            return endpoint.base_url + url[len(base):]
+
+    def confirm(self, endpoint: Optional[APIEndpoint], response_url: str, cancel: threading.Event) -> None:
+        if not self._initialized or endpoint is not self._endpoint or self._confirmed is endpoint:
+            return
+        base = endpoint.base_url
+        if (https_origin(response_url) != endpoint.origin
+                or not (response_url == base or response_url.startswith((base + "/", base + "?")))):
+            return
+        with self._locked(cancel):
+            if self._endpoint is endpoint and self._confirmed is not endpoint:
+                confirm_api_endpoint(endpoint, cancel, self._cache_path)
+                _check_cancel(cancel)
+                self._confirmed = endpoint
