@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from PyQt6.QtCore import (
     QMimeData,
     QPoint,
+    QRectF,
     QSize,
     QSignalBlocker,
     Qt,
@@ -142,7 +143,7 @@ class TeamRowWidget(QToolButton):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setBrush(QColor(get_row_hover_bg_color()))
             painter.setPen(Qt.PenStyle.NoPen)
-            hover_rect = self.rect().adjusted(2, 0, -2, 0)
+            hover_rect = QRectF(self.rect()).adjusted(2.5, 1.5, -2.5, -1.5)
             painter.drawRoundedRect(hover_rect, 3, 3)
             if keyboard_focus:
                 painter.setPen(QColor(get_focus_outline_color()))

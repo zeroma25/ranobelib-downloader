@@ -166,7 +166,7 @@ class HourglassWidget(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("hourglassIndicator")
-        self.setFixedSize(18, 18)
+        self.setFixedSize(15, 15)
         self._running = False
         self._started_at = 0.0
         self._svg = ""
@@ -251,7 +251,7 @@ class _UrlIndicatorWidget(QWidget):
             event.accept()
 
     def _on_timer_tick(self) -> None:
-        self._angle = (self._angle + 30.0) % 360.0
+        self._angle = (self._angle + 20.0) % 360.0
         self.update()
 
     def set_state(self, state: str) -> None:

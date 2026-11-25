@@ -1791,7 +1791,6 @@ QDialog#downloadDialog QLabel#downloadWaitLabel {
 QDialog#downloadDialog QLabel#elapsedTimeLabel {
     color: {{TEXT_MUTED}};
     font-size: 12px;
-    font-family: monospace;
 }
 
 /* Карточки шагов (StepWidget) */

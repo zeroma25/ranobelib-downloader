@@ -826,6 +826,7 @@ class AuthManager(QObject):
             widget_size = 30
 
         target_widget.setFixedSize(widget_size, widget_size)
+        avatar_size = max(16, widget_size - 4) if isinstance(target_widget, QPushButton) else widget_size
 
         dpr = float(
             target_widget.devicePixelRatioF()
@@ -835,7 +836,7 @@ class AuthManager(QObject):
         if dpr <= 0.0:
             dpr = 1.0
 
-        target_px = int(round(widget_size * dpr))
+        target_px = int(round(avatar_size * dpr))
         if target_px <= 0:
             target_px = int(round(30 * dpr))
 
@@ -857,7 +858,7 @@ class AuthManager(QObject):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             path = QPainterPath()
-            radius_px = 5.0 * dpr
+            radius_px = (3.0 if isinstance(target_widget, QPushButton) else 5.0) * dpr
             path.addRoundedRect(0.0, 0.0, float(target_px), float(target_px), radius_px, radius_px)
             painter.setClipPath(path)
             painter.drawPixmap(0, 0, cropped_pixmap)
@@ -873,7 +874,7 @@ class AuthManager(QObject):
             target_widget.setEnabled(True)
             target_widget.setText("")
             target_widget.setIcon(QIcon(rounded_pixmap))
-            target_widget.setIconSize(QSize(widget_size, widget_size))
+            target_widget.setIconSize(QSize(avatar_size, avatar_size))
             target_widget.setCursor(Qt.CursorShape.PointingHandCursor)
             target_widget.setToolTip(f"{self.get_username()}")
         elif isinstance(target_widget, QLabel):
