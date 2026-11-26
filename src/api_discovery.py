@@ -407,19 +407,25 @@ class APIEndpointManager:
         with self._locked(cancel):
             return self._endpoint, self.current_url(url)
 
-    def recover(self, url: str, failed_endpoint: APIEndpoint, cancel: threading.Event) -> Optional[str]:
+    def recover(
+        self, url: str, failed_endpoint: APIEndpoint, cancel: threading.Event, *, site_only: bool = False,
+    ) -> Optional[str]:
         base = failed_endpoint.base_url
         if not self._initialized or not (url == base or url.startswith((base + "/", base + "?"))):
             return None
         with self._locked(cancel):
             if self._endpoint is not failed_endpoint:
+                if site_only and self._endpoint.source != "site":
+                    return None
                 return self.current_url(url) if base in self._previous else None
             if base in self._failed or len(self._failed) >= MAX_API_RECOVERY_ATTEMPTS:
                 return None
             excluded = self._failed | {base}
             allow_discovery = not self._recovery_attempted
+            if site_only and not allow_discovery:
+                return None
             logger.warning(
-                "API недоступен. Повторное определение адреса..."
+                "Повторное определение адреса API..."
                 if allow_discovery else "Резервный адрес API недоступен. Выбор следующего адреса..."
             )
             error = None
@@ -431,8 +437,10 @@ class APIEndpointManager:
             except requests.RequestException as exc:
                 endpoint, error = None, exc
             _check_cancel(cancel)
-            self._failed.add(base)
             self._recovery_attempted = True
+            if site_only and (endpoint is None or endpoint.source != "site"):
+                return None
+            self._failed.add(base)
             if endpoint is None:
                 logger.warning("Не удалось восстановить API: %s", error)
                 return None

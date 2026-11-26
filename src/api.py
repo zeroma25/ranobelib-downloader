@@ -472,7 +472,7 @@ class RanobeLibAPI:
     def _request_with_recovery(
         self, url: str, *args, retry: bool, event_sink=None, operation_id=None, **kwargs,
     ):
-        """Восстановление после обычных повторов применяется только к транспортным ошибкам GET."""
+        """Восстановление GET после сбоя транспорта или HTTP 403 от сохранённого API."""
         event = kwargs.get("cancel_event") or self.cancellation_event
         perform_request = self._perform_request
         if event_sink is not None:
@@ -502,8 +502,18 @@ class RanobeLibAPI:
                 recovered = self._endpoints.recover(exc._api_get_failure, failed_endpoint, event)
                 if recovered is None:
                     raise original_error
-                url = recovered
-                retry = False
+            except requests.HTTPError as exc:
+                response = exc.response
+                if response is None or response.status_code != 403 or response.history:
+                    raise
+                endpoint = getattr(response, "_api_endpoint", None)
+                if endpoint is None or endpoint.source != "cache" or https_origin(response.url) != endpoint.origin:
+                    raise
+                recovered = self._endpoints.recover(response._api_requested_url, endpoint, event, site_only=True)
+                if recovered is None:
+                    raise
+            url = recovered
+            retry = False
 
     def _confirm_api_response(self, response: requests.Response, data: Any, event: threading.Event) -> None:
         endpoint = getattr(response, "_api_endpoint", None)
@@ -1134,6 +1144,7 @@ class RanobeLibAPI:
             response._content = bytes(content)
             response._content_consumed = True
             response._api_endpoint = endpoint
+            response._api_requested_url = url
             return response
         except requests.exceptions.RequestException as exc:
             if cancel_event.is_set():
