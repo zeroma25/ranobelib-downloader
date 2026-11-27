@@ -103,7 +103,16 @@ if [ -f "$VENV_PY" ] && "$VENV_PY" -c "import sys, pip; sys.exit(0 if sys.versio
 fi
 
 if [ -z "$PYTHON_EXE" ]; then
-    for cmd in python3 python python3.14 python3.13 python3.12 python3.11 python3.10; do
+    PYTHON_CANDIDATES=(python3 python)
+    while IFS= read -r cmd; do
+        PYTHON_CANDIDATES+=("$cmd")
+    done < <(
+        compgen -c python3. |
+            grep -Ex 'python3\.[0-9]+' |
+            LC_ALL=C sort -t. -k2,2nr -u
+    )
+
+    for cmd in "${PYTHON_CANDIDATES[@]}"; do
         if command -v "$cmd" >/dev/null 2>&1; then
             if "$cmd" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >/dev/null 2>&1; then
                 PYTHON_EXE="$cmd"
@@ -118,7 +127,7 @@ if [ -z "$PYTHON_EXE" ]; then
     echo -e "${RED}============================================================${NC}"
 
     OLD_PYTHON=""
-    for cmd in python3 python python3.14 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8; do
+    for cmd in "${PYTHON_CANDIDATES[@]}"; do
         if command -v "$cmd" >/dev/null 2>&1; then
             OLD_PYTHON="$cmd"
             break
