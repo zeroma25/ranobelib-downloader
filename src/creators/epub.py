@@ -38,10 +38,12 @@ class EpubCreator(BookCreator):
         self._check_cancelled()
         book = epub.EpubBook()
 
-        self._set_metadata(book, novel_info, volume_key=volume_key)
+        name_suffix = f" — {volume_label}" if volume_label else ""
+        base_title = self._set_metadata(book, novel_info, volume_key=volume_key, name_suffix=name_suffix)
+        title = self.parser.decode_html_entities(base_title)
 
         spine, toc = [], []
-        cover_item = self._create_cover(book, novel_info, image_folder)
+        cover_item = self._create_cover(book, novel_info, image_folder, volume_key if volume_label else None)
         if cover_item:
             spine.append(cover_item)
 
@@ -61,9 +63,6 @@ class EpubCreator(BookCreator):
         book.spine = spine
         book.add_item(epub.EpubNcx())
         book.add_item(epub.EpubNav())
-
-        title = self.parser.decode_html_entities(book.title)
-        name_suffix = f" — {volume_label}" if volume_label else ""
 
         with self.processor.file_manager.safe_filename_context(
             title, self.extension, save_dir, name_suffix=name_suffix
@@ -98,11 +97,12 @@ class EpubCreator(BookCreator):
         novel_info: Dict[str, Any],
         *,
         volume_key: Optional[str] = None,
-    ):
+        name_suffix: str = "",
+    ) -> str:
         """Установка метаданных для EPUB книги."""
         title, author, summary, genres = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
         book.set_identifier(self._document_id(novel_info, volume_key))
-        book.set_title(title)
+        book.set_title(title + name_suffix)
         book.set_language("ru")
         if author:
             book.add_author(author)
@@ -118,9 +118,11 @@ class EpubCreator(BookCreator):
         year_str = self.processor.metadata_extractor.extract_year(novel_info)
         if year_str:
             book.add_metadata("DC", "date", year_str)
+        return title
 
     def _create_cover(
-        self, book: epub.EpubBook, novel_info: Dict[str, Any], image_folder: str
+        self, book: epub.EpubBook, novel_info: Dict[str, Any], image_folder: str,
+        volume_key: Optional[str] = None,
     ) -> Optional[epub.EpubCoverHtml]:
         """Скачивание и установка обложки."""
         if not self.options.download_cover:
@@ -144,7 +146,7 @@ class EpubCreator(BookCreator):
         try:
             ext = safe_cover.suffix.lower()
             with open(safe_cover, "rb") as f:
-                book.set_cover(f"images/cover{ext}", f.read(), create_page=True)
+                book.set_cover(f"images/cover{ext}", self._cover_stream(f, volume_key).read(), create_page=True)
             return book.get_item_with_id("cover")
         except OSError as e:
             self.event_sink.emit(

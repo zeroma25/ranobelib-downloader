@@ -17,7 +17,7 @@ from typing import Optional, Sequence, Tuple, TYPE_CHECKING
 from urllib.parse import urlparse
 
 import requests
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .api import OperationCancelledError, RanobeLibAPI, _RequestAuthChanged
 from .cache import ChapterCache, resolve_safe_image_path
@@ -26,6 +26,41 @@ from .settings import LEGACY_IMAGE_JPEG_QUALITY, LEGACY_IMAGE_MAX_DIMENSION
 
 if TYPE_CHECKING:
     from .settings import DownloadOptions
+
+
+def draw_volume_badge(data: bytes, number: str) -> bytes:
+    """Добавляет номер тома в правом верхнем углу копии обложки."""
+    with Image.open(io.BytesIO(data)) as source:
+        if getattr(source, "is_animated", False):
+            return data
+        fmt = source.format
+        image = ImageOps.exif_transpose(source).convert("RGBA")
+
+    width, height = image.size
+    margin = max(1, round(min(width, height) * 0.03))
+    size = max(1, round(min(width * 0.15, height * 0.4)))
+    stroke = max(1, size // 35)
+    font = ImageFont.load_default(size=size)
+    left, _, right, _ = font.getbbox(number, stroke_width=stroke)
+    _, top, _, bottom = font.getbbox("0123456789", stroke_width=stroke)
+    badge = Image.new("RGBA", (right - left + 2 * margin, bottom - top + 2 * margin))
+    scale = 4
+    mask = Image.new("L", (badge.width * scale, badge.height * scale))
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, mask.width - 1, mask.height - 1), margin * scale, fill=204
+    )
+    badge.putalpha(mask.resize(badge.size, Image.Resampling.LANCZOS))
+    draw = ImageDraw.Draw(badge)
+    draw.text((margin - left, margin - top), number, font=font, fill="white", stroke_width=stroke)
+    badge.thumbnail((max(1, width - 2 * margin), max(1, height - 2 * margin)), Image.Resampling.LANCZOS)
+    image.alpha_composite(badge, (width - margin - badge.width, margin))
+
+    output = io.BytesIO()
+    if fmt == "JPEG":
+        image.convert("RGB").save(output, fmt, quality=95)
+    else:
+        image.save(output, fmt)
+    return output.getvalue()
 
 
 def _sanitize_url(url: str) -> str:

@@ -127,12 +127,11 @@ class Fb2Creator(BookCreator):
         self._check_cancelled()
         cover_filename = novel_info.get("cover_filename")
 
-        description_xml = self._build_description_xml(
-            novel_info, cover_filename, volume_key=volume_key
-        )
-
         title = self.processor.metadata_extractor.extract_title_author_summary(novel_info)[0]
         name_suffix = f" — {volume_label}" if volume_label else ""
+        description_xml = self._build_description_xml(
+            novel_info, cover_filename, volume_key=volume_key, name_suffix=name_suffix
+        )
 
         with self.processor.file_manager.safe_filename_context(
             title, self.extension, save_dir, name_suffix=name_suffix
@@ -144,7 +143,8 @@ class Fb2Creator(BookCreator):
                 referenced_images = self._write_body_xml(
                     f, prepared_chapters, novel_info, total_volumes
                 )
-                self._write_binaries(f, image_folder, referenced_images, cover_filename)
+                self._write_binaries(f, image_folder, referenced_images, cover_filename,
+                                     volume_key if volume_label else None)
                 f.write("</FictionBook>")
                 self._check_cancelled()
 
@@ -285,6 +285,7 @@ class Fb2Creator(BookCreator):
         cover_filename: Optional[str],
         *,
         volume_key: Optional[str] = None,
+        name_suffix: str = "",
     ) -> str:
         """Создание XML-блока <description> для FB2."""
         title, author, annotation, genres = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
@@ -350,7 +351,7 @@ class Fb2Creator(BookCreator):
   <title-info>
     {genres_xml}
     {author_xml}
-    <book-title>{saxutils.escape(title)}</book-title>
+    <book-title>{saxutils.escape(title + name_suffix)}</book-title>
     {annotation_xml}
     {keywords_xml}
     {year_xml}
@@ -430,7 +431,8 @@ class Fb2Creator(BookCreator):
         return all_referenced_images
 
     def _write_binaries(
-        self, f, image_folder: str, referenced_images: Set[str], cover_filename: Optional[str]
+        self, f, image_folder: str, referenced_images: Set[str], cover_filename: Optional[str],
+        volume_key: Optional[str] = None,
     ) -> None:
         """Потоковая запись блоков <binary> без удержания base64 в памяти."""
         if not os.path.exists(image_folder):
@@ -478,7 +480,8 @@ class Fb2Creator(BookCreator):
             try:
                 try:
                     with open(safe_path, "rb") as img:
-                        while chunk := img.read(57 * 1024):
+                        stream = self._cover_stream(img, volume_key) if filename == cover_filename else img
+                        while chunk := stream.read(57 * 1024):
                             self._check_cancelled()
                             tmp.write(base64.b64encode(chunk).decode("ascii"))
                     tmp.seek(0)

@@ -2,20 +2,25 @@
 Базовый класс для генераторов книг.
 """
 
+import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
+from io import BytesIO
+from pathlib import Path
+from typing import Any, BinaryIO, ClassVar, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
 from urllib.parse import quote
 
 from ..api import OperationCancelledError
-from ..branches import count_canonical_volumes, normalize_volume_key, parse_volume_number
-from ..events import EventSink, NULL_EVENT_SINK, StatusEvent, ensure_operation_id
+from ..branches import canonical_volume_keys, normalize_volume_key, parse_volume_number
+from ..events import EventSink, ImageWarningEvent, NULL_EVENT_SINK, StatusEvent, ensure_operation_id
+from ..img import draw_volume_badge
 
 if TYPE_CHECKING:
     from ..settings import DownloadOptions
 
 
 ChapterGroup = List[Tuple[int, Dict[str, Any]]]
+_VOLUME_NUMBER = re.compile(r"([0-9]+)(\.[0-9]+)?")
 
 
 class BookCreator(ABC):
@@ -42,13 +47,31 @@ class BookCreator(ABC):
         self.operation_id: str = ensure_operation_id(getattr(processor, "operation_id", None))
 
     @staticmethod
-    def _volume_label(key: Optional[str], multi: bool) -> Optional[str]:
-        """Формирует текстовую метку тома для имени файла."""
+    def _volume_label(key: Optional[str], multi: bool, width: int = 2) -> Optional[str]:
+        """Метка тома для имени файла и заголовка книги."""
         if not multi or key is None:
             return None
         if key == "0":
             return "Без тома"
+        if match := _VOLUME_NUMBER.fullmatch(key):
+            key = match[1].zfill(width) + (match[2] or "")
         return f"Том {key}"
+
+    def _cover_stream(self, source: BinaryIO, volume_key: Optional[str]) -> BinaryIO:
+        match = _VOLUME_NUMBER.fullmatch(volume_key or "")
+        if not match or volume_key == "0":
+            return source
+        number = (match[1].lstrip("0") or "0") + (match[2] or "")
+        data = source.read()
+        try:
+            return BytesIO(draw_volume_badge(data, number))
+        except Exception as exc:
+            self.event_sink.emit(ImageWarningEvent(
+                operation_id=self.operation_id,
+                reason=f"Не удалось нанести номер тома на обложку, используется оригинал: {exc}",
+                filename=Path(source.name).name,
+            ))
+            return BytesIO(data)
 
     @staticmethod
     def _document_id(novel_info: Dict[str, Any], volume_key: Optional[str]) -> str:
@@ -67,6 +90,7 @@ class BookCreator(ABC):
         *,
         prepared_chapters: Optional[List[Dict[str, Any]]] = None,
         total_volumes: Optional[int] = None,
+        volume_keys: Optional[set[str]] = None,
     ) -> Iterator[str]:
         """Шаблонный метод создания книг в указанном формате."""
         self._check_cancelled()
@@ -108,10 +132,9 @@ class BookCreator(ABC):
         if not prepared_chapters:
             raise ValueError("Нет подготовленных глав для разделения по томам")
 
-        if total_volumes is not None:
-            resolved_total_volumes = total_volumes
-        else:
-            resolved_total_volumes = count_canonical_volumes(chapters_data)
+        if volume_keys is None:
+            volume_keys = canonical_volume_keys(chapters_data)
+        resolved_total_volumes = total_volumes if total_volumes is not None else len(volume_keys)
 
         groups_map: Dict[str, List[Dict[str, Any]]] = {}
         for prep in prepared_chapters:
@@ -123,6 +146,10 @@ class BookCreator(ABC):
 
         resolved_total_volumes = max(resolved_total_volumes, len(sorted_groups))
         multi = len(sorted_groups) > 1 or resolved_total_volumes > 1
+        width = 2
+        for key in volume_keys.union(groups_map):
+            if match := _VOLUME_NUMBER.fullmatch(key):
+                width = max(width, len(match[1].lstrip("0")))
 
         self.event_sink.emit(
             StatusEvent(
@@ -135,7 +162,7 @@ class BookCreator(ABC):
 
         for vol_key, group_chapters in sorted_groups:
             self._check_cancelled()
-            label = self._volume_label(vol_key, multi)
+            label = self._volume_label(vol_key, multi, width)
             single_path = self._create_single(
                 novel_info,
                 save_dir=save_dir,

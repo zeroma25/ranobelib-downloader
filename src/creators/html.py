@@ -52,6 +52,8 @@ class HtmlCreator(BookCreator):
                     cover_filename,
                     image_folder,
                     total_volumes,
+                    name_suffix=name_suffix,
+                    volume_key=volume_key if volume_label else None,
                 )
                 self._check_cancelled()
 
@@ -65,9 +67,12 @@ class HtmlCreator(BookCreator):
         cover_filename: Optional[str],
         image_folder: str,
         total_volumes: Optional[int] = None,
+        name_suffix: str = "",
+        volume_key: Optional[str] = None,
     ) -> None:
         """Потоковая сборка полного HTML-содержимого книги."""
         title, author, summary, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
+        title += name_suffix
 
         total_volumes = self._resolve_total_volumes(novel_info, total_volumes)
         toc_html = self._create_toc_html(prepared_chapters, total_volumes)
@@ -98,7 +103,8 @@ class HtmlCreator(BookCreator):
                     try:
                         mime_type = mimetypes.guess_type(str(safe_cover_path))[0] or "image/jpeg"
                         with open(safe_cover_path, "rb") as f_img:
-                            encoded_string = base64.b64encode(f_img.read()).decode("utf-8")
+                            cover = self._cover_stream(f_img, volume_key).read()
+                            encoded_string = base64.b64encode(cover).decode("utf-8")
                         embedded_images[cover_filename] = f"data:{mime_type};base64,{encoded_string}"
                     except OSError as e:
                         self.event_sink.emit(

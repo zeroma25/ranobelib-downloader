@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Seque
 
 from .api import OperationCancelledError, RanobeLibAPI
 from .cache import ChapterCache
-from .branches import count_canonical_volumes
+from .branches import canonical_volume_keys
 from .creators import CREATORS, BookCreator
 from .events import (
     CallbackEventSink,
@@ -390,8 +390,11 @@ class DownloadService:
                 )
 
             all_chs = request.all_chapters if request.all_chapters is not None else request.chapters
+            split_kwargs = {}
             if opts.split_by_volumes:
-                total_volumes = count_canonical_volumes(all_chs)
+                volume_keys = canonical_volume_keys(all_chs)
+                split_kwargs["volume_keys"] = volume_keys
+                total_volumes = max(len(volume_keys), 1)
             else:
                 total_volumes = processor.metadata_extractor.get_total_volume_count(
                     novel_info_copy,
@@ -455,6 +458,7 @@ class DownloadService:
                         gen = creator.create(
                             novel_info_copy, chapters_list, request.branch_id, save_dir=request.save_dir,
                             prepared_chapters=prepared_chapters, total_volumes=total_volumes,
+                            **split_kwargs,
                         )
                         if isinstance(gen, (str, bytes)) or not hasattr(gen, "__iter__"):
                             raise TypeError(

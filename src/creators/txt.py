@@ -37,7 +37,7 @@ class TxtCreator(BookCreator):
             title, self.extension, save_dir, name_suffix=name_suffix
         ) as txt_filename:
             with open(txt_filename, "w", encoding="utf-8") as f:
-                self._write_text_content(f, novel_info, prepared_chapters, total_volumes)
+                self._write_text_content(f, novel_info, prepared_chapters, total_volumes, name_suffix)
                 self._check_cancelled()
 
         return txt_filename
@@ -48,11 +48,12 @@ class TxtCreator(BookCreator):
         novel_info: Dict[str, Any],
         prepared_chapters: List[Dict[str, Any]],
         total_volumes: Optional[int] = None,
+        name_suffix: str = "",
     ) -> None:
         """Потоковая сборка текстового содержимого книги."""
         title, author, _, _ = self.processor.metadata_extractor.extract_title_author_summary(novel_info)
 
-        f.write(title + "\n")
+        f.write(title + name_suffix + "\n")
         if author:
             f.write(f"Автор: {author}\n")
         f.write("\n" + "=" * 60 + "\n\n")

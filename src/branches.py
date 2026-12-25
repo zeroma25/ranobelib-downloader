@@ -436,8 +436,8 @@ def normalize_volume_key(value: Any) -> str:
     return val_str
 
 
-def count_canonical_volumes(chapters: Sequence[Mapping[str, Any]]) -> int:
-    """Подсчет количества уникальных канонических томов среди глав (минимум 1)."""
+def canonical_volume_keys(chapters: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Канонические номера томов среди глав."""
     keys = set()
     for item in chapters:
         if not isinstance(item, (dict, Mapping)):
@@ -447,4 +447,8 @@ def count_canonical_volumes(chapters: Sequence[Mapping[str, Any]]) -> int:
         if raw_vol is None:
             raw_vol = "0"
         keys.add(normalize_volume_key(raw_vol))
-    return max(len(keys), 1)
+    return keys
+
+
+def count_canonical_volumes(chapters: Sequence[Mapping[str, Any]]) -> int:
+    return max(len(canonical_volume_keys(chapters)), 1)
