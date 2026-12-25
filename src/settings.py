@@ -86,11 +86,11 @@ MIN_IMAGE_JPEG_QUALITY = 1
 MAX_IMAGE_JPEG_QUALITY = 95
 
 IMAGE_OPTIMIZATION_MODES = {
-    "off": ("Без оптимизации", None, None),
-    "high": ("Высокое качество", 1600, 90),
-    "balanced": ("Баланс", 1200, 85),
-    "compact": ("Компактный размер", 800, 75),
-    "custom": ("Свои параметры…", None, None),
+    "off": ("Без оптимизации", None, None, False),
+    "high": ("Высокое качество", 1600, 90, False),
+    "balanced": ("Баланс", 1200, 85, False),
+    "compact": ("Компактный размер", 800, 75, True),
+    "custom": ("Свои параметры…", None, None, None),
 }
 
 
@@ -115,21 +115,22 @@ def normalize_image_jpeg_quality(value: Any) -> int:
     return max(MIN_IMAGE_JPEG_QUALITY, min(MAX_IMAGE_JPEG_QUALITY, value))
 
 
-def get_image_optimization_mode(enabled: bool, max_dimension: int, jpeg_quality: int) -> str:
+def get_image_optimization_mode(enabled: bool, max_dimension: int, jpeg_quality: int, convert_png: bool = False) -> str:
     """Определяет режим по эффективным параметрам без дублирования настроек."""
     if not enabled:
         return "off"
-    for mode, (_, dimension, quality) in IMAGE_OPTIMIZATION_MODES.items():
-        if dimension == max_dimension and quality == jpeg_quality:
+    for mode, (_, dimension, quality, convert) in IMAGE_OPTIMIZATION_MODES.items():
+        if (dimension, quality, convert) == (max_dimension, jpeg_quality, convert_png):
             return mode
     return "custom"
 
 
-def image_optimization_updates(mode: str, max_dimension: int, jpeg_quality: int) -> Dict[str, Any]:
+def image_optimization_updates(mode: str, max_dimension: int, jpeg_quality: int, convert_png: bool = False) -> Dict[str, Any]:
     """Готовит одинаковые изменения режима для CLI и GUI."""
-    _, dimension, quality = IMAGE_OPTIMIZATION_MODES[mode]
+    _, dimension, quality, convert = IMAGE_OPTIMIZATION_MODES[mode]
     return {
         "compress_images": mode != "off",
+        "image_convert_png_to_jpeg": convert_png if convert is None else convert,
         "image_max_dimension": normalize_image_max_dimension(
             max_dimension if dimension is None else dimension
         ),
@@ -139,11 +140,16 @@ def image_optimization_updates(mode: str, max_dimension: int, jpeg_quality: int)
     }
 
 
-def format_image_optimization_parameters(enabled: bool, max_dimension: int, jpeg_quality: int) -> str:
+def format_image_optimization_parameters(
+    enabled: bool, max_dimension: int, jpeg_quality: int, convert_png: bool = False,
+) -> str:
     """Краткое описание параметров оптимизации для обоих интерфейсов."""
     if not enabled:
         return "Без уменьшения и дополнительного перекодирования"
-    return f"До {max_dimension} px по большей стороне, качество JPEG {jpeg_quality}"
+    text = f"До {max_dimension} px по большей стороне, качество JPEG {jpeg_quality}"
+    if convert_png:
+        text += ". Непрозрачные PNG конвертируются в JPEG при экономии от 10%"
+    return text
 
 
 class Settings:
@@ -164,6 +170,7 @@ class Settings:
             "compress_images": True,
             "image_max_dimension": DEFAULT_IMAGE_MAX_DIMENSION,
             "image_jpeg_quality": DEFAULT_IMAGE_JPEG_QUALITY,
+            "image_convert_png_to_jpeg": False,
             "add_translator": False,
             "group_by_volumes": True,
             "split_by_volumes": False,
@@ -230,6 +237,9 @@ class Settings:
         if key == "image_jpeg_quality":
             return normalize_image_jpeg_quality(value)
 
+        if key == "image_convert_png_to_jpeg":
+            return value is True
+
         if key == "save_directory":
             if not value:
                 value = self._defaults["save_directory"]
@@ -287,7 +297,7 @@ class Settings:
         settings_copy = self._settings.copy()
         if "save_directory" in settings_copy:
             settings_copy["save_directory"] = self.get("save_directory")
-        for key in ("image_max_dimension", "image_jpeg_quality"):
+        for key in ("image_max_dimension", "image_jpeg_quality", "image_convert_png_to_jpeg"):
             settings_copy[key] = self.get(key)
         return settings_copy
 
@@ -309,6 +319,7 @@ class DownloadOptions:
     chapter_download_threads: int = DEFAULT_CHAPTER_DOWNLOAD_THREADS
     image_max_dimension: int = LEGACY_IMAGE_MAX_DIMENSION
     image_jpeg_quality: int = LEGACY_IMAGE_JPEG_QUALITY
+    image_convert_png_to_jpeg: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(

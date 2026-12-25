@@ -131,9 +131,11 @@ def show_settings(current_settings: Mapping[str, Any]) -> None:
             enabled = bool(current_settings.get("compress_images"))
             dimension = normalize_image_max_dimension(current_settings.get("image_max_dimension"))
             quality = normalize_image_jpeg_quality(current_settings.get("image_jpeg_quality"))
-            mode = get_image_optimization_mode(enabled, dimension, quality)
+            convert = current_settings.get("image_convert_png_to_jpeg") is True
+            mode = get_image_optimization_mode(enabled, dimension, quality, convert)
             print(f"  • Оптимизация изображений: {IMAGE_OPTIMIZATION_MODES[mode][0]}")
-            print(f"  • Параметры оптимизации: {format_image_optimization_parameters(enabled, dimension, quality)}")
+            parameters = format_image_optimization_parameters(enabled, dimension, quality, convert)
+            print(f"  • Параметры оптимизации: {parameters}")
     print(f"  • Папка сохранения: {current_settings.get('save_directory')}")
 
 
@@ -151,6 +153,7 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
     image_optimization_mode = None
     image_max_dimension = None
     image_jpeg_quality = None
+    image_convert_png_to_jpeg = None
 
     current_threads = normalize_chapter_download_threads(current_settings.get("chapter_download_threads"))
     download_threads = None
@@ -186,17 +189,20 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
         ):
             current_dimension = normalize_image_max_dimension(current_settings.get("image_max_dimension"))
             current_quality = normalize_image_jpeg_quality(current_settings.get("image_jpeg_quality"))
+            current_convert = current_settings.get("image_convert_png_to_jpeg") is True
             current_mode = get_image_optimization_mode(
                 bool(current_settings.get("compress_images")), current_dimension, current_quality,
+                current_convert,
             )
             modes = tuple(IMAGE_OPTIMIZATION_MODES)
             default_option = modes.index(current_mode) + 1
             print("  Оптимизация изображений:")
-            for index, (mode, (name, dimension, quality)) in enumerate(IMAGE_OPTIMIZATION_MODES.items(), 1):
+            for index, (mode, (name, dimension, quality, convert)) in enumerate(IMAGE_OPTIMIZATION_MODES.items(), 1):
                 if mode == "custom" and current_mode == "custom":
                     dimension, quality = current_dimension, current_quality
+                    convert = current_convert
                 parameters = (
-                    f": {format_image_optimization_parameters(True, dimension, quality)}"
+                    f": {format_image_optimization_parameters(True, dimension, quality, convert)}"
                     if dimension is not None and quality is not None else ""
                 )
                 print(f"  {index}. {name}{parameters}")
@@ -234,6 +240,12 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
                             break
                         print_error(f"Введите целое число от {minimum} до {maximum}.")
                 image_max_dimension, image_jpeg_quality = custom_values
+                choice = input(
+                    "  Конвертировать непрозрачные PNG в JPEG с потерями качества при экономии от 10% "
+                    f"(y/n) [{'y' if current_convert else 'n'}]: "
+                ).strip().lower()
+                if choice:
+                    image_convert_png_to_jpeg = choice in AFFIRMATIVE_ANSWERS
 
     current_dir = str(current_settings.get("save_directory") or "")
     new_dir_input = input(f"  Папка сохранения [{current_dir}]: ").strip()
@@ -247,6 +259,7 @@ def prompt_change_settings(current_settings: Mapping[str, Any]) -> SettingsChang
         image_optimization_mode=image_optimization_mode,
         image_max_dimension=image_max_dimension,
         image_jpeg_quality=image_jpeg_quality,
+        image_convert_png_to_jpeg=image_convert_png_to_jpeg,
     )
 
 

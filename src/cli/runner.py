@@ -54,6 +54,7 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
 
     if any(value is not None for value in (
         changes.image_optimization_mode, changes.image_max_dimension, changes.image_jpeg_quality,
+        changes.image_convert_png_to_jpeg,
     )):
         dimension = normalize_image_max_dimension(
             changes.image_max_dimension if changes.image_max_dimension is not None
@@ -63,12 +64,16 @@ def apply_settings_changes(changes: SettingsChanges, cache: ChapterCache) -> Non
             changes.image_jpeg_quality if changes.image_jpeg_quality is not None
             else settings.get("image_jpeg_quality")
         )
+        convert_png = changes.image_convert_png_to_jpeg
+        if convert_png is None:
+            convert_png = settings.get("image_convert_png_to_jpeg")
         mode = changes.image_optimization_mode
         if mode is None:
             mode = get_image_optimization_mode(
                 bool(values.get("compress_images", settings.get("compress_images"))), dimension, quality,
+                convert_png,
             )
-        values.update(image_optimization_updates(mode, dimension, quality))
+        values.update(image_optimization_updates(mode, dimension, quality, convert_png))
 
     if changes.save_directory is not None:
         dir_result = prepare_save_directory(changes.save_directory)

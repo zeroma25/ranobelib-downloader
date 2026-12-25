@@ -136,6 +136,20 @@ def extract_referenced_image_filenames(
     return filenames
 
 
+def rename_export_images(content: str, renamed: Mapping[str, str]) -> str:
+    """Меняет только локальные ссылки на перекодированные изображения."""
+    if not content or "<img" not in content.lower():
+        return content
+    soup = BeautifulSoup(content, "lxml")
+    changed = False
+    for tag in soup.find_all("img"):
+        filename = extract_local_image_filename(tag.get("src"), prefix="images/")
+        if filename in renamed:
+            tag["src"] = f"images/{renamed[filename]}"
+            changed = True
+    return (soup.body or soup).decode_contents() if changed else content
+
+
 class FileManager:
     """Управление файлами и директориями."""
 

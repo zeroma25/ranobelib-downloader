@@ -45,7 +45,7 @@ MAX_MENU_NOVEL_NAME_WIDTH = 320
 class ImageOptimizationDialog(QDialog):
     """Редактирует параметры локально, не изменяя настройки до применения."""
 
-    def __init__(self, max_dimension: int, jpeg_quality: int, parent: QWidget):
+    def __init__(self, max_dimension: int, jpeg_quality: int, parent: QWidget, convert_png: bool = False):
         super().__init__(parent)
         self.setObjectName("imageOptimizationDialog")
         self.setWindowTitle("Настройки оптимизации изображений")
@@ -89,8 +89,13 @@ class ImageOptimizationDialog(QDialog):
             spin.setKeyboardTracking(False)
             spin.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout.addLayout(form)
+        self.convert_png = GlyphCheckBox("Конвертировать PNG в JPEG")
+        self.convert_png.setChecked(convert_png)
+        layout.addWidget(self.convert_png)
 
         hint = QLabel(
+            "В JPEG конвертируются только непрозрачные PNG при экономии от 10%. "
+            "Конвертация выполняется с потерями качества. "
             "Пропорции сохраняются. Маленькие изображения не увеличиваются. "
             "Анимация и SVG не изменяются. Если изображение превышает предел, "
             "оно уменьшается; иначе оптимизированная версия используется только при экономии места."
@@ -113,14 +118,15 @@ class ImageOptimizationDialog(QDialog):
         buttons.addWidget(self.apply_button)
         layout.addLayout(buttons)
         QWidget.setTabOrder(self.dimension_spin, self.quality_spin)
-        QWidget.setTabOrder(self.quality_spin, self.cancel_button)
+        QWidget.setTabOrder(self.quality_spin, self.convert_png)
+        QWidget.setTabOrder(self.convert_png, self.cancel_button)
         QWidget.setTabOrder(self.cancel_button, self.apply_button)
         self.dimension_spin.setFocus()
 
-    def get_parameters(self) -> tuple[int, int]:
+    def get_parameters(self) -> tuple[int, int, bool]:
         self.dimension_spin.interpretText()
         self.quality_spin.interpretText()
-        return self.dimension_spin.value(), self.quality_spin.value()
+        return self.dimension_spin.value(), self.quality_spin.value(), self.convert_png.isChecked()
 
 
 class SettingsWidget(QWidget):
@@ -251,7 +257,7 @@ class SettingsWidget(QWidget):
         self.image_optimization_combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.image_optimization_combo.setSizeAdjustPolicy(ThemedComboBox.SizeAdjustPolicy.AdjustToContents)
         self.image_optimization_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        for mode, (label, _, _) in IMAGE_OPTIMIZATION_MODES.items():
+        for mode, (label, *_) in IMAGE_OPTIMIZATION_MODES.items():
             self.image_optimization_combo.addItem(label, mode)
         optimization_label.setBuddy(self.image_optimization_combo)
         card_layout.addWidget(self.image_optimization_combo)
@@ -435,8 +441,10 @@ class SettingsWidget(QWidget):
             ))
             self._image_max_dimension = settings.get("image_max_dimension")
             self._image_jpeg_quality = settings.get("image_jpeg_quality")
+            self._convert_png = settings.get("image_convert_png_to_jpeg")
             self._image_optimization_mode = get_image_optimization_mode(
                 settings.get("compress_images"), self._image_max_dimension, self._image_jpeg_quality,
+                self._convert_png,
             )
             self.image_optimization_combo.setCurrentIndex(
                 self.image_optimization_combo.findData(self._image_optimization_mode)
@@ -483,7 +491,7 @@ class SettingsWidget(QWidget):
         self.image_optimization_combo.setEnabled(has_images)
         enabled = self._image_optimization_mode != "off"
         parameters = format_image_optimization_parameters(
-            enabled, self._image_max_dimension, self._image_jpeg_quality,
+            enabled, self._image_max_dimension, self._image_jpeg_quality, self._convert_png,
         )
         formats = self.get_selected_formats()
         if not has_images:
@@ -496,10 +504,12 @@ class SettingsWidget(QWidget):
             text = "Оптимизация выключена"
         else:
             text = f"До {self._image_max_dimension} px, JPEG {self._image_jpeg_quality}"
+            if self._convert_png:
+                text += ", PNG → JPEG"
         self.image_optimization_summary.setText(text)
         tooltip = (
             parameters + ".\nОптимизация применяется при экспорте книг с изображениями."
-            "\nWebP и BMP преобразуются в JPEG или PNG для совместимости независимо от режима."
+            "\nWebP и BMP конвертируются в JPEG или PNG для совместимости независимо от режима."
         )
         self.image_optimization_summary.setToolTip(tooltip)
         self.image_optimization_combo.setToolTip(tooltip)
@@ -508,9 +518,9 @@ class SettingsWidget(QWidget):
         mode = self.image_optimization_combo.itemData(index)
         if mode not in IMAGE_OPTIMIZATION_MODES or self._loading:
             return
-        dimension, quality = self._image_max_dimension, self._image_jpeg_quality
+        dimension, quality, convert = self._image_max_dimension, self._image_jpeg_quality, self._convert_png
         if mode == "custom":
-            dialog = ImageOptimizationDialog(dimension, quality, self)
+            dialog = ImageOptimizationDialog(dimension, quality, self, convert)
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
                     self.image_optimization_combo.setCurrentIndex(
@@ -519,14 +529,16 @@ class SettingsWidget(QWidget):
                     self.window().activateWindow()
                     self.image_optimization_combo.setFocus(Qt.FocusReason.OtherFocusReason)
                     return
-                dimension, quality = dialog.get_parameters()
+                dimension, quality, convert = dialog.get_parameters()
             finally:
                 dialog.deleteLater()
-        updates = image_optimization_updates(mode, dimension, quality)
+        updates = image_optimization_updates(mode, dimension, quality, convert)
+        self._convert_png = updates["image_convert_png_to_jpeg"]
         self._image_max_dimension = updates["image_max_dimension"]
         self._image_jpeg_quality = updates["image_jpeg_quality"]
         self._image_optimization_mode = get_image_optimization_mode(
             updates["compress_images"], self._image_max_dimension, self._image_jpeg_quality,
+            self._convert_png,
         )
         self.image_optimization_combo.setCurrentIndex(
             self.image_optimization_combo.findData(self._image_optimization_mode)
@@ -701,6 +713,7 @@ class SettingsWidget(QWidget):
             "chapter_download_threads": self.chapter_download_threads_combo.currentData(),
             **image_optimization_updates(
                 self._image_optimization_mode, self._image_max_dimension, self._image_jpeg_quality,
+                self._convert_png,
             ),
         }
 

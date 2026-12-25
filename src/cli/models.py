@@ -39,3 +39,4 @@ class SettingsChanges:
     image_optimization_mode: Optional[str] = None
     image_max_dimension: Optional[int] = None
     image_jpeg_quality: Optional[int] = None
+    image_convert_png_to_jpeg: Optional[bool] = None

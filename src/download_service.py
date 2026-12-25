@@ -9,7 +9,7 @@ import shutil
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Type, Union
 
 from .api import OperationCancelledError, RanobeLibAPI
@@ -34,7 +34,7 @@ from .events import (
 from .img import CoverSource, ImageHandler, ImageOptimizationSummary
 from .novel_service import get_novel_display_name
 from .parser import RanobeLibParser
-from .processing import ContentProcessor, extract_referenced_image_filenames
+from .processing import ContentProcessor, extract_referenced_image_filenames, rename_export_images
 from .settings import DownloadOptions, settings
 
 logger = logging.getLogger(__name__)
@@ -262,7 +262,10 @@ class DownloadService:
         )
         sink.emit(MessageEvent(
             operation_id=operation_id, code="images.optimization_summary", message=message,
-            context=asdict(summary),
+            context={
+                "optimized": summary.optimized, "unchanged": summary.unchanged, "failed": summary.failed,
+                "bytes_before": summary.bytes_before, "bytes_after": summary.bytes_after,
+            },
         ))
 
     def execute(
@@ -428,6 +431,14 @@ class DownloadService:
                             event_sink=sink, operation_id=operation_id, options=opts,
                         )
                         if summary.total:
+                            if summary.renamed:
+                                renamed = dict(summary.renamed)
+                                if cover_fn in renamed:
+                                    novel_info_copy["cover_filename"] = renamed[cover_fn]
+                                for chapter in prepared_chapters:
+                                    if self.api.cancellation_event.is_set():
+                                        raise OperationCancelledError("Операция отменена")
+                                    chapter["html"] = rename_export_images(chapter["html"], renamed)
                             self._report_image_optimization(sink, operation_id, summary)
                             sink.emit(StatusEvent(operation_id=operation_id, code="images.compressed", message="Оптимизация изображений завершена"))
                             override_folder = target_folder

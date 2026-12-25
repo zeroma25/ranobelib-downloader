@@ -93,6 +93,7 @@ class ImageOptimizationResult:
     bytes_after: int
     optimized: bool = False
     failed: bool = False
+    renamed: Optional[tuple[str, str]] = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ class ImageOptimizationSummary:
     failed: int = 0
     bytes_before: int = 0
     bytes_after: int = 0
+    renamed: tuple[tuple[str, str], ...] = ()
 
     @property
     def total(self) -> int:
@@ -117,6 +119,7 @@ class ImageOptimizationSummary:
             failed=sum(result.failed for result in results),
             bytes_before=sum(result.bytes_before for result in results),
             bytes_after=sum(result.bytes_after for result in results),
+            renamed=tuple(result.renamed for result in results if result.renamed),
         )
 
 
@@ -879,6 +882,7 @@ class ImageHandler:
         optimized = False
         failed = False
         publish_tmp = False
+        jpeg_path = None
         image_options = options if options is not None else self.options
         max_dimension = image_options.image_max_dimension if image_options else MAX_IMAGE_DIMENSION
         jpeg_quality = image_options.image_jpeg_quality if image_options else LEGACY_IMAGE_JPEG_QUALITY
@@ -892,6 +896,13 @@ class ImageHandler:
                     if not getattr(img, "is_animated", False):
                         img_format = img.format or "JPEG"
                         image = ImageOps.exif_transpose(img)
+                        convert_png = (
+                            img_format == "PNG" and image_options is not None
+                            and image_options.image_convert_png_to_jpeg is True
+                            and image.mode in ("1", "L", "LA", "P", "RGB", "RGBA")
+                            and "transparency" not in image.info
+                            and ("A" not in image.getbands() or image.getextrema()[-1][0] == 255)
+                        )
                         width, height = image.size
                         resized = max(width, height) > max_dimension
                         if resized:
@@ -915,8 +926,23 @@ class ImageHandler:
 
                             if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
                                 raise OperationCancelledError("Оптимизация изображений отменена")
-                            if resized or os.path.getsize(tmp_path) < bytes_before:
-                                publish_tmp = True
+                            encoded_size = os.path.getsize(tmp_path)
+                            publish_tmp = resized or encoded_size < bytes_before
+                            if convert_png:
+                                png_size = encoded_size if publish_tmp else bytes_before
+                                with tempfile.NamedTemporaryFile(
+                                    dir=os.path.dirname(dst_path), prefix="img_", suffix=".jpg", delete=False,
+                                ) as jpeg:
+                                    jpeg_path = jpeg.name
+                                    mode = "L" if image.mode in ("1", "L", "LA") else "RGB"
+                                    image.convert(mode).save(jpeg, format="JPEG", quality=jpeg_quality, **save_kwargs)
+                                if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
+                                    raise OperationCancelledError("Оптимизация изображений отменена")
+                                jpeg_size = os.path.getsize(jpeg_path)
+                                if jpeg_size * 10 <= png_size * 9:
+                                    renamed = (os.path.basename(src_path), os.path.basename(jpeg_path))
+                                    jpeg_path = None
+                                    return ImageOptimizationResult(bytes_before, jpeg_size, optimized=True, renamed=renamed)
 
             if publish_tmp:
                 if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
@@ -937,10 +963,12 @@ class ImageHandler:
                     )
                 )
         finally:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+            for path in (tmp_path, jpeg_path):
+                if path:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
 
         if not optimized and not in_place:
             if self.api and getattr(self.api, "cancellation_event", None) and self.api.cancellation_event.is_set():
