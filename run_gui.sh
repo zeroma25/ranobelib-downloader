@@ -271,7 +271,7 @@ if [ "$RUN_MODE" = "cli" ] && [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
     printf '\033[2J\033[H'
 fi
 
-"$VENV_PY" main.py "$RUN_MODE" "$@"
+PYTHONPYCACHEPREFIX="$SCRIPT_DIR/$VENV_DIR/pycache" "$VENV_PY" main.py "$RUN_MODE" "$@"
 
 APP_EXIT_CODE=$?
 

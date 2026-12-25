@@ -265,6 +265,8 @@ if "%RUN_MODE%"=="cli" (
     "%VENV_PY%" -c "import sys; sys.exit(0 if sys.stdout.isatty() else 1)" && cls
 )
 
+set "PYTHONPYCACHEPREFIX=%~dp0%VENV_DIR%\pycache"
+
 if /i "%~1"=="cli" goto :launch_main
 if /i "%~1"=="gui" goto :launch_main
 if /i "%~1"=="--cli" goto :launch_main
